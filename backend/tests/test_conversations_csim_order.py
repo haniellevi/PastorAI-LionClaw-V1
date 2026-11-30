@@ -59,11 +59,14 @@ class InboxOrderSession:
             return _R(scalar=self.app_user)
         if ent is RolePermission:
             return _R(rows=[])
-        if "count(" in sql.lower() and "conversations" in sql.lower():
-            return _R(scalar=0)
+        # A query de linhas é identificada pela entidade (Conversation como
+        # 1ª coluna), não pelo texto: ela carrega uma subquery com count()
+        # (versão de consentimento) e não pode cair no branch de contagem.
         if ent is Conversation:
             self.rows_sql.append(sql)
             return _R(rows=[])
+        if "count(" in sql.lower() and "conversations" in sql.lower():
+            return _R(scalar=0)
         return _R(scalars_list=self.roles)  # projeção UserRole.papel
 
     def commit(self) -> None:  # pragma: no cover
