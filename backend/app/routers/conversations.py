@@ -27,7 +27,7 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from pydantic import BaseModel, Field, field_validator
-from sqlalchemy import desc, func, or_, select, tuple_
+from sqlalchemy import case, desc, func, or_, select, tuple_
 from sqlalchemy.orm import Session, aliased
 
 from app.db.models import (
@@ -74,6 +74,11 @@ router = APIRouter(prefix="/conversations", tags=["conversations"])
 # ---------------------------------------------------------------------------
 # Schemas
 # ---------------------------------------------------------------------------
+def _manual_delivery_blocked(pessoa_id: uuid.UUID | None, optout: bool | None) -> bool:
+    """Project the same recorded communication preference as manual delivery."""
+    return pessoa_id is not None and (optout is None or bool(optout))
+
+
 class ConversationOut(BaseModel):
     id: str
     telefone: str
@@ -89,6 +94,7 @@ class ConversationOut(BaseModel):
     atualizadoEm: str | None = None  # noqa: N815 - hora da última atividade (lista)
     tipo: str | None = None  # tipo da pessoa vinculada (marca discreta no chat)
     semInteresse: bool = False  # noqa: N815 - CSIM da pessoa vinculada
+    envio_bloqueado: bool = False
 
     @classmethod
     def from_model(
@@ -98,6 +104,7 @@ class ConversationOut(BaseModel):
         assumido_por_nome: str | None = None,
         tipo: str | None = None,
         sem_interesse: bool = False,
+        optout: bool | None = None,
     ) -> "ConversationOut":
         return cls(
             id=str(c.id),
@@ -114,6 +121,7 @@ class ConversationOut(BaseModel):
             atualizadoEm=c.updated_at.isoformat() if c.updated_at else None,
             tipo=tipo,
             semInteresse=bool(sem_interesse),
+            envio_bloqueado=_manual_delivery_blocked(c.pessoa_id, optout),
         )
 
 
@@ -259,6 +267,10 @@ def list_conversations(
             holder.chat_nome,
             Pessoa.tipo,
             Pessoa.sem_interesse,
+            case(
+                (Pessoa.igreja_id == Conversation.igreja_id, Pessoa.optout),
+                else_=None,
+            ).label("optout"),
         )
         # Nome do contato vinculado (humaniza a UI); LEFT JOIN preserva
         # conversas sem pessoa vinculada (nome fica None -> front usa telefone).
@@ -290,8 +302,9 @@ def list_conversations(
                 assumido_por_nome=(holder_chat or holder_nome),
                 tipo=tipo,
                 sem_interesse=sem_interesse,
+                optout=optout,
             )
-            for c, nome, holder_nome, holder_chat, tipo, sem_interesse in rows
+            for c, nome, holder_nome, holder_chat, tipo, sem_interesse, optout in rows
         ],
         page=pagination.page,
         pageSize=pagination.page_size,
@@ -939,16 +952,17 @@ def _respect_manual_contact_preference(db: Session, conv: Conversation) -> None:
             Pessoa.igreja_id == conv.igreja_id,
         )
     ).scalar_one_or_none()
+    if not _manual_delivery_blocked(conv.pessoa_id, optout):
+        return
     if optout is None:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="Contato indisponível para envio.",
         )
-    if optout:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="Este contato pediu para não receber mensagens. Envio bloqueado.",
-        )
+    raise HTTPException(
+        status_code=status.HTTP_409_CONFLICT,
+        detail="Este contato pediu para não receber mensagens. Envio bloqueado.",
+    )
 
 
 def _authorize_conversation_view(conv: Conversation, current_user: CurrentUser) -> None:
