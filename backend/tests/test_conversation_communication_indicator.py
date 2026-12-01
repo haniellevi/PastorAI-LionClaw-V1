@@ -30,7 +30,7 @@ def test_communication_indicator_preserves_conversation_contract(pessoa_id, opto
         conv, nome="Contato", assumido_por_nome="Atendente", tipo="membro",
         sem_interesse=False, optout=optout,
     ).model_dump()
-    assert result.pop("envio_bloqueado") is blocked
+    assert result.pop("envioBloqueado") is blocked
     assert result == {
         "id": str(conv.id), "telefone": conv.telefone,
         "pessoaId": str(pessoa_id) if pessoa_id else None,
@@ -74,5 +74,5 @@ def test_normal_conversation_list_propagates_contact_preference():
     ).model_dump()
     assert db.calls == 2
     assert page["total"] == 4 and page["page"] == 1 and page["pageSize"] == 20
-    assert [item["envio_bloqueado"] for item in page["items"]] == [False, True, True, False]
+    assert [item["envioBloqueado"] for item in page["items"]] == [False, True, True, False]
     assert [item["ultimaMensagem"] for item in page["items"]] == ["Olá"] * 4

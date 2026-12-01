@@ -94,7 +94,7 @@ class ConversationOut(BaseModel):
     atualizadoEm: str | None = None  # noqa: N815 - hora da última atividade (lista)
     tipo: str | None = None  # tipo da pessoa vinculada (marca discreta no chat)
     semInteresse: bool = False  # noqa: N815 - CSIM da pessoa vinculada
-    envio_bloqueado: bool = False
+    envioBloqueado: bool = False  # noqa: N815
 
     @classmethod
     def from_model(
@@ -121,7 +121,7 @@ class ConversationOut(BaseModel):
             atualizadoEm=c.updated_at.isoformat() if c.updated_at else None,
             tipo=tipo,
             semInteresse=bool(sem_interesse),
-            envio_bloqueado=_manual_delivery_blocked(c.pessoa_id, optout),
+            envioBloqueado=_manual_delivery_blocked(c.pessoa_id, optout),
         )
 
 
