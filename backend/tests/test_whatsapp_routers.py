@@ -208,11 +208,15 @@ def test_send_media_guard_blocks_before_storage_upload(monkeypatch) -> None:
         estado="humano",
         assumido_por=app_user_id,
         telefone="5511999990000",
-        pessoa_id=None,
+        pessoa_id=uuid.UUID(int=2),
+        igreja_id=igreja_id,
     )
     connection = SimpleNamespace(status="online", instance="igreja-1")
 
     class _Result:
+        def one_or_none(self):
+            return False, True, conversations.get_settings().agent_term_version
+
         def scalar_one_or_none(self):
             return connection
 

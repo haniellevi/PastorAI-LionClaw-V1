@@ -7,6 +7,7 @@ from uuid import UUID
 import pytest
 from fastapi import HTTPException
 
+from app.config import get_settings
 from app.db.models import Conversation, Pessoa, WhatsappConnection
 from app.deps import CurrentUser
 from app.routers.conversations import (
@@ -18,26 +19,39 @@ from app.routers.conversations import (
 )
 
 
-@pytest.mark.parametrize("optout", [False, True, None])
-def test_manual_contact_preference(optout):
+@pytest.mark.parametrize(
+    ("optout", "consentimento", "version", "blocked"),
+    [
+        (False, True, "current", False),
+        (True, True, "current", True),
+        (None, None, None, True),
+        (False, True, None, True),
+        (False, False, "current", True),
+        (False, True, "previous", True),
+    ],
+)
+def test_manual_contact_preference(optout, consentimento, version, blocked):
     conversation = SimpleNamespace(igreja_id=UUID(int=1), pessoa_id=UUID(int=2))
+    accepted = get_settings().agent_term_version if version == "current" else version
 
     class Session:
         def execute(self, _statement):
-            return SimpleNamespace(scalar_one_or_none=lambda: optout)
+            return SimpleNamespace(one_or_none=lambda: (optout, consentimento, accepted))
 
-    if optout is False:
-        _respect_manual_contact_preference(Session(), conversation)
-    else:
+    if blocked:
         with pytest.raises(HTTPException) as exc:
             _respect_manual_contact_preference(Session(), conversation)
         assert exc.value.status_code == 409
         assert "envio" in exc.value.detail.lower()
+    else:
+        _respect_manual_contact_preference(Session(), conversation)
 
 
-def test_unlinked_conversation_retains_existing_contract():
-    # No contact preference record exists for an unlinked thread.
-    _respect_manual_contact_preference(None, SimpleNamespace(pessoa_id=None))
+def test_unlinked_conversation_requires_confirmed_consent():
+    with pytest.raises(HTTPException) as exc:
+        _respect_manual_contact_preference(None, SimpleNamespace(pessoa_id=None))
+    assert exc.value.status_code == 409
+    assert exc.value.detail == "Consentimento para envio não confirmado."
 
 
 class AttendanceFixture:
@@ -55,6 +69,7 @@ class AttendanceFixture:
             ultima_mensagem="Anterior", updated_at=None,
         )
         self.person = SimpleNamespace(optout=optout, consentimento=not optout)
+        self.accepted_version = get_settings().agent_term_version
         self.messages = []
         self.deliveries = []
         self.commits = 0
@@ -64,7 +79,9 @@ class AttendanceFixture:
         if entity is Conversation:
             result = self.conv
         elif entity is Pessoa:
-            result = self.person.optout
+            return SimpleNamespace(one_or_none=lambda: (
+                self.person.optout, self.person.consentimento, self.accepted_version,
+            ))
         elif entity is WhatsappConnection:
             result = SimpleNamespace(status="online", instance="fixture")
         else:
@@ -148,3 +165,31 @@ def test_manual_contact_optout_respected(kind):
     assert fixture.commits == 0
     assert fixture.conv.ultima_mensagem == "Anterior"
     assert fixture.person.optout is True
+
+
+@pytest.mark.parametrize("kind", ["text", "media"])
+@pytest.mark.parametrize("condition", ["unlinked", "unknown_term", "unconfirmed"])
+def test_manual_communication_without_confirmed_consent(kind, condition):
+    fixture = AttendanceFixture(False)
+    if condition == "unlinked":
+        fixture.conv.pessoa_id = None
+    elif condition == "unknown_term":
+        fixture.accepted_version = None
+    else:
+        fixture.person.consentimento = False
+    with pytest.raises(HTTPException) as exc:
+        if kind == "text":
+            send_message(
+                str(fixture.conv.id), SendMessageRequest(texto="Olá"),
+                db=fixture, current_user=fixture.actor, evolution=fixture,
+            )
+        else:
+            send_media_message(
+                str(fixture.conv.id), SendMediaRequest(mime="image/png", base64="Zm9v"),
+                db=fixture, current_user=fixture.actor, evolution=fixture, storage=fixture,
+            )
+    assert exc.value.status_code == 409
+    assert exc.value.detail == "Consentimento para envio não confirmado."
+    assert fixture.deliveries == fixture.messages == []
+    assert fixture.commits == 0
+    assert fixture.conv.ultima_mensagem == "Anterior"
