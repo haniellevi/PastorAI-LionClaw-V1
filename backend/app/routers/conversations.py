@@ -670,6 +670,8 @@ def send_message(
             detail="Assuma o atendimento antes de responder.",
         )
 
+    _respect_manual_contact_preference(db, conv)
+
     conn = db.execute(
         select(WhatsappConnection).where(
             WhatsappConnection.igreja_id == uuid.UUID(current_user.igreja_id)
@@ -744,6 +746,8 @@ def send_media_message(
             status_code=status.HTTP_409_CONFLICT,
             detail="Assuma o atendimento antes de responder.",
         )
+
+    _respect_manual_contact_preference(db, conv)
 
     conn = db.execute(
         select(WhatsappConnection).where(
@@ -923,6 +927,28 @@ def _get_conversation_for_update(db: Session, conversation_id: str) -> Conversat
             status_code=status.HTTP_404_NOT_FOUND, detail="Conversa não encontrada"
         )
     return conv
+
+
+def _respect_manual_contact_preference(db: Session, conv: Conversation) -> None:
+    """Respect the recorded global opt-out before text or media delivery."""
+    if conv.pessoa_id is None:
+        return
+    optout = db.execute(
+        select(Pessoa.optout).where(
+            Pessoa.id == conv.pessoa_id,
+            Pessoa.igreja_id == conv.igreja_id,
+        )
+    ).scalar_one_or_none()
+    if optout is None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Contato indisponível para envio.",
+        )
+    if optout:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Este contato pediu para não receber mensagens. Envio bloqueado.",
+        )
 
 
 def _authorize_conversation_view(conv: Conversation, current_user: CurrentUser) -> None:

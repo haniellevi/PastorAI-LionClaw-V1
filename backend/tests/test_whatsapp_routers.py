@@ -208,6 +208,7 @@ def test_send_media_guard_blocks_before_storage_upload(monkeypatch) -> None:
         estado="humano",
         assumido_por=app_user_id,
         telefone="5511999990000",
+        pessoa_id=None,
     )
     connection = SimpleNamespace(status="online", instance="igreja-1")
 
@@ -230,9 +231,6 @@ def test_send_media_guard_blocks_before_storage_upload(monkeypatch) -> None:
     monkeypatch.setattr(
         conversations, "_get_conversation_for_update", lambda *_args: conv
     )
-    monkeypatch.setattr(
-        conversations, "_authorize_conversation_view", lambda *_args: None
-    )
     monkeypatch.setattr(conversations, "external_sends_allowed", lambda: False)
 
     with pytest.raises(HTTPException) as exc_info:
@@ -245,6 +243,7 @@ def test_send_media_guard_blocks_before_storage_upload(monkeypatch) -> None:
                 app_user_id=str(app_user_id),
                 chat_nome=None,
                 nome="Pastor Teste",
+                roles=frozenset({"admin"}),
             ),
             evolution=_ForbiddenEvolution(),
             storage=_ForbiddenStorage(),
