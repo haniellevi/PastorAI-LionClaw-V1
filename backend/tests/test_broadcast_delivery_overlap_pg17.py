@@ -1,12 +1,13 @@
-"""PostgreSQL proof that overlapping broadcast workers never send twice.
+"""PostgreSQL check that overlapping broadcast workers send each delivery at most once.
 
 The production contract keeps exactly one broadcast worker running, including
 across daemon restarts and rollbacks.  These tests do not replace that
-contract: they prove, with synthetic data on a disposable database, the
+contract: they check, with synthetic data on a disposable database, the
 application-level fallback if two processes ever overlap (an old standalone
-worker plus its replacement, or a worker restarted mid-send).  Real claim SQL
-(``FOR UPDATE SKIP LOCKED``), the transport fence and the reaper are exercised;
-only Evolution is simulated.
+worker plus its replacement, or a worker restarted mid-send).  The service's
+claim SQL (``FOR UPDATE SKIP LOCKED``), transport fence and reaper run
+unchanged; only Evolution is simulated.  The tables and tenant policies here
+are a minimal synthetic projection, not the production schema or its RLS.
 """
 
 from __future__ import annotations
@@ -161,17 +162,45 @@ def _seed(engine: Engine, recipients: int) -> tuple[uuid.UUID, list[uuid.UUID]]:
 
 
 class _RecordingEvolution:
-    def __init__(self, pause: float = 0.0) -> None:
+    def __init__(self) -> None:
         self.calls: list[str] = []
+        self.calls_by_worker: Counter = Counter()
         self._lock = threading.Lock()
-        self._pause = pause
 
     def send_text_classificado(self, _instance, phone, _message):
-        if self._pause:
-            time.sleep(self._pause)
         with self._lock:
             self.calls.append(phone)
+            self.calls_by_worker[threading.current_thread().name] += 1
         return BroadcastSendResult("aceito")
+
+
+class _RendezvousEvolution(_RecordingEvolution):
+    """Hold each worker's first transport until both workers are inside it.
+
+    Each worker can only reach the transport after committing its own claim,
+    so the rendezvous proves both processes held distinct claims at the same
+    time.  The bounded timeout breaks the barrier instead of hanging.
+    """
+
+    def __init__(self, workers: int, timeout: float) -> None:
+        super().__init__()
+        self._rendezvous = threading.Barrier(workers, timeout=timeout)
+        self._entered: set[str] = set()
+        self._entered_lock = threading.Lock()
+        self.rendezvous_failed = False
+
+    def send_text_classificado(self, instance, phone, message):
+        worker = threading.current_thread().name
+        with self._entered_lock:
+            first = worker not in self._entered
+            self._entered.add(worker)
+        if first:
+            try:
+                self._rendezvous.wait()
+            except threading.BrokenBarrierError:
+                self.rendezvous_failed = True
+                raise
+        return super().send_text_classificado(instance, phone, message)
 
 
 def _statuses(engine: Engine) -> Counter:
@@ -182,27 +211,41 @@ def _statuses(engine: Engine) -> Counter:
 def test_old_and_replacement_workers_overlapping_send_each_delivery_once(overlap_engine):
     _seed(overlap_engine, recipients=12)
     factory = sessionmaker(bind=overlap_engine)
-    evolution = _RecordingEvolution(pause=0.01)
-    barrier = threading.Barrier(2)
+    workers = ("broadcast-antigo-avulso", "broadcast-substituto")
+    evolution = _RendezvousEvolution(workers=len(workers), timeout=10)
     errors: list[BaseException] = []
 
+    def pending() -> int:
+        with Session(overlap_engine) as session:
+            return session.execute(
+                select(func.count()).select_from(BroadcastEntrega).where(
+                    BroadcastEntrega.status.in_(("pendente", "falhou_retentavel"))
+                )
+            ).scalar_one()
+
     def run(worker_id: str) -> None:
+        # Like the real worker loop, a cycle that found the execution row busy
+        # (SKIP LOCKED) simply runs again on the next tick, within a deadline.
+        deadline = time.monotonic() + 15
         try:
-            barrier.wait(timeout=5)
-            delivery.dispatch_pending_deliveries(
-                factory,
-                evolution,
-                now=_NOW,
-                worker_id=worker_id,
-                limit=50,
-                send_interval_ms=0,
-            )
+            while time.monotonic() < deadline:
+                delivery.dispatch_pending_deliveries(
+                    factory,
+                    evolution,
+                    now=_NOW,
+                    worker_id=worker_id,
+                    limit=50,
+                    send_interval_ms=0,
+                )
+                if not pending():
+                    return
+                time.sleep(0.005)
         except BaseException as exc:  # pragma: no cover - surfaced below
             errors.append(exc)
 
     threads = [
         threading.Thread(target=run, args=(name,), name=name)
-        for name in ("broadcast-antigo-avulso", "broadcast-substituto")
+        for name in workers
     ]
     for thread in threads:
         thread.start()
@@ -211,6 +254,12 @@ def test_old_and_replacement_workers_overlapping_send_each_delivery_once(overlap
 
     assert not errors
     assert all(not thread.is_alive() for thread in threads)
+    assert not evolution.rendezvous_failed
+    # Both processes sent, so the overlap really happened.
+    assert set(evolution.calls_by_worker) == set(workers)
+    assert all(evolution.calls_by_worker[name] >= 1 for name in workers)
+    assert sum(evolution.calls_by_worker.values()) == 12
+    # At most one transport per delivery across both processes.
     assert len(evolution.calls) == 12
     assert max(Counter(evolution.calls).values()) == 1
     assert _statuses(overlap_engine) == Counter({"aceito": 12})
@@ -279,7 +328,7 @@ def test_restart_mid_send_never_resends_and_rejects_late_result(overlap_engine):
     assert _statuses(overlap_engine) == Counter({"desconhecido": 1})
 
 
-def test_worker_that_lost_its_lease_cannot_send_after_replacement_claims(overlap_engine):
+def test_stale_worker_cannot_renew_fence_after_lease_reaped(overlap_engine):
     igreja_id, _ = _seed(overlap_engine, recipients=1)
     factory = sessionmaker(bind=overlap_engine)
     stale = delivery._claim_next_delivery(
