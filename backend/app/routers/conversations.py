@@ -27,12 +27,14 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from pydantic import BaseModel, Field, field_validator
-from sqlalchemy import desc, func, or_, select, tuple_
+from sqlalchemy import case, desc, func, or_, select, tuple_
 from sqlalchemy.orm import Session, aliased
 
+from app.config import get_settings
 from app.db.models import (
     AgentConfig,
     AppUser,
+    ConsentRecord,
     Conversation,
     Message,
     Pessoa,
@@ -42,6 +44,7 @@ from app.db.models import (
 from app.db.session import get_db
 from app.deps import CurrentUser, require_role, require_screen
 from app.domain.agent_reply import AGENT_REPLY_CONFIRMED
+from app.domain.consent import needs_reaccept
 from app.domain.conversations import (
     can_access_inbox,
     has_full_inbox,
@@ -74,6 +77,43 @@ router = APIRouter(prefix="/conversations", tags=["conversations"])
 # ---------------------------------------------------------------------------
 # Schemas
 # ---------------------------------------------------------------------------
+def _manual_delivery_blocked(
+    pessoa_id: uuid.UUID | None,
+    optout: bool | None,
+    consentimento: bool | None,
+    accepted_version: str | None,
+    current_version: str | None,
+) -> bool:
+    """Allow only a linked contact with confirmed current legacy consent."""
+    return not (
+        pessoa_id is not None
+        and optout is False
+        and consentimento is True
+        and bool(current_version)
+        and not needs_reaccept(accepted_version, current_version)
+    )
+
+
+def _latest_manual_consent_version():
+    """Latest dated legacy acceptance; ambiguous ordering is unconfirmed."""
+    return (
+        select(case(
+            (func.count() == 1, func.max(ConsentRecord.termo_versao)),
+            else_=None,
+        ))
+        .where(
+            ConsentRecord.igreja_id == Pessoa.igreja_id,
+            ConsentRecord.pessoa_id == Pessoa.id,
+            ConsentRecord.aceite_em.is_not(None),
+        )
+        .group_by(ConsentRecord.aceite_em)
+        .order_by(ConsentRecord.aceite_em.desc())
+        .limit(1)
+        .correlate(Pessoa)
+        .scalar_subquery()
+    )
+
+
 class ConversationOut(BaseModel):
     id: str
     telefone: str
@@ -89,6 +129,7 @@ class ConversationOut(BaseModel):
     atualizadoEm: str | None = None  # noqa: N815 - hora da última atividade (lista)
     tipo: str | None = None  # tipo da pessoa vinculada (marca discreta no chat)
     semInteresse: bool = False  # noqa: N815 - CSIM da pessoa vinculada
+    envioBloqueado: bool = True  # noqa: N815
 
     @classmethod
     def from_model(
@@ -98,6 +139,10 @@ class ConversationOut(BaseModel):
         assumido_por_nome: str | None = None,
         tipo: str | None = None,
         sem_interesse: bool = False,
+        optout: bool | None = None,
+        consentimento: bool | None = None,
+        accepted_version: str | None = None,
+        current_version: str | None = None,
     ) -> "ConversationOut":
         return cls(
             id=str(c.id),
@@ -114,6 +159,9 @@ class ConversationOut(BaseModel):
             atualizadoEm=c.updated_at.isoformat() if c.updated_at else None,
             tipo=tipo,
             semInteresse=bool(sem_interesse),
+            envioBloqueado=_manual_delivery_blocked(
+                c.pessoa_id, optout, consentimento, accepted_version, current_version,
+            ),
         )
 
 
@@ -259,6 +307,18 @@ def list_conversations(
             holder.chat_nome,
             Pessoa.tipo,
             Pessoa.sem_interesse,
+            case(
+                (Pessoa.igreja_id == Conversation.igreja_id, Pessoa.optout),
+                else_=None,
+            ).label("optout"),
+            case(
+                (Pessoa.igreja_id == Conversation.igreja_id, Pessoa.consentimento),
+                else_=None,
+            ).label("consentimento"),
+            case(
+                (Pessoa.igreja_id == Conversation.igreja_id, _latest_manual_consent_version()),
+                else_=None,
+            ).label("accepted_version"),
         )
         # Nome do contato vinculado (humaniza a UI); LEFT JOIN preserva
         # conversas sem pessoa vinculada (nome fica None -> front usa telefone).
@@ -282,6 +342,7 @@ def list_conversations(
         .limit(pagination.limit)
     ).all()
 
+    current_version = get_settings().agent_term_version
     return Page[ConversationOut](
         items=[
             ConversationOut.from_model(
@@ -290,8 +351,13 @@ def list_conversations(
                 assumido_por_nome=(holder_chat or holder_nome),
                 tipo=tipo,
                 sem_interesse=sem_interesse,
+                optout=optout,
+                consentimento=consentimento,
+                accepted_version=accepted_version,
+                current_version=current_version,
             )
-            for c, nome, holder_nome, holder_chat, tipo, sem_interesse in rows
+            for (c, nome, holder_nome, holder_chat, tipo, sem_interesse,
+                 optout, consentimento, accepted_version) in rows
         ],
         page=pagination.page,
         pageSize=pagination.page_size,
@@ -670,6 +736,8 @@ def send_message(
             detail="Assuma o atendimento antes de responder.",
         )
 
+    _respect_manual_contact_preference(db, conv)
+
     conn = db.execute(
         select(WhatsappConnection).where(
             WhatsappConnection.igreja_id == uuid.UUID(current_user.igreja_id)
@@ -744,6 +812,8 @@ def send_media_message(
             status_code=status.HTTP_409_CONFLICT,
             detail="Assuma o atendimento antes de responder.",
         )
+
+    _respect_manual_contact_preference(db, conv)
 
     conn = db.execute(
         select(WhatsappConnection).where(
@@ -923,6 +993,41 @@ def _get_conversation_for_update(db: Session, conversation_id: str) -> Conversat
             status_code=status.HTTP_404_NOT_FOUND, detail="Conversa não encontrada"
         )
     return conv
+
+
+def _respect_manual_contact_preference(db: Session, conv: Conversation) -> None:
+    """Require confirmed current consent before text or media delivery."""
+    if conv.pessoa_id is None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Consentimento para envio não confirmado.",
+        )
+    preference = db.execute(
+        select(Pessoa.optout, Pessoa.consentimento, _latest_manual_consent_version()).where(
+            Pessoa.id == conv.pessoa_id,
+            Pessoa.igreja_id == conv.igreja_id,
+        )
+    ).one_or_none()
+    if preference is None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Contato indisponível para envio.",
+        )
+    optout, consentimento, accepted_version = preference
+    if not _manual_delivery_blocked(
+        conv.pessoa_id, optout, consentimento, accepted_version,
+        get_settings().agent_term_version,
+    ):
+        return
+    if optout is not True:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Consentimento para envio não confirmado.",
+        )
+    raise HTTPException(
+        status_code=status.HTTP_409_CONFLICT,
+        detail="Este contato pediu para não receber mensagens. Envio bloqueado.",
+    )
 
 
 def _authorize_conversation_view(conv: Conversation, current_user: CurrentUser) -> None:
