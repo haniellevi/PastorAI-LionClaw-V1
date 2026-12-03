@@ -46,6 +46,8 @@ import "./people-ux-v2.css";
 
 type Tab = "novos-contatos" | "visitantes";
 
+const GANHAR_PAGE_SIZE = 50;
+
 interface Toast {
   kind: "ok" | "err";
   text: string;
@@ -77,18 +79,37 @@ export function GanharScreen() {
   const [contacts, setContacts] = useState<Contact[]>([]);
   const [cells, setCells] = useState<Cell[]>([]);
   const [loading, setLoading] = useState(true);
-  const [loaded, setLoaded] = useState(false);
+  const [loadedKey, setLoadedKey] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [tab, setTab] = useState<Tab>("novos-contatos");
   const [pageNumber, setPageNumber] = useState(1);
-  const [total, setTotal] = useState(0);
+  const [pagination, setPagination] = useState({
+    page: 1,
+    pageSize: GANHAR_PAGE_SIZE,
+    total: 0,
+  });
   const [summary, setSummary] = useState<GanharSummary | null>(null);
   const [search, setSearch] = useState("");
   const [query, setQuery] = useState("");
   const loadGeneration = useRef(0);
-  const loadedQueryKey = useRef("");
+  const loadControllerRef = useRef<AbortController | null>(null);
   const dataKey = `${tab}:${pageNumber}:${query}:${user?.churchId ?? ""}`;
-  useEffect(() => { if (search.trim() === query) return; const timer = window.setTimeout(() => { setQuery(search.trim()); setPageNumber(1); },250); return () => window.clearTimeout(timer); },[search,query]);
+  const hasCurrentData = loadedKey === dataKey;
+  useEffect(() => {
+    const trimmed = search.trim().slice(0, 120);
+    if (trimmed === query) return;
+    const timer = window.setTimeout(() => {
+      setQuery(trimmed);
+      setPageNumber(1);
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [search, query]);
+
+  const clearSearch = useCallback(() => {
+    setSearch("");
+    setQuery("");
+    setPageNumber(1);
+  }, []);
 
   const [busyId, setBusyId] = useState<string | null>(null);
   const [linkTarget, setLinkTarget] = useState<Contact | null>(null);
@@ -116,10 +137,13 @@ export function GanharScreen() {
   const load = useCallback(
     async (mode: "initial" | "retry") => {
       if (!token) return;
+      loadControllerRef.current?.abort();
+      const controller = new AbortController();
+      loadControllerRef.current = controller;
       const generation = ++loadGeneration.current;
       setLoading(true);
-      if (mode === "initial" && loadedQueryKey.current !== dataKey) setLoaded(false);
       if (mode === "retry") {
+        clearAuthedResponseCache(token, ["/pipeline/summary?"]);
         clearAuthedResponseCache(
           token,
           canLinkCell ? ["/pipeline?", "/cells?"] : ["/pipeline?"],
@@ -127,15 +151,24 @@ export function GanharScreen() {
       }
       setError(null);
       try {
-        const page = await fetchGanharPage(token, {page:pageNumber,pageSize:50,group:tab,...(query ? {q:query} : {})});
-        if (generation !== loadGeneration.current) return;
-        setContacts(page.items);
-        setTotal(page.total);
+        const page = await fetchGanharPage(token, {
+          page: pageNumber,
+          pageSize: GANHAR_PAGE_SIZE,
+          group: tab,
+          signal: controller.signal,
+          ...(query ? { q: query } : {}),
+        });
+        if (controller.signal.aborted || loadGeneration.current !== generation) return;
+        setContacts(page.items.slice(0, GANHAR_PAGE_SIZE));
+        setPagination({
+          page: page.page || pageNumber,
+          pageSize: Math.max(1, Math.min(page.pageSize || GANHAR_PAGE_SIZE, 200)),
+          total: page.total,
+        });
         setSummary(page.summary);
-        loadedQueryKey.current = dataKey;
-        setLoaded(true);
+        setLoadedKey(dataKey);
       } catch (err) {
-        if (generation !== loadGeneration.current) return;
+        if (controller.signal.aborted || loadGeneration.current !== generation) return;
         if (handleSessionError(err)) return;
         setError(
           err instanceof ApiError
@@ -143,7 +176,8 @@ export function GanharScreen() {
             : "Não foi possível carregar a base de entrada.",
         );
       } finally {
-        if (generation === loadGeneration.current) setLoading(false);
+        if (loadControllerRef.current === controller) loadControllerRef.current = null;
+        if (loadGeneration.current === generation) setLoading(false);
       }
     },
     [token, pageNumber, tab, query, dataKey, canLinkCell, handleSessionError],
@@ -151,7 +185,11 @@ export function GanharScreen() {
 
   useEffect(() => {
     void load("initial");
-    return () => { loadGeneration.current += 1; };
+    return () => {
+      loadGeneration.current += 1;
+      loadControllerRef.current?.abort();
+      loadControllerRef.current = null;
+    };
   }, [load]);
 
   const toastTimer = useRef<number | null>(null);
@@ -186,14 +224,15 @@ export function GanharScreen() {
   }> = useMemo(() => {
     const semAcomp = visitantes.filter((v) => !v.celulaId).length;
     const comDecisao = visitantes.filter((v) => v.aceitouJesus).length;
+    const visitantesSemCelula = summary?.visitantesSemCelula ?? semAcomp;
     return [
       { icon: "user" as const, label: "Novos contatos", value: summary?.novosContatos ?? novos.length, delta: "redes e WhatsApp" },
       {
         icon: "user" as const,
         label: "Visitantes sem acompanhamento",
-        value: summary?.visitantesSemCelula ?? semAcomp,
+        value: visitantesSemCelula,
         delta: "conectar a uma célula",
-        alert: semAcomp > 0,
+        alert: visitantesSemCelula > 0,
       },
       { icon: "check" as const, label: "Visitantes com decisão", value: summary?.visitantesComDecisao ?? comDecisao, delta: "aceitaram Jesus" },
       { icon: "ganhar" as const, label: "Base de entrada", value: summary?.total ?? contacts.length, delta: "no estágio Ganhar" },
@@ -214,10 +253,28 @@ export function GanharScreen() {
       setBusyId(c.id);
       try {
         await promoteContact(token, c.id, "consolidar");
+        const remainingOnPage = contacts.filter((p) => p.id !== c.id).length;
+        const nextTotal = Math.max(0, pagination.total - 1);
         setContacts((prev) => prev.filter((p) => p.id !== c.id));
         const removed = summarizeGanhar([c]);
-        setSummary(current => current ? Object.fromEntries(Object.entries(current).map(([key,value]) => [key,Math.max(0,value - removed[key as keyof GanharSummary])])) as unknown as GanharSummary : null);
-        setTotal(current => Math.max(0,current - 1));
+        setSummary((current) =>
+          current
+            ? (Object.fromEntries(
+                Object.entries(current).map(([key, value]) => [
+                  key,
+                  Math.max(0, value - removed[key as keyof GanharSummary]),
+                ]),
+              ) as unknown as GanharSummary)
+            : null,
+        );
+        setPagination((current) => ({ ...current, total: nextTotal }));
+        const maxPage = Math.max(
+          1,
+          Math.ceil(nextTotal / Math.max(1, pagination.pageSize)),
+        );
+        if (pageNumber > maxPage || (pageNumber > 1 && remainingOnPage === 0)) {
+          setPageNumber(Math.min(maxPage, Math.max(1, pageNumber - 1)));
+        }
         flashToast({ kind: "ok", text: `${c.nome} promovido para Consolidar.` });
       } catch (err) {
         if (handleSessionError(err)) return;
@@ -229,7 +286,16 @@ export function GanharScreen() {
         setBusyId(null);
       }
     },
-    [canAdvancePipeline, token, flashToast, handleSessionError],
+    [
+      canAdvancePipeline,
+      token,
+      contacts,
+      pagination.pageSize,
+      pagination.total,
+      pageNumber,
+      flashToast,
+      handleSessionError,
+    ],
   );
 
   const handleLink = useCallback(
@@ -257,8 +323,18 @@ export function GanharScreen() {
     [canLinkCell, token, linkTarget, flashToast, handleSessionError],
   );
 
-  const showSkeleton = loading && !loaded;
+  const showSkeleton = !hasCurrentData && (loading || error === null);
   const rows = tab === "novos-contatos" ? novos : visitantes;
+  const totalPages = Math.max(
+    1,
+    Math.ceil(pagination.total / Math.max(1, pagination.pageSize)),
+  );
+  const pageStart =
+    pagination.total === 0 ? 0 : (pagination.page - 1) * pagination.pageSize + 1;
+  const pageEnd =
+    pagination.total === 0
+      ? 0
+      : Math.min(pagination.total, pageStart + Math.max(0, rows.length - 1));
 
   // ---- colunas por aba ----------------------------------------------------
   const novosColumns: Array<Column<Contact>> = useMemo(
@@ -446,8 +522,38 @@ export function GanharScreen() {
         </div>
       ) : null}
 
-      <div className="field"><label htmlFor="ganhar-search">Buscar nome, telefone ou e-mail</label><input id="ganhar-search" type="search" value={search} onChange={event => setSearch(event.target.value)} /></div>
-      <div className="card">
+      <div className="people-toolbar people-list-region">
+        <div className="field">
+          <label htmlFor="ganhar-search">Buscar nome, telefone ou e-mail</label>
+          <input
+            id="ganhar-search"
+            type="search"
+            value={search}
+            maxLength={120}
+            autoComplete="off"
+            placeholder="Nome, telefone ou e-mail…"
+            onChange={(event) => setSearch(event.target.value)}
+          />
+        </div>
+        {search ? (
+          <button
+            type="button"
+            className="btn btn-sm"
+            onClick={clearSearch}
+            disabled={loading && !hasCurrentData}
+          >
+            Limpar busca
+          </button>
+        ) : null}
+        <p className="people-meta" role="status" aria-live="polite">
+          {hasCurrentData && !error
+            ? `${pagination.total} ${pagination.total === 1 ? "pessoa" : "pessoas"} nesta aba`
+            : loading
+              ? "Carregando pessoas…"
+              : "Lista indisponível"}
+        </p>
+      </div>
+      <div className="card" aria-busy={loading}>
         <div className="panel-title">
           Pessoas que chegaram
           <div className="right">
@@ -458,7 +564,7 @@ export function GanharScreen() {
                 className={`tab${tab === "novos-contatos" ? " active" : ""}`}
                 onClick={() => { setTab("novos-contatos"); setPageNumber(1); }}
               >
-                Novos contatos {loaded ? <span className="num">{summary?.novosContatos ?? novos.length}</span> : null}
+                Novos contatos {hasCurrentData ? <span className="num">{summary?.novosContatos ?? novos.length}</span> : null}
               </button>
               <button
                 type="button"
@@ -466,7 +572,7 @@ export function GanharScreen() {
                 className={`tab${tab === "visitantes" ? " active" : ""}`}
                 onClick={() => { setTab("visitantes"); setPageNumber(1); }}
               >
-                Visitantes {loaded ? <span className="num">{summary ? summary.total - summary.novosContatos : visitantes.length}</span> : null}
+                Visitantes {hasCurrentData ? <span className="num">{summary ? Math.max(0, summary.total - summary.novosContatos) : visitantes.length}</span> : null}
               </button>
             </div>
           </div>
@@ -490,30 +596,72 @@ export function GanharScreen() {
               </div>
             ))}
           </div>
-        ) : !loaded ? null : (
-          <DataTable
-            className="people-table"
-            columns={tab === "novos-contatos" ? novosColumns : visitantesColumns}
-            rows={rows}
-            rowKey={(c) => c.id}
-            empty={{
-              icon: tab === "novos-contatos" ? "user" : "ganhar",
-              title:
-                tab === "novos-contatos"
-                  ? "Nenhum novo contato por aqui."
-                  : "Nenhum visitante aguardando.",
-              hint:
-                tab === "novos-contatos"
-                  ? "Quem falar com a igreja pelo WhatsApp aparece aqui."
-                  : "Visitantes registrados no estágio Ganhar aparecem nesta lista.",
-            }}
-            onRowClick={canOpenContact ? openContact : undefined}
-          />
+        ) : !hasCurrentData ? null : (
+          <>
+            <DataTable
+              className="people-table"
+              columns={tab === "novos-contatos" ? novosColumns : visitantesColumns}
+              rows={rows}
+              rowKey={(c) => c.id}
+              empty={{
+                icon: tab === "novos-contatos" ? "user" : "ganhar",
+                title: query
+                  ? "Nenhuma pessoa encontrada para esta busca."
+                  : tab === "novos-contatos"
+                    ? "Nenhum novo contato por aqui."
+                    : "Nenhum visitante aguardando.",
+                hint: query
+                  ? "Tente outro nome, telefone ou e-mail, ou limpe a busca."
+                  : tab === "novos-contatos"
+                    ? "Quem falar com a igreja pelo WhatsApp aparece aqui."
+                    : "Visitantes registrados no estágio Ganhar aparecem nesta lista.",
+              }}
+              onRowClick={canOpenContact ? openContact : undefined}
+            />
+            {pagination.total > 0 ? (
+              <nav
+                aria-label="Paginação da base de entrada"
+                aria-busy={loading}
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: "var(--s2)",
+                  flexWrap: "wrap",
+                  padding: "var(--s3)",
+                  borderTop: "1px solid var(--border)",
+                }}
+              >
+                <span className="sub" role="status" aria-live="polite">
+                  Mostrando {pageStart}–{pageEnd} de {pagination.total}. Página {pagination.page} de {totalPages}.
+                </span>
+                {totalPages > 1 ? (
+                  <span style={{ display: "flex", gap: "var(--s2)" }}>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      disabled={loading || pageNumber <= 1}
+                      onClick={() => setPageNumber((value) => Math.max(1, value - 1))}
+                    >
+                      Página anterior
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      disabled={loading || pageNumber >= totalPages}
+                      onClick={() => setPageNumber((value) => Math.min(totalPages, value + 1))}
+                    >
+                      Próxima página
+                    </button>
+                  </span>
+                ) : null}
+              </nav>
+            ) : null}
+          </>
         )}
       </div>
 
-      {loaded && total > 50 ? <div className="people-toolbar"><button type="button" className="btn btn-sm" disabled={loading || pageNumber <= 1} onClick={() => setPageNumber(value => value - 1)}>Página anterior</button><span role="status">Página {pageNumber} de {Math.ceil(total / 50)} · {total} pessoas nesta aba</span><button type="button" className="btn btn-sm" disabled={loading || pageNumber * 50 >= total} onClick={() => setPageNumber(value => value + 1)}>Próxima página</button></div> : null}
-      {loaded || showSkeleton ? <details className="people-disclosure people-overview">
+      {hasCurrentData || showSkeleton ? <details className="people-disclosure people-overview">
         <summary>Resumo da base de entrada</summary>
       <div className="stat-grid">
         {showSkeleton

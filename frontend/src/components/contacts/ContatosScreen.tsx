@@ -127,7 +127,15 @@ export function ContatosScreen({ selectedId }: { selectedId?: string | null }) {
   const [currentPage, setCurrentPage] = useState(1);
   const [search, setSearch] = useState("");
   const [query, setQuery] = useState("");
-  useEffect(() => { if (search.trim() === query) return; const timer = window.setTimeout(() => { setQuery(search.trim()); setCurrentPage(1); }, 250); return () => window.clearTimeout(timer); }, [search,query]);
+  useEffect(() => {
+    const trimmed = search.trim().slice(0, 120);
+    if (trimmed === query) return;
+    const timer = window.setTimeout(() => {
+      setQuery(trimmed);
+      setCurrentPage(1);
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [search, query]);
   const currentDataKey = `${filter}:${currentPage}:${query}`;
   const hasCurrentData = loadedKey === currentDataKey;
   const [pagination, setPagination] = useState({
@@ -765,7 +773,7 @@ export function ContatosScreen({ selectedId }: { selectedId?: string | null }) {
         </div>
         <div className="field">
           <label htmlFor="people-search">Buscar nome, telefone ou e-mail</label>
-          <input id="people-search" type="search" value={search} onChange={event => setSearch(event.target.value)} autoComplete="off" />
+          <input id="people-search" type="search" value={search} maxLength={120} onChange={event => setSearch(event.target.value)} autoComplete="off" />
         </div>
         <p className="people-meta" role="status" aria-live="polite">
           {hasCurrentData && !error
