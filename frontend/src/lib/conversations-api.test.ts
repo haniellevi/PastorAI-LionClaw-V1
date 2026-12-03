@@ -212,7 +212,7 @@ describe("CAP-13: envioBloqueado opcional e recusa 409", () => {
     const items = [
       {
         id: "c-true",
-        telefone: "5511999990001",
+        telefone: "5500000000101",
         pessoaId: "p-1",
         nome: "Contato Bloqueado",
         estado: "humano",
@@ -229,7 +229,7 @@ describe("CAP-13: envioBloqueado opcional e recusa 409", () => {
       },
       {
         id: "c-false",
-        telefone: "5511999990002",
+        telefone: "5500000000102",
         pessoaId: "p-2",
         nome: "Contato Liberado",
         estado: "humano",
@@ -246,7 +246,7 @@ describe("CAP-13: envioBloqueado opcional e recusa 409", () => {
       },
       {
         id: "c-legacy",
-        telefone: "5511999990003",
+        telefone: "5500000000103",
         pessoaId: "p-3",
         nome: "Contato Legado",
         estado: "ia",

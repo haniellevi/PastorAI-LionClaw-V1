@@ -61,7 +61,7 @@ globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 function makeConv(over: Partial<Conversation>): Conversation {
   return {
     id: "conv-1",
-    telefone: "5511900000001",
+    telefone: "5500000000000",
     pessoaId: "p-1",
     nome: "Ana Souza",
     estado: "humano",
