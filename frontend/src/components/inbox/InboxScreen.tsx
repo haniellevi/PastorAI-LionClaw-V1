@@ -136,6 +136,16 @@ interface Toast {
   text: string;
 }
 
+const REJECTED_SEND_STATUSES = new Set([400, 403, 409, 413, 422, 429]);
+
+/** Mensagem de erro de envio: diferencia recusa definitiva (4xx) de falha ambígua (5xx/rede). */
+function sendFailureToastText(err: unknown, preserved: string, ambiguousSubject: string): string {
+  if (err instanceof ApiError && REJECTED_SEND_STATUSES.has(err.status)) {
+    return `${err.message} ${preserved}`;
+  }
+  return `Não foi possível confirmar o envio${ambiguousSubject}. ${preserved} Verifique a conversa antes de tentar novamente.`;
+}
+
 interface ConversationDraft {
   value: string;
   version: number;
@@ -810,12 +820,9 @@ function InboxSession() {
         return true;
       } catch (err) {
         if (handleSessionError(err)) return false;
-        const rejected = err instanceof ApiError && [400, 403, 409, 413, 422, 429].includes(err.status);
         flashToast({
           kind: "err",
-          text: rejected
-            ? `${err.message} Seu texto foi preservado.`
-            : "Não foi possível confirmar o envio. Seu texto foi preservado. Verifique a conversa antes de tentar novamente.",
+          text: sendFailureToastText(err, "Seu texto foi preservado.", ""),
         });
         return false;
       } finally {
@@ -862,10 +869,7 @@ function InboxSession() {
           : "Seu anexo foi preservado.";
         flashToast({
           kind: "err",
-          text:
-            err instanceof ApiError
-              ? `${err.message} ${preserved}`
-              : `Não foi possível enviar a mídia. ${preserved} Tente novamente.`,
+          text: sendFailureToastText(err, preserved, " da mídia"),
         });
         return false;
       }

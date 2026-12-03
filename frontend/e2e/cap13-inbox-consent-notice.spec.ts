@@ -35,6 +35,7 @@ test("CAP-13: exibe aviso apenas quando envioBloqueado=true e 409 preserva texto
   const selfId = "00000000-0000-4000-8000-000000000001";
   let text409Calls = 0;
   let media409Calls = 0;
+  let media502Calls = 0;
 
   await page.route(`${API_URL}/conversations**`, async (route) => {
     const url = new URL(route.request().url());
@@ -142,6 +143,12 @@ test("CAP-13: exibe aviso apenas quando envioBloqueado=true e 409 preserva texto
       return;
     }
 
+    if (method === "POST" && pathname === "/conversations/cap13-allowed/messages/media") {
+      media502Calls += 1;
+      await json(route, 502, { detail: "Falha transitória após envio." });
+      return;
+    }
+
     if (method === "POST" && pathname === "/conversations/cap13-blocked/messages") {
       text409Calls += 1;
       await json(route, 409, { detail: "Consentimento para envio não confirmado." });
@@ -170,6 +177,20 @@ test("CAP-13: exibe aviso apenas quando envioBloqueado=true e 409 preserva texto
   await page.getByRole("button", { name: "Enviar mensagem", exact: true }).click();
   await expect(page.locator(".ds-toast--ok")).toContainText("Resposta enviada pelo número oficial.");
   await expect(composer).toHaveValue("");
+
+  // 1b. Falha 5xx no envio de mídia avisa para verificar a conversa antes de tentar novamente
+  await page.locator('.thread-foot input[type="file"]').setInputFiles({
+    name: "anexo-502.txt",
+    mimeType: "text/plain",
+    buffer: Buffer.from("Conteúdo sintético 502"),
+  });
+  await expect(page.locator(".attach-name")).toHaveText("anexo-502.txt");
+  await page.getByRole("button", { name: "Enviar mensagem", exact: true }).click();
+  await expect(page.locator(".ds-toast--err")).toContainText("Não foi possível confirmar o envio da mídia.");
+  await expect(page.locator(".ds-toast--err")).toContainText("Seu anexo foi preservado.");
+  await expect(page.locator(".ds-toast--err")).toContainText("Verifique a conversa antes de tentar novamente.");
+  await expect(page.locator(".attach-name")).toHaveText("anexo-502.txt");
+  expect(media502Calls).toBe(1);
 
   // 2. envioBloqueado === undefined (backend legado): não inventa aviso
   await page.locator(".conv").filter({ hasText: "Contato Legado Fictício" }).click();
@@ -218,5 +239,7 @@ test("CAP-13: exibe aviso apenas quando envioBloqueado=true e 409 preserva texto
 
   expect(safety.externalRequests).toEqual([]);
   expect(safety.pageErrors).toEqual([]);
-  expect(safety.consoleErrors.filter((message) => !message.includes("status of 409"))).toEqual([]);
+  expect(
+    safety.consoleErrors.filter((message) => !/status of (?:409|502)/.test(message)),
+  ).toEqual([]);
 });

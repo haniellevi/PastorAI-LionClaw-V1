@@ -10,7 +10,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ApiError } from "@/lib/dashboard-api";
-import type { Conversation } from "@/lib/conversations-api";
+import { SessionExpiredError, type Conversation } from "@/lib/conversations-api";
 
 const auth = vi.hoisted(() => ({
   token: "tok-cap13",
@@ -129,6 +129,7 @@ beforeEach(() => {
   apiMock.fetchMessages.mockResolvedValue([]);
   apiMock.fetchConversationPhoto.mockResolvedValue(null);
   apiMock.fetchInboxTransferTargets.mockResolvedValue({ items: [], page: 1, pageSize: 200, total: 0 });
+  auth.expireSession.mockReset();
 });
 
 afterEach(() => {
@@ -246,5 +247,114 @@ describe("InboxScreen — CAP-13 envioBloqueado e recusa 409", () => {
     expect(container.querySelector(".ds-toast--err")?.textContent).toContain(detail);
     expect(container.querySelector(".ds-toast--err")?.textContent).toContain("Seu texto e anexo foram preservados.");
     expect(container.querySelector(".conv .snippet")?.textContent).toBe("Mensagem anterior");
+  });
+
+  it("409 no envio de mídia sem legenda preserva anexo e informa bloqueio/preservação", async () => {
+    const detail = "Consentimento para envio não confirmado.";
+    apiMock.fetchConversations.mockResolvedValue({
+      items: [makeConv({ id: "c-media-409-nocap", nome: "Contato Mídia Sem Legenda", ultimaMensagem: "Mensagem anterior", envioBloqueado: true })],
+      page: 1,
+      pageSize: 100,
+      total: 1,
+    });
+    apiMock.sendMedia.mockRejectedValue(new ApiError(409, detail));
+
+    await act(async () => {
+      root.render(h(InboxScreen));
+    });
+    await flush();
+
+    const fileInput = container.querySelector<HTMLInputElement>('.thread-foot input[type="file"]')!;
+    const file = new File(["sintetico"], "comprovante.txt", { type: "text/plain" });
+    Object.defineProperty(fileInput, "files", { value: [file], configurable: true });
+    act(() => {
+      fileInput.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+
+    await act(async () => {
+      container.querySelector("form.thread-foot")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    });
+    await flush();
+
+    expect(apiMock.sendMedia).toHaveBeenCalledTimes(1);
+    expect(container.querySelector(".attach-name")?.textContent).toBe("comprovante.txt");
+    const toast = container.querySelector(".ds-toast--err")?.textContent ?? "";
+    expect(toast).toContain(detail);
+    expect(toast).toContain("Seu anexo foi preservado.");
+    expect(container.querySelector(".conv .snippet")?.textContent).toBe("Mensagem anterior");
+  });
+
+  it.each([
+    ["ApiError 5xx", new ApiError(502, "Falha no provedor")],
+    ["erro de rede", new Error("rede indisponível")],
+  ])("%s no envio de mídia avisa para verificar a conversa antes de tentar novamente e preserva anexo", async (_label, failure) => {
+    apiMock.fetchConversations.mockResolvedValue({
+      items: [makeConv({ id: "c-media-ambig", nome: "Contato Falha Ambígua", ultimaMensagem: "Mensagem anterior", envioBloqueado: false })],
+      page: 1,
+      pageSize: 100,
+      total: 1,
+    });
+    apiMock.sendMedia.mockRejectedValue(failure);
+
+    await act(async () => {
+      root.render(h(InboxScreen));
+    });
+    await flush();
+
+    const fileInput = container.querySelector<HTMLInputElement>('.thread-foot input[type="file"]')!;
+    const file = new File(["sintetico"], "documento.txt", { type: "text/plain" });
+    Object.defineProperty(fileInput, "files", { value: [file], configurable: true });
+    act(() => {
+      fileInput.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+
+    const composer = container.querySelector<HTMLInputElement>('input[aria-label="Resposta ao contato"]')!;
+    act(() => {
+      setNativeInputValue(composer, "Legenda em falha ambígua");
+    });
+
+    await act(async () => {
+      container.querySelector("form.thread-foot")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    });
+    await flush();
+
+    expect(apiMock.sendMedia).toHaveBeenCalledTimes(1);
+    expect(container.querySelector(".attach-name")?.textContent).toBe("documento.txt");
+    expect(composer.value).toBe("Legenda em falha ambígua");
+    const toast = container.querySelector(".ds-toast--err")?.textContent ?? "";
+    expect(toast).toContain("Não foi possível confirmar o envio da mídia.");
+    expect(toast).toContain("Seu texto e anexo foram preservados.");
+    expect(toast).toContain("Verifique a conversa antes de tentar novamente.");
+    expect(container.querySelector(".conv .snippet")?.textContent).toBe("Mensagem anterior");
+  });
+
+  it("SessionExpiredError no envio de mídia mantém fluxo de sessão expirada sem toast de erro", async () => {
+    apiMock.fetchConversations.mockResolvedValue({
+      items: [makeConv({ id: "c-media-401", nome: "Contato Sessão Expirada", ultimaMensagem: "Mensagem anterior", envioBloqueado: false })],
+      page: 1,
+      pageSize: 100,
+      total: 1,
+    });
+    apiMock.sendMedia.mockRejectedValue(new SessionExpiredError());
+
+    await act(async () => {
+      root.render(h(InboxScreen));
+    });
+    await flush();
+
+    const fileInput = container.querySelector<HTMLInputElement>('.thread-foot input[type="file"]')!;
+    const file = new File(["sintetico"], "sessao.txt", { type: "text/plain" });
+    Object.defineProperty(fileInput, "files", { value: [file], configurable: true });
+    act(() => {
+      fileInput.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+
+    await act(async () => {
+      container.querySelector("form.thread-foot")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    });
+    await flush();
+
+    expect(auth.expireSession).toHaveBeenCalledTimes(1);
+    expect(container.querySelector(".ds-toast--err")).toBeNull();
   });
 });
