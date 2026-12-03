@@ -98,3 +98,49 @@ def test_put_filters_central_grant_before_persisting() -> None:
     assert ("lider_celula", "minha-celula") in persisted
     assert session.flushes == 1
     assert session.commits == 1
+
+
+def test_get_returns_effective_matrix_without_legacy_inbox_grant() -> None:
+    session = _Session(
+        [
+            _row("membro", "dashboard"),
+            _row("membro", "inbox"),
+            _row("lider_mult", "dashboard"),
+            _row("lider_mult", "inbox"),
+            _row("operador", "dashboard"),
+        ]
+    )
+
+    result = get_permissions(
+        db=session,  # type: ignore[arg-type]
+        current_user=SimpleNamespace(igreja_id=IGREJA_ID),  # type: ignore[arg-type]
+    )
+
+    assert result.matriz["membro"] == ["dashboard"]
+    assert result.matriz["lider_mult"] == ["dashboard"]
+    assert result.matriz["operador"] == ["dashboard"]
+
+
+def test_put_filters_inbox_grant_outside_fixed_roles_before_persisting() -> None:
+    session = _Session()
+    payload = PermissionsMatrix(
+        matriz={
+            "membro": ["dashboard", "inbox"],
+            "lider_mult": ["dashboard", "g12", "inbox"],
+            "operador": ["dashboard"],
+        }
+    )
+
+    result = update_permissions(
+        payload,
+        db=session,  # type: ignore[arg-type]
+        current_user=SimpleNamespace(igreja_id=IGREJA_ID),  # type: ignore[arg-type]
+    )
+
+    assert result.matriz["membro"] == ["dashboard"]
+    assert result.matriz["lider_mult"] == ["dashboard", "g12"]
+    assert result.matriz["operador"] == ["dashboard"]
+    persisted = {(row.papel, row.tela) for row in session.added}
+    assert ("membro", "inbox") not in persisted
+    assert ("lider_mult", "inbox") not in persisted
+    assert ("operador", "inbox") not in persisted

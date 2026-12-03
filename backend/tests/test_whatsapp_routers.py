@@ -1344,3 +1344,87 @@ def test_fetch_instances_parsing_both_shapes() -> None:
     assert EvolutionClient._select_instance(body, "igreja-x")["name"] == "igreja-x"
     # Sem correspondência, nunca usar estado/número de outra igreja.
     assert EvolutionClient._select_instance([nested], "zzz") == {}
+
+
+# ---- B3: elegibilidade fixa da Inbox mesmo com concessão legada na matriz ----
+@pytest.mark.parametrize("role", ["membro", "lider_mult", "secretaria"])
+def test_b3_legacy_matrix_grant_does_not_open_inbox_endpoints(app, role: str) -> None:
+    session = FakeSession(
+        app_user=make_app_user(),
+        roles=[role],
+        role_permissions=[(role, "inbox")],
+    )
+    app.dependency_overrides[get_db] = lambda: session
+    app.dependency_overrides[get_clerk_client] = lambda: FakeClerk()
+    client = TestClient(app)
+
+    assert client.get("/conversations", headers=_AUTH).status_code == 403
+    assert client.get("/conversations/agent-status", headers=_AUTH).status_code == 403
+    assert (
+        client.post(
+            "/conversations/00000000-0000-0000-0000-0000000000aa/handoff",
+            json={"to": "human"},
+            headers=_AUTH,
+        ).status_code
+        == 403
+    )
+    assert (
+        client.post(
+            _CONV_TRANSFER,
+            json={"toUserId": _TARGET_ID},
+            headers=_AUTH,
+        ).status_code
+        == 403
+    )
+
+
+def test_b3_legacy_member_grant_does_not_ride_along_when_fixed_role_removed(app) -> None:
+    session = FakeSession(
+        app_user=make_app_user(),
+        roles=["operador", "membro"],
+        role_permissions=[("operador", "dashboard"), ("membro", "inbox")],
+    )
+    app.dependency_overrides[get_db] = lambda: session
+    app.dependency_overrides[get_clerk_client] = lambda: FakeClerk()
+    client = TestClient(app)
+
+    assert client.get("/conversations", headers=_AUTH).status_code == 403
+    assert client.get("/conversations/agent-status", headers=_AUTH).status_code == 403
+
+
+def test_b3_admin_removal_from_fixed_role_still_blocks_inbox(app) -> None:
+    session = FakeSession(
+        app_user=make_app_user(),
+        roles=["operador"],
+        role_permissions=[("operador", "dashboard")],
+    )
+    app.dependency_overrides[get_db] = lambda: session
+    app.dependency_overrides[get_clerk_client] = lambda: FakeClerk()
+    client = TestClient(app)
+
+    assert client.get("/conversations", headers=_AUTH).status_code == 403
+
+
+def test_b3_transfer_rejects_non_inbox_target_even_with_legacy_matrix_row(app) -> None:
+    class _TransferWithMatrixSession(TransferSession):
+        def execute(self, statement, params=None):
+            descs = list(getattr(statement, "column_descriptions", []) or [])
+            ent = descs[0].get("entity") if descs else None
+            if ent is not None and ent.__name__ == "RolePermission":
+                return _DelResult(scalars=[("membro", "inbox")])
+            return super().execute(statement, params)
+
+    session = _TransferWithMatrixSession(
+        app_user=make_app_user(),
+        roles=["admin"],
+        conv=_held_conv(estado="ia", holder=None),
+        target=_transfer_target(nome="Membro"),
+        target_roles=["membro"],
+    )
+    resp = _del_client(app, session).post(
+        _CONV_TRANSFER,
+        json={"toUserId": _TARGET_ID},
+        headers=_AUTH,
+    )
+    assert resp.status_code == 422
+    assert session.committed is False
