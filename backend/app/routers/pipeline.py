@@ -17,10 +17,11 @@ from __future__ import annotations
 import datetime as dt
 import logging
 import uuid
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field, field_validator
-from sqlalchemy import and_, false, func, or_, select
+from sqlalchemy import and_, case, false, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.db.models import (
@@ -50,7 +51,11 @@ from app.domain.pipeline import (
     validate_transition,
 )
 from app.routers._common import Page, PaginationParams
-from app.routers.contacts import ContactOut, _active_leader_ids
+from app.routers.contacts import (
+    ContactOut,
+    _active_leader_ids,
+    _person_search_filters,
+)
 
 logger = logging.getLogger("pastorai.pipeline")
 
@@ -125,6 +130,50 @@ def _pipeline_scope_filters(
         pipeline_filter,
         or_(*visible) if visible else false(),
     ]
+
+
+def _ganhar_new_filter():
+    """Match frontend ``classifyGanhar``: explicit substage precedes attendance."""
+    return case(
+        (Pessoa.subetapa == "novo_contato", True),
+        (Pessoa.subetapa == "visitante", False),
+        else_=func.coalesce(Pessoa.presencas_celula, 0) <= 0,
+    )
+
+
+def _build_pipeline_read_filters(
+    db: Session,
+    current_user: CurrentUser,
+    *,
+    etapa: str | None,
+    q: str | None,
+) -> list:
+    """Build scoped, search-filtered predicates for pipeline read endpoints."""
+    etapa_clause = None
+    if etapa is not None:
+        normalized = etapa.strip().lower()
+        if normalized not in VALID_ETAPAS:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=f"etapa inválida: {etapa}",
+            )
+        etapa_clause = (
+            or_(Pessoa.etapa.is_(None), Pessoa.etapa == normalized)
+            if normalized == "ganhar"
+            else Pessoa.etapa == normalized
+        )
+
+    # Keep the established top-level ``sem_interesse AND etapa`` shape while
+    # making tenant/eligibility/role scope inseparable from the base predicate.
+    # ``self_group`` avoids SQLAlchemy flattening the scope into an extra
+    # top-level clause (a structural contract covered by test_pipeline_csim).
+    scoped_visibility = and_(
+        *_pipeline_scope_filters(db, current_user, allow_own_person=True),
+    ).self_group()
+    filters: list = [scoped_visibility, *_person_search_filters(q)]
+    if etapa_clause is not None:
+        filters.append(etapa_clause)
+    return filters
 
 
 # ---------------------------------------------------------------------------
@@ -233,13 +282,26 @@ class AdvanceStageResponse(BaseModel):
     etapasPendentes: list[str]  # noqa: N815
 
 
+class PipelineSummaryOut(BaseModel):
+    """Aggregate counts for the Ganhar/pipeline entry funnel."""
+
+    total: int
+    novosContatos: int  # noqa: N815
+    visitantesSemCelula: int  # noqa: N815
+    visitantesComDecisao: int  # noqa: N815
+
+
 # ---------------------------------------------------------------------------
 # Endpoints
 # ---------------------------------------------------------------------------
 @router.get("/pipeline", response_model=Page[ContactOut])
 def list_pipeline(
     pagination: PaginationParams = Depends(),
-    etapa: str | None = Query(default=None),
+    q: Annotated[str | None, Query(max_length=120)] = None,
+    group: Annotated[
+        Literal["novos-contatos", "visitantes"] | None, Query()
+    ] = None,
+    etapa: Annotated[str | None, Query()] = None,
     db: Session = Depends(get_db),
     current_user: CurrentUser = Depends(get_current_user),
 ) -> Page[ContactOut]:
@@ -256,25 +318,10 @@ def list_pipeline(
     contadas no dashboard mas nunca apareciam na tela Ganhar (PIPE-1).
     """
 
-    # Keep the established top-level ``sem_interesse AND etapa`` shape while
-    # making tenant/eligibility/role scope inseparable from the base predicate.
-    # ``self_group`` avoids SQLAlchemy flattening the scope into an extra
-    # top-level clause (a structural contract covered by test_pipeline_csim).
-    scoped_visibility = and_(
-        *_pipeline_scope_filters(db, current_user, allow_own_person=True),
-    ).self_group()
-    filters = [scoped_visibility]
-    if etapa is not None:
-        normalized = etapa.strip().lower()
-        if normalized not in VALID_ETAPAS:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail=f"etapa inválida: {etapa}",
-            )
-        if normalized == "ganhar":
-            filters.append(or_(Pessoa.etapa.is_(None), Pessoa.etapa == normalized))
-        else:
-            filters.append(Pessoa.etapa == normalized)
+    filters = _build_pipeline_read_filters(db, current_user, etapa=etapa, q=q)
+    if group is not None:
+        is_new = _ganhar_new_filter()
+        filters.append(is_new if group == "novos-contatos" else ~is_new)
 
     total = db.execute(
         select(func.count()).select_from(Pessoa).where(*filters)
@@ -282,12 +329,14 @@ def list_pipeline(
     rows = db.execute(
         select(Pessoa)
         .where(*filters)
-        .order_by(Pessoa.created_at.desc())
+        .order_by(Pessoa.created_at.desc(), Pessoa.id.desc())
         .offset(pagination.offset)
         .limit(pagination.limit)
     ).scalars().all()
 
-    leader_ids = _active_leader_ids(db, [p.id for p in rows])
+    leader_ids = _active_leader_ids(
+        db, [p.id for p in rows], uuid.UUID(current_user.igreja_id)
+    )
     return Page[ContactOut](
         items=[
             ContactOut.from_model(p, lider_de_celula=str(p.id) in leader_ids)
@@ -296,6 +345,39 @@ def list_pipeline(
         page=pagination.page,
         pageSize=pagination.page_size,
         total=int(total),
+    )
+
+
+@router.get("/pipeline/summary", response_model=PipelineSummaryOut)
+def pipeline_summary(
+    etapa: Annotated[str | None, Query()] = None,
+    q: Annotated[str | None, Query(max_length=120)] = None,
+    db: Session = Depends(get_db),
+    current_user: CurrentUser = Depends(get_current_user),
+) -> PipelineSummaryOut:
+    """Return scoped aggregate counts for the pipeline without paging all rows."""
+
+    filters = _build_pipeline_read_filters(db, current_user, etapa=etapa, q=q)
+    is_new = _ganhar_new_filter()
+    counts = db.execute(
+        select(
+            func.count().label("pipeline_total"),
+            func.count().filter(is_new).label("pipeline_new"),
+            func.count()
+            .filter(~is_new, Pessoa.celula_id.is_(None))
+            .label("pipeline_unlinked"),
+            func.count()
+            .filter(~is_new, Pessoa.aceitou_jesus.is_(True))
+            .label("pipeline_decisions"),
+        )
+        .select_from(Pessoa)
+        .where(*filters)
+    ).one()
+    return PipelineSummaryOut(
+        total=int(counts.pipeline_total or 0),
+        novosContatos=int(counts.pipeline_new or 0),
+        visitantesSemCelula=int(counts.pipeline_unlinked or 0),
+        visitantesComDecisao=int(counts.pipeline_decisions or 0),
     )
 
 
