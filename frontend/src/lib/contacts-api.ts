@@ -225,7 +225,7 @@ export async function fetchContactsPage(
 ): Promise<ContactPage> {
   const page = Math.max(1, Math.trunc(params.page ?? 1));
   const pageSize = Math.min(200, Math.max(1, Math.trunc(params.pageSize ?? 200)));
-  const q = params.q?.trim() ?? "";
+  const q = params.q?.trim().slice(0, 120) ?? "";
   const read = async (requestedPage: number,size: number,search = ""): Promise<ContactPage> => {
     params.signal?.throwIfAborted();
     const query = new URLSearchParams({page:String(requestedPage),pageSize:String(size),view:params.view ?? "all"});
@@ -299,50 +299,148 @@ export async function fetchPipeline(
   token: string,
   etapa?: string,
   pageSize = 200,
-  params: {page?: number; q?: string; group?: ContactGroup; signal?: AbortSignal} = {},
+  params: { page?: number; q?: string; group?: ContactGroup; signal?: AbortSignal } = {},
 ): Promise<Page<Contact>> {
-  const query = new URLSearchParams({ page: String(params.page ?? 1), pageSize: String(pageSize) });
-  if (params.q?.trim()) query.set("q", params.q.trim());
+  params.signal?.throwIfAborted();
+  const page = Math.max(1, Math.trunc(params.page ?? 1));
+  const size = Math.min(200, Math.max(1, Math.trunc(pageSize)));
+  const q = params.q?.trim().slice(0, 120) ?? "";
+  const query = new URLSearchParams({
+    page: String(page),
+    pageSize: String(size),
+  });
+  if (q) query.set("q", q);
   if (params.group) query.set("group", params.group);
   if (etapa) query.set("etapa", etapa);
-  const res = await authedFetch(token, `/pipeline?${query.toString()}`, {signal:params.signal});
+  const res = await authedFetch(token, `/pipeline?${query.toString()}`, {
+    signal: params.signal,
+  });
   if (!res.ok) {
     throw new ApiError(res.status, "Não foi possível carregar a base de entrada.");
   }
-  return (await res.json()) as Page<Contact>;
+  const result = (await res.json()) as Page<Contact>;
+  params.signal?.throwIfAborted();
+  return result;
 }
 
-export interface GanharSummary { total: number; novosContatos: number; visitantesSemCelula: number; visitantesComDecisao: number; }
+export interface GanharSummary {
+  total: number;
+  novosContatos: number;
+  visitantesSemCelula: number;
+  visitantesComDecisao: number;
+}
 
 export function summarizeGanhar(items: Contact[]): GanharSummary {
-  const active = items.filter(item => !item.semInteresse);
-  const visitors = active.filter(item => classifyGanhar(item) === "visitantes");
-  return {total:active.length,novosContatos:active.length-visitors.length,visitantesSemCelula:visitors.filter(item => !item.celulaId).length,visitantesComDecisao:visitors.filter(item => item.aceitouJesus).length};
+  const active = items.filter((item) => !item.semInteresse);
+  const visitors = active.filter((item) => classifyGanhar(item) === "visitantes");
+  return {
+    total: active.length,
+    novosContatos: active.length - visitors.length,
+    visitantesSemCelula: visitors.filter((item) => !item.celulaId).length,
+    visitantesComDecisao: visitors.filter((item) => item.aceitouJesus).length,
+  };
 }
 
 /** Counts stay global while rows are bounded. Missing additive API preserves legacy completeness. */
-export async function fetchGanharPage(token: string, params: {page?:number;pageSize?:number;q?:string;group:ContactGroup;signal?:AbortSignal}): Promise<Page<Contact> & {summary:GanharSummary}> {
-  const size = params.pageSize ?? 50;
-  const summaryQuery = new URLSearchParams({etapa:"ganhar"});
-  if (params.q?.trim()) summaryQuery.set("q",params.q.trim());
+export async function fetchGanharPage(
+  token: string,
+  params: {
+    page?: number;
+    pageSize?: number;
+    q?: string;
+    group: ContactGroup;
+    signal?: AbortSignal;
+  },
+): Promise<Page<Contact> & { summary: GanharSummary }> {
+  params.signal?.throwIfAborted();
+  const selectedPage = Math.max(1, Math.trunc(params.page ?? 1));
+  const size = Math.min(200, Math.max(1, Math.trunc(params.pageSize ?? 50)));
+  const trimmedQ = params.q?.trim().slice(0, 120) ?? "";
+  const summaryQuery = new URLSearchParams({ etapa: "ganhar" });
+  if (trimmedQ) summaryQuery.set("q", trimmedQ);
   const [page, summaryResponse] = await Promise.all([
-    fetchPipeline(token,"ganhar",size,params),
-    authedFetch(token, `/pipeline/summary?${summaryQuery}`, {signal:params.signal}),
+    fetchPipeline(token, "ganhar", size, {
+      ...params,
+      page: selectedPage,
+      q: trimmedQ || undefined,
+    }),
+    authedFetch(token, `/pipeline/summary?${summaryQuery}`, {
+      signal: params.signal,
+    }),
   ]);
-  if (summaryResponse.ok) return {...page,summary:await summaryResponse.json() as GanharSummary};
-  if (summaryResponse.status !== 404) throw new ApiError(summaryResponse.status,"Não foi possível confirmar a base de entrada.");
-  const items: Contact[] = [];
-  for (let next = 1; ; next += 1) {
-    const batch = await fetchPipeline(token,"ganhar",200,{page:next,signal:params.signal});
-    items.push(...batch.items);
-    if (items.length >= batch.total) break;
-    if (batch.items.length === 0) throw new ApiError(502,"A base de entrada está incompleta. Tente novamente.");
+  params.signal?.throwIfAborted();
+  if (summaryResponse.ok) {
+    const summary = (await summaryResponse.json()) as GanharSummary;
+    params.signal?.throwIfAborted();
+    return { ...page, summary };
   }
-  const query = params.q?.trim().toLocaleLowerCase("pt-BR") ?? "";
-  const matching = items.filter(item => !item.semInteresse && (!query || `${item.nome} ${item.telefone} ${item.email ?? ""}`.toLocaleLowerCase("pt-BR").includes(query)));
-  const grouped = matching.filter(item => classifyGanhar(item) === params.group);
-  const selectedPage = params.page ?? 1;
-  return {items:grouped.slice((selectedPage-1)*size,selectedPage*size),page:selectedPage,pageSize:size,total:grouped.length,summary:summarizeGanhar(matching)};
+  if (summaryResponse.status !== 404) {
+    throw new ApiError(
+      summaryResponse.status,
+      "Não foi possível confirmar a base de entrada.",
+    );
+  }
+
+  // Fallback legado quando o servidor ainda não expõe /pipeline/summary:
+  // valida paginação e unicidade para preservar busca e contadores além de 200.
+  const rows = new Map<string, Contact>();
+  let expectedTotal: number | undefined;
+  let maxPages = 1;
+  for (let next = 1; next <= maxPages; next += 1) {
+    const batch = await fetchPipeline(token, "ganhar", 200, {
+      page: next,
+      signal: params.signal,
+    });
+    if (
+      !Number.isSafeInteger(batch.total) ||
+      batch.total < 0 ||
+      !Number.isSafeInteger(batch.pageSize) ||
+      batch.pageSize < 1 ||
+      batch.pageSize > 200 ||
+      batch.page !== next ||
+      (expectedTotal !== undefined && batch.total !== expectedTotal)
+    ) {
+      throw new ApiError(
+        502,
+        "A base de entrada mudou durante a leitura. Tente novamente.",
+      );
+    }
+    expectedTotal = batch.total;
+    maxPages = Math.max(1, Math.ceil(expectedTotal / batch.pageSize) + 2);
+    for (const contact of batch.items) {
+      if (rows.has(contact.id)) {
+        throw new ApiError(
+          502,
+          "A base de entrada mudou durante a leitura. Tente novamente.",
+        );
+      }
+      rows.set(contact.id, contact);
+    }
+    if (rows.size === expectedTotal) break;
+    if (!batch.items.length || rows.size > expectedTotal || next === maxPages) {
+      throw new ApiError(
+        502,
+        "A base de entrada está incompleta. Tente novamente.",
+      );
+    }
+  }
+  const needle = trimmedQ.toLocaleLowerCase("pt-BR");
+  const matching = [...rows.values()].filter(
+    (item) =>
+      !item.semInteresse &&
+      (!needle ||
+        `${item.nome} ${item.telefone} ${item.email ?? ""}`
+          .toLocaleLowerCase("pt-BR")
+          .includes(needle)),
+  );
+  const grouped = matching.filter((item) => classifyGanhar(item) === params.group);
+  return {
+    items: grouped.slice((selectedPage - 1) * size, selectedPage * size),
+    page: selectedPage,
+    pageSize: size,
+    total: grouped.length,
+    summary: summarizeGanhar(matching),
+  };
 }
 
 // ---------------------------------------------------------------------------

@@ -119,6 +119,15 @@ test("telas principais atendem WCAG 2.1 A e AA", async ({ page, request }, testI
       },
     },
     {
+      id: "ganhar",
+      path: "/#ganhar",
+      heading: page.locator(".journey-screen--ganhar .screen-head h2"),
+      ready: async () => {
+        await expect(page.locator(".journey-screen--ganhar .card[aria-busy]")).toHaveAttribute("aria-busy", "false");
+        await expect(page.getByText("Nenhum novo contato por aqui.", { exact: true })).toBeVisible();
+      },
+    },
+    {
       id: "equipe",
       path: "/gestao/#equipe",
       heading: page.getByRole("heading", { name: "Pessoas com acesso", exact: true }),

@@ -181,10 +181,10 @@ export function ScreenView({ route, param }: { route: string; param?: string | n
     return <DashboardScreen />;
   }
   if (route === "ganhar") {
-    return <GanharScreen />;
+    return <GanharScreen key={identityKey} />;
   }
   if (route === "contatos") {
-    return <ContatosScreen selectedId={param ?? null} />;
+    return <ContatosScreen key={identityKey} selectedId={param ?? null} />;
   }
   if (route === "celulas") {
     return <CelulasScreen key={identityKey} initialCellId={param ?? null} />;
