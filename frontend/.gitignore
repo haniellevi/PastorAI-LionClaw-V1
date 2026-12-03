@@ -6,6 +6,10 @@
 # next.js
 /.next/
 /out/
+/.open-next/
+/cloudflare/.cloudflare/
+/cloudflare/.wrangler/
+/cloudflare/node_modules/
 
 # production
 /build

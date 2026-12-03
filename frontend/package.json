@@ -12,7 +12,10 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:e2e": "npm run build:e2e && playwright test",
-    "test:e2e:run": "playwright test"
+    "test:e2e:run": "playwright test",
+    "build:cloudflare": "opennextjs-cloudflare build --skipWranglerConfigCheck",
+    "preview:cloudflare": "cd cloudflare && cf dev --ip 127.0.0.1 --port 48787",
+    "check:cloudflare": "cd cloudflare && cf deploy --dry-run --no-provision"
   },
   "engines": {
     "node": "24.x"
@@ -27,15 +30,18 @@
   },
   "devDependencies": {
     "@axe-core/playwright": "4.14.0",
+    "@opennextjs/cloudflare": "1.20.15",
     "@playwright/test": "1.62.1",
     "@types/node": "24.13.3",
     "@types/react": "19.2.17",
     "@types/react-dom": "19.2.3",
+    "cf": "1.0.0-rc.2",
     "eslint": "8.57.0",
     "eslint-config-next": "15.5.28",
     "jsdom": "^29.1.1",
     "typescript": "5.5.4",
-    "vitest": "^4.1.10"
+    "vitest": "^4.1.10",
+    "wrangler": "4.148.0"
   },
   "overrides": {
     "nanoid": "3.3.18",
@@ -43,5 +49,8 @@
       "postcss": "8.5.23",
       "sharp": "0.35.5"
     }
-  }
+  },
+  "workspaces": [
+    "cloudflare"
+  ]
 }

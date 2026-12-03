@@ -1,0 +1,8 @@
+{
+  "name": "igreja12-frontend-recovery-local",
+  "private": true,
+  "type": "module",
+  "devDependencies": {
+    "wrangler": "4.166.0"
+  }
+}
