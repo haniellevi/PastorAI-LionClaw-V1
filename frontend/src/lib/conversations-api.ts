@@ -45,6 +45,11 @@ export interface Conversation {
   tipo: string | null;
   /** CSIM (sem interesse ministerial) da pessoa vinculada. */
   semInteresse: boolean;
+  /**
+   * Indicador opcional do backend (CAP-13/CAP-27) informando se o envio manual
+   * está bloqueado por falta de consentimento confirmado ou opt-out.
+   */
+  envioBloqueado?: boolean;
 }
 
 /** Tipo do conteúdo de uma mensagem (Etapa 2 — mídia). */

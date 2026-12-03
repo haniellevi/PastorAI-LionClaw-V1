@@ -206,3 +206,115 @@ describe("sigilo pastoral e recibo privado", () => {
     await expect(fetchConversationDeletionReceipt("t","c")).rejects.toMatchObject({status:403});
   });
 });
+
+describe("CAP-13: envioBloqueado opcional e recusa 409", () => {
+  it("aceita envioBloqueado booleano e ausente na lista de conversas sem inventar valor", async () => {
+    const items = [
+      {
+        id: "c-true",
+        telefone: "5511999990001",
+        pessoaId: "p-1",
+        nome: "Contato Bloqueado",
+        estado: "humano",
+        ultimaMensagem: "Olá",
+        naoLidas: 0,
+        assumidoPor: "u-1",
+        assumidoPorNome: "Você",
+        assumidoEm: null,
+        esperaDesde: null,
+        atualizadoEm: null,
+        tipo: "contato",
+        semInteresse: false,
+        envioBloqueado: true,
+      },
+      {
+        id: "c-false",
+        telefone: "5511999990002",
+        pessoaId: "p-2",
+        nome: "Contato Liberado",
+        estado: "humano",
+        ultimaMensagem: "Oi",
+        naoLidas: 0,
+        assumidoPor: "u-1",
+        assumidoPorNome: "Você",
+        assumidoEm: null,
+        esperaDesde: null,
+        atualizadoEm: null,
+        tipo: "contato",
+        semInteresse: false,
+        envioBloqueado: false,
+      },
+      {
+        id: "c-legacy",
+        telefone: "5511999990003",
+        pessoaId: "p-3",
+        nome: "Contato Legado",
+        estado: "ia",
+        ultimaMensagem: "Paz",
+        naoLidas: 0,
+        assumidoPor: null,
+        assumidoPorNome: null,
+        assumidoEm: null,
+        esperaDesde: null,
+        atualizadoEm: null,
+        tipo: "contato",
+        semInteresse: false,
+      },
+    ];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        new Response(JSON.stringify({ items, page: 1, pageSize: 100, total: 3 }), { status: 200 }),
+      ),
+    );
+
+    const page = await fetchConversations("token-cap13");
+    expect(page.items.map((item) => item.envioBloqueado)).toEqual([true, false, undefined]);
+  });
+
+  it("propaga o detail literal do backend em 409 ao enviar texto", async () => {
+    const { sendMessage } = await import("./conversations-api");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        new Response(JSON.stringify({ detail: "Consentimento para envio não confirmado." }), {
+          status: 409,
+          headers: { "Content-Type": "application/json" },
+        }),
+      ),
+    );
+
+    await expect(sendMessage("token-cap13", "c-1", "Mensagem sintética")).rejects.toMatchObject({
+      status: 409,
+      message: "Consentimento para envio não confirmado.",
+    });
+  });
+
+  it("propaga o detail literal do backend em 409 ao enviar mídia", async () => {
+    class MockFileReader {
+      result: string | null = null;
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      readAsDataURL() {
+        this.result = "data:text/plain;base64,dGVzdGU=";
+        this.onload?.();
+      }
+    }
+    vi.stubGlobal("FileReader", MockFileReader);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        new Response(
+          JSON.stringify({ detail: "Este contato pediu para não receber mensagens. Envio bloqueado." }),
+          { status: 409, headers: { "Content-Type": "application/json" } },
+        ),
+      ),
+    );
+
+    const file = new File(["sintetico"], "nota.txt", { type: "text/plain" });
+    await expect(sendMedia("token-cap13", "c-1", file, "Legenda sintética")).rejects.toMatchObject({
+      status: 409,
+      message: "Este contato pediu para não receber mensagens. Envio bloqueado.",
+    });
+  });
+});

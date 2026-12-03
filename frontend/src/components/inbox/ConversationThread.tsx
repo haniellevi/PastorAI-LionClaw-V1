@@ -659,6 +659,11 @@ export function ConversationThread({
               `Em atendimento por ${holderName ?? "outro líder"}. Você não pode assumir agora.`}
           </DsBanner>
         ) : null}
+        {conversation.envioBloqueado === true ? (
+          <DsBanner kind="warning">
+            Envio manual bloqueado: contato sem consentimento confirmado ou com pedido para não receber mensagens (opt-out). Confira o cadastro em Ver pessoa antes de enviar.
+          </DsBanner>
+        ) : null}
         {degraded ? (
           <DsBanner kind="degraded">
             WhatsApp indisponível (offline ou reconectando). O envio de respostas está

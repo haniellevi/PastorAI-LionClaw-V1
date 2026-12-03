@@ -857,12 +857,15 @@ function InboxSession() {
         return true;
       } catch (err) {
         if (handleSessionError(err)) return false;
+        const preserved = caption?.trim()
+          ? "Seu texto e anexo foram preservados."
+          : "Seu anexo foi preservado.";
         flashToast({
           kind: "err",
           text:
             err instanceof ApiError
-              ? err.message
-              : "Não foi possível enviar a mídia. Tente novamente.",
+              ? `${err.message} ${preserved}`
+              : `Não foi possível enviar a mídia. ${preserved} Tente novamente.`,
         });
         return false;
       }
