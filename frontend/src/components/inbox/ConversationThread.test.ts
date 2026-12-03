@@ -274,3 +274,54 @@ it("aguarda o snapshot inicial e silencia histórico após retry", () => {
   render(conv({}), "active", [message("history"), message("new"), message("retry-history"), message("after-retry")]);
   expect(status()).toBe("1 nova mensagem recebida.");
 });
+
+describe("ConversationThread — aviso CAP-13 (envioBloqueado)", () => {
+  it("exibe DsBanner warning acessível quando envioBloqueado === true", () => {
+    render(conv({ envioBloqueado: true, estado: "humano", assumidoPor: "me" }));
+    const banners = [...container.querySelectorAll('.ib-banners .ds-banner--warning[role="status"]')];
+    expect(banners.some((el) => /Envio manual bloqueado/i.test(el.textContent ?? ""))).toBe(true);
+    expect(banners.some((el) => /consentimento|opt-out/i.test(el.textContent ?? ""))).toBe(true);
+  });
+
+  it("não inventa bloqueio quando envioBloqueado é false ou undefined", () => {
+    render(conv({ envioBloqueado: false }));
+    expect(container.querySelector(".ib-banners .ds-banner--warning")).toBeNull();
+    expect(container.textContent).not.toContain("Envio manual bloqueado");
+
+    render(conv({ envioBloqueado: undefined }));
+    expect(container.querySelector(".ib-banners .ds-banner--warning")).toBeNull();
+    expect(container.textContent).not.toContain("Envio manual bloqueado");
+  });
+
+  it("mantém o banner de consentimento/opt-out separado do banner de WhatsApp degradado", () => {
+    render(conv({ envioBloqueado: true, estado: "humano", assumidoPor: "me" }), "active", [], {
+      degraded: true,
+    });
+    expect(container.querySelectorAll(".ib-banners .ds-banner--warning")).toHaveLength(1);
+    expect(container.querySelectorAll(".ib-banners .ds-banner--degraded")).toHaveLength(1);
+  });
+
+  it("preserva anexo e rascunho quando onSendMedia falha (ex.: 409)", async () => {
+    let finish!: (ok: boolean) => void;
+    const pending = new Promise<boolean>((resolve) => { finish = resolve; });
+    render(conv({ envioBloqueado: true, estado: "humano", assumidoPor: "me" }), "active", [], {
+      draft: "Legenda preservada",
+      onSendMedia: () => pending,
+    });
+    const fileInput = container.querySelector<HTMLInputElement>('.thread-foot input[type="file"]')!;
+    const file = new File(["conteudo-sintetico"], "comprovante.txt", { type: "text/plain" });
+    Object.defineProperty(fileInput, "files", { value: [file], configurable: true });
+    act(() => {
+      fileInput.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(container.querySelector(".attach-name")?.textContent).toBe("comprovante.txt");
+
+    act(() => {
+      container.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    });
+    await act(async () => { finish(false); });
+
+    expect(container.querySelector(".attach-name")?.textContent).toBe("comprovante.txt");
+    expect((container.querySelector('input[aria-label="Resposta ao contato"]') as HTMLInputElement).value).toBe("Legenda preservada");
+  });
+});
