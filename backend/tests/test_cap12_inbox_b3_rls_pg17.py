@@ -52,6 +52,7 @@ from app.db.models import (
 from app.db.session import get_db
 from app.domain.conversations import FULL_INBOX_ROLES, INBOX_ROLES, RESTRICTED_INBOX_ROLES
 from app.services.clerk import ClerkIdentity, get_clerk_client
+from app.services.evolution import get_evolution_client
 from tests.conftest_rls import rls_database_url  # noqa: F401
 
 pytestmark = pytest.mark.rls_integration
@@ -73,6 +74,12 @@ U_REVOKED_PASTOR_A = uuid.UUID("aaaa0000-0000-0000-0000-00000000000b")
 
 U_ADMIN_B = uuid.UUID("bbbb0000-0000-0000-0000-000000000001")
 U_PASTOR_B = uuid.UUID("bbbb0000-0000-0000-0000-000000000002")
+U_OP_B = uuid.UUID("bbbb0000-0000-0000-0000-000000000003")
+U_CEL_B = uuid.UUID("bbbb0000-0000-0000-0000-000000000004")
+U_G12_B = uuid.UUID("bbbb0000-0000-0000-0000-000000000005")
+U_CONSOL_B = uuid.UUID("bbbb0000-0000-0000-0000-000000000006")
+U_MEMBRO_B = uuid.UUID("bbbb0000-0000-0000-0000-000000000007")
+U_MULT_B = uuid.UUID("bbbb0000-0000-0000-0000-000000000008")
 
 P_CONFIRMED_A = uuid.UUID("aaaa1000-0000-0000-0000-000000000001")
 P_NOCONSENT_A = uuid.UUID("aaaa1000-0000-0000-0000-000000000002")
@@ -240,6 +247,12 @@ def b3_rls_env(rls_database_url: str) -> Iterator[tuple[sessionmaker, str]]:
                 (U_REVOKED_PASTOR_A, CHURCH_A, "clerk-revoked-a", "Pastor Revogado Alfa", "revogado"),
                 (U_ADMIN_B, CHURCH_B, "clerk-admin-b", "Admin Beta", "ativo"),
                 (U_PASTOR_B, CHURCH_B, "clerk-pastor-b", "Pastor Beta", "ativo"),
+                (U_OP_B, CHURCH_B, "clerk-op-b", "Operador Beta", "ativo"),
+                (U_CEL_B, CHURCH_B, "clerk-cel-b", "Líder Célula Beta", "ativo"),
+                (U_G12_B, CHURCH_B, "clerk-g12-b", "Líder G12 Beta", "ativo"),
+                (U_CONSOL_B, CHURCH_B, "clerk-consol-b", "Líder Consol Beta", "ativo"),
+                (U_MEMBRO_B, CHURCH_B, "clerk-membro-b", "Membro Beta", "ativo"),
+                (U_MULT_B, CHURCH_B, "clerk-mult-b", "Líder Mult Beta", "ativo"),
             ]
             conn.execute(
                 tables["app_users"].insert(),
@@ -272,6 +285,12 @@ def b3_rls_env(rls_database_url: str) -> Iterator[tuple[sessionmaker, str]]:
                 (U_REVOKED_PASTOR_A, CHURCH_A, "pastor"),
                 (U_ADMIN_B, CHURCH_B, "admin"),
                 (U_PASTOR_B, CHURCH_B, "pastor"),
+                (U_OP_B, CHURCH_B, "operador"),
+                (U_CEL_B, CHURCH_B, "lider_celula"),
+                (U_G12_B, CHURCH_B, "lider_g12"),
+                (U_CONSOL_B, CHURCH_B, "lider_consol"),
+                (U_MEMBRO_B, CHURCH_B, "membro"),
+                (U_MULT_B, CHURCH_B, "lider_mult"),
             ]
             conn.execute(
                 tables["user_roles"].insert(),
@@ -495,7 +514,21 @@ def test_b3_fixed_roles_pass_and_non_inbox_roles_rejected_under_rls(app, b3_rls_
     factory, _ = b3_rls_env
     client = _client_for(app, factory)
 
-    # Positive: admin + every fixed INBOX_ROLES member can access inbox endpoints.
+    # C1 & C2: Default matrix (Church B has ZERO role_permissions rows):
+    # all 5 fixed INBOX_ROLES + admin pass (200); lider_mult and membro get 403.
+    for clerk_id in (
+        "clerk-admin-b",
+        "clerk-pastor-b",
+        "clerk-op-b",
+        "clerk-cel-b",
+        "clerk-g12-b",
+        "clerk-consol-b",
+    ):
+        assert client.get("/conversations", headers=_auth(clerk_id)).status_code == 200, clerk_id
+    for clerk_id in ("clerk-membro-b", "clerk-mult-b"):
+        assert client.get("/conversations", headers=_auth(clerk_id)).status_code == 403, clerk_id
+
+    # Positive (Church A with role_permissions): admin + every fixed INBOX_ROLES member pass.
     assert set(FULL_INBOX_ROLES | RESTRICTED_INBOX_ROLES) == INBOX_ROLES
     for clerk_id in (
         "clerk-admin-a",
@@ -583,6 +616,32 @@ def test_b3_matrix_endpoint_strips_non_inbox_and_blocks_ride_along_under_rls(
     assert "inbox" not in saved["operador"]
     assert "inbox" in saved["pastor"]
 
+    # C4: verify persisted role_permissions rows in PG17 omit `inbox` for
+    # non-inbox roles and for `operador` after removal.
+    with factory.begin() as db:
+        from app.db.rls import set_tenant_context
+
+        set_tenant_context(db, "clerk-admin-a")
+        persisted_inbox_roles = {
+            row
+            for row in db.query(RolePermission.papel)
+            .filter(RolePermission.tela == "inbox")
+            .all()
+        }
+        assert ("membro",) not in persisted_inbox_roles
+        assert ("lider_mult",) not in persisted_inbox_roles
+        assert ("operador",) not in persisted_inbox_roles
+        assert ("pastor",) in persisted_inbox_roles
+
+    # C11: Church A matrix changes must not affect Church B defaults.
+    assert client.get("/conversations", headers=_auth("clerk-op-b")).status_code == 200
+    assert (
+        "inbox"
+        in client.get("/roles/permissions", headers=_auth("clerk-pastor-b")).json()["matriz"][
+            "operador"
+        ]
+    )
+
     # Ride-along check: `operador + membro` must STILL get 403 even if DB has a
     # legacy `(membro, inbox)` row injected directly.
     with factory.begin() as db:
@@ -600,6 +659,18 @@ def test_b3_matrix_endpoint_strips_non_inbox_and_blocks_ride_along_under_rls(
     )
     assert asst.status_code == 200
     assert "inbox" not in asst.json()["telasSugeridas"]
+
+    # Pre-existing transfer behavior preserved (out of B3 scope): fixed INBOX_ROLES
+    # remains eligible target even when `inbox` was removed from its matrix.
+    lookup_a = client.get("/team/inbox-lookup", headers=_auth("clerk-pastor-a")).json()["items"]
+    assert str(U_OP_A) in {item["usuarioId"] for item in lookup_a}
+    transfer_to_removed_op = client.post(
+        f"/conversations/{CONV_OP_CONFIRMED_A}/transfer",
+        json={"toUserId": str(U_OP_A)},
+        headers=_auth("clerk-admin-a"),
+    )
+    assert transfer_to_removed_op.status_code == 200
+    assert client.get("/conversations", headers=_auth("clerk-op-a")).status_code == 403
 
 
 def test_b3_visibility_transfer_and_cap13_with_two_churches_under_rls(
@@ -644,8 +715,25 @@ def test_b3_visibility_transfer_and_cap13_with_two_churches_under_rls(
         == 404
     )
 
-    # 2. CAP-13 regression: unconfirmed consent or opt-out blocks with 409 before send;
-    # confirmed consent passes CAP-13 and stops at closed outbound guard (503).
+    # C7: handoff concurrency (409 while held by another user) and release -> IA.
+    handoff_conflict = client.post(
+        f"/conversations/{CONV_OP_CONFIRMED_A}/handoff",
+        json={"to": "human"},
+        headers=_auth("clerk-pastor-a"),
+    )
+    assert handoff_conflict.status_code == 409
+    assert handoff_conflict.json()["detail"]["error"] == "already_assumed"
+    assert handoff_conflict.json()["detail"]["assumidoPor"] == str(U_OP_A)
+
+    # C12 & C13: CAP-13 regression with simulated provider spy (zero real sends).
+    evo_calls: list[tuple[str, str, str]] = []
+
+    class _SpyEvolution:
+        def send_text(self, instance: str, telefone: str, texto: str) -> bool:
+            evo_calls.append((instance, telefone, texto))
+            return True
+
+    # Closed real EvolutionClient check first: unconfirmed/opt-out -> 409; confirmed -> 503.
     blocked_send = client.post(
         f"/conversations/{CONV_CEL_NOCONSENT_A}/messages",
         json={"texto": "Oi"},
@@ -653,7 +741,7 @@ def test_b3_visibility_transfer_and_cap13_with_two_churches_under_rls(
     )
     assert blocked_send.status_code == 409
 
-    # Assume opt-out thread as pastor and verify 409 opt-out block.
+    # Assume opt-out thread as pastor, verify 409 opt-out block, then release back to IA.
     assert (
         client.post(
             f"/conversations/{CONV_IA_OPTOUT_A}/handoff",
@@ -669,6 +757,13 @@ def test_b3_visibility_transfer_and_cap13_with_two_churches_under_rls(
     )
     assert optout_send.status_code == 409
     assert "não receber mensagens" in optout_send.json()["detail"]
+    released = client.post(
+        f"/conversations/{CONV_IA_OPTOUT_A}/handoff",
+        json={"to": "ia"},
+        headers=_auth("clerk-pastor-a"),
+    )
+    assert released.status_code == 200
+    assert released.json() == {"estado": "ia", "assumidoPor": None}
 
     ok_gate_send = client.post(
         f"/conversations/{CONV_OP_CONFIRMED_A}/messages",
@@ -676,6 +771,28 @@ def test_b3_visibility_transfer_and_cap13_with_two_churches_under_rls(
         headers=_auth("clerk-op-a"),
     )
     assert ok_gate_send.status_code == 503
+
+    # With simulated provider double: blocked never calls provider; confirmed persists and returns 200.
+    app.dependency_overrides[get_evolution_client] = lambda: _SpyEvolution()
+    assert (
+        client.post(
+            f"/conversations/{CONV_CEL_NOCONSENT_A}/messages",
+            json={"texto": "Oi bloqueado"},
+            headers=_auth("clerk-cel-a"),
+        ).status_code
+        == 409
+    )
+    assert evo_calls == []
+
+    sent_ok = client.post(
+        f"/conversations/{CONV_OP_CONFIRMED_A}/messages",
+        json={"texto": "Oi confirmado"},
+        headers=_auth("clerk-op-a"),
+    )
+    assert sent_ok.status_code == 200, sent_ok.text
+    assert sent_ok.json()["texto"] == "Oi confirmado"
+    assert len(evo_calls) == 1
+    assert evo_calls[0][1] == "00000000001"
 
     # 3. Normal transfer lookup + negative & positive transfer checks.
     lookup = client.get("/team/inbox-lookup", headers=_auth("clerk-op-a"))
@@ -728,6 +845,9 @@ def test_b3_visibility_transfer_and_cap13_with_two_churches_under_rls(
     assert [item["id"] for item in g12_items] == [str(CONV_OP_CONFIRMED_A)]
     assert g12_items[0]["envioBloqueado"] is False
 
-    # Church B isolation intact after transfer.
+    # Church B isolation intact after transfer (neither read nor mutated).
     b_items = client.get("/conversations", headers=_auth("clerk-pastor-b")).json()["items"]
     assert [item["id"] for item in b_items] == [str(CONV_B)]
+    assert b_items[0]["assumidoPor"] == str(U_PASTOR_B)
+    assert b_items[0]["estado"] == "humano"
+    assert b_items[0]["ultimaMensagem"] == "Mensagem fictícia Beta"
