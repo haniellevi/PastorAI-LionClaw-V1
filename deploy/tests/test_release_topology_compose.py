@@ -138,3 +138,78 @@ def test_naming_a_dependency_explicitly_is_still_its_legacy_container(work):
                                'PASTORAI_ENV_FILE': 'configuration.fixture'})
     assert done.returncode == 0, done.stderr
     assert json.loads(done.stdout)['services']['redis']['container_name'] == 'pastorai_redis'
+
+
+# ---------------------------------------------------------------- contract version 2 (dedicated broadcast)
+def dedicated_contract():
+    return dict(contract(), version=rt.DEDICATED_VERSION, containers={s: f'{PROJECT}-{s}' for s in rt.SIBLINGS},
+                broadcast=dict(project='pastorai-broadcast', container='pastorai_broadcast_dedicated',
+                               image='sha256:' + '7' * 64, revision='c' * 40, precursor='f' * 64))
+
+
+@pytest.fixture()
+def dedicated(work):
+    (work / 'topology.yml').write_text(rt.overlay(dedicated_contract()))
+    (work / rt.REMOVAL_FILE).write_text(rt.REMOVAL)
+    return work
+
+
+def assert_siblings_only(model, image=None):
+    rt.check_config(dedicated_contract(), model)
+    assert set(model['services']) == set(rt.SIBLINGS)
+    for service in rt.SIBLINGS:
+        definition = model['services'][service]
+        assert definition['container_name'] == f'{PROJECT}-{service}'
+        assert definition['command'] == COMMANDS[service]
+        assert {k: definition['environment'].get(k) for k in GATES} == GATES
+        assert definition['image'] == (image or 'pastorai-backend:latest')
+
+
+@pytest.mark.parametrize('pin', [None, ID, DIGEST])
+@pytest.mark.parametrize('checker', [False, True])
+def test_dedicated_every_release_call_has_no_broadcast(dedicated, pin, checker):
+    work = dedicated
+    files = [work / 'docker-compose.yml', work / 'topology.yml']
+    if checker:
+        files.append(write_json(work / 'checker.json', {'services': {'backend': {
+            'entrypoint': ['python', '/tmp/backend-rollback-schema.py'], 'command': [], 'restart': 'no',
+            'healthcheck': {'disable': True}, 'environment': {'EXPECTED_MIGRATIONS': '[]'}}}}))
+    if pin:
+        (work / 'pin.yml').write_text(rt.pin(dedicated_contract(), pin, SHA))
+        files.append(work / 'pin.yml')
+    files.append(work / rt.REMOVAL_FILE)
+    rt.check_files(dedicated_contract(), ['docker-compose.yml', *map(str, files[1:])])
+    model = config(work, *files)
+    if checker:
+        assert model['services']['backend']['entrypoint'] == ['python', '/tmp/backend-rollback-schema.py']
+        model['services']['backend']['command'] = COMMANDS['backend']
+    assert_siblings_only(model, pin)
+    if pin:
+        assert {model['services'][s]['environment']['PASTORAI_RELEASE_SHA'] for s in rt.SIBLINGS} == {SHA}
+    # Build tag read before any pin exists, as retain_image/pin_built_candidate do.
+    unpinned = [work / 'docker-compose.yml', work / 'topology.yml', work / rt.REMOVAL_FILE]
+    assert rt.image_name(config(work, *unpinned, resolve=False), dedicated_contract()) == 'pastorai-backend:latest'
+
+
+def test_a_file_after_the_removal_resurrects_a_partial_broadcast_and_is_refused(dedicated):
+    # Why the removal must be the last -f: Compose merges later files, so a pin naming the
+    # service recreates it (on the base definition). check_files refuses that list first.
+    work = dedicated
+    legacy_pin = write_json(work / 'pin.json', {'services': {
+        s: {'image': ID, 'environment': {'PASTORAI_RELEASE_SHA': SHA}} for s in SERVICES}})
+    files = [work / 'docker-compose.yml', work / 'topology.yml', work / rt.REMOVAL_FILE, legacy_pin]
+    assert 'broadcast-worker' in config(work, *files)['services']
+    with pytest.raises(rt.Refused):
+        rt.check_files(dedicated_contract(), ['docker-compose.yml', *map(str, files[1:])])
+
+
+@pytest.mark.parametrize('pin', [ID, DIGEST])
+def test_dedicated_maintenance_override_never_finds_broadcast(dedicated, pin):
+    work = dedicated
+    (work / 'docker-compose.override.yml').write_text(rt.overlay(dedicated_contract(), pin, SHA))
+    assert_siblings_only(config(work, project=False), pin)  # plain ``docker compose config``
+    done = subprocess.run(['docker', 'compose', 'config', '--no-env-resolution', 'broadcast-worker'], cwd=work,
+                          capture_output=True, text=True,
+                          env={'PATH': os.environ['PATH'], 'DOCKER_CONFIG': str(work / 'docker-config'),
+                               'PASTORAI_ENV_FILE': 'configuration.fixture'})
+    assert done.returncode != 0  # an explicit ``up broadcast-worker`` has no service to start

@@ -181,6 +181,172 @@ class StateTest(unittest.TestCase):
         self.refused('checker', state, 'checker-consumer-running')
 
 
+# ---------------------------------------------------------------- contract version 2 (dedicated broadcast)
+DEDICATED_PROJECT, DEDICATED_NAME = 'pastorai-broadcast', 'pastorai_broadcast_dedicated'
+IMAGE_BROADCAST, PRECURSOR = 'sha256:' + '7' * 64, 'f' * 64
+BROADCAST_ARGV = ['python', '-m', 'app.workers.broadcast_worker']
+
+
+def dedicated_contract(**changes):
+    value = contract(version=rt.DEDICATED_VERSION, containers={s: f'{PROJECT}-{s}' for s in rt.SIBLINGS},
+                     broadcast=dict(project=DEDICATED_PROJECT, container=DEDICATED_NAME, image=IMAGE_BROADCAST,
+                                    revision='c' * 40, precursor=PRECURSOR))
+    value.update(changes)
+    return value
+
+
+def dedicated_world():
+    state = world()
+    state['containers'] = [c for c in state['containers']
+                           if not (c['project'] == PROJECT and c['service'] == 'broadcast-worker')]
+    for c in state['containers']:
+        c['argv'] = BROADCAST_ARGV if c['id'] == '4' * 64 else ['python', '-m', 'app.workers.other']
+    state['containers'] += [
+        dict(container(PRECURSOR, f'{PROJECT}-broadcast-worker', running=False, service='broadcast-worker',
+                       policy='no'), argv=BROADCAST_ARGV),
+        dict(container('c' * 64, DEDICATED_NAME, project=DEDICATED_PROJECT, service='broadcast-worker',
+                       health='healthy', image=IMAGE_BROADCAST,
+                       networks={NETWORK: {'Aliases': [DEDICATED_NAME, 'broadcast-worker']}}), argv=BROADCAST_ARGV)]
+    return state
+
+
+REVISIONS = {IMAGE_OLD: 'a' * 40, IMAGE_NEW: 'b' * 40, IMAGE_BROADCAST: 'c' * 40}
+
+
+class DedicatedContractTest(unittest.TestCase):
+    def test_version_1_stays_the_default_written_by_the_initial_transition(self):
+        self.assertEqual(rt.VERSION, 1)
+        self.assertEqual(rt.roles(contract()), SERVICES)
+        self.assertEqual(rt.roles(dedicated_contract()), SERVICES[:3])
+        self.assertEqual(json.loads(rt.canonical(dedicated_contract())), dedicated_contract())
+
+    def test_partial_or_permissive_dedicated_contracts_are_refused(self):
+        good = dedicated_contract()
+        b = good['broadcast']
+        for bad in (contract(broadcast=b), dedicated_contract(containers=contract()['containers']),
+                    {k: v for k, v in good.items() if k != 'broadcast'}, contract(version=3),
+                    dedicated_contract(broadcast={**b, 'extra': 1}),
+                    *(dedicated_contract(broadcast={**b, 'project': p}) for p in (PROJECT, 'pastorai', 'Upper')),
+                    dedicated_contract(broadcast={**b, 'container': f'{PROJECT}-backend'}),
+                    dedicated_contract(broadcast={**b, 'container': 'broadcast-worker'}),
+                    dedicated_contract(broadcast={**b, 'image': 'pastorai-backend:latest'}),
+                    dedicated_contract(broadcast={**b, 'revision': 'c' * 39}),
+                    dedicated_contract(broadcast={**b, 'precursor': '4' * 64})):
+            with self.subTest(bad=bad), self.assertRaises(rt.Refused):
+                rt.validate(bad)
+
+    def test_overlay_and_pin_of_version_1_are_unchanged(self):
+        self.assertNotIn('!reset null', rt.overlay(contract(), IMAGE_NEW, 'b' * 40))
+        legacy_pin = json.dumps({'services': {name: {'image': IMAGE_NEW, 'environment': {
+            'PASTORAI_RELEASE_SHA': 'b' * 40}} for name in SERVICES}})
+        self.assertEqual(rt.pin(contract(), IMAGE_NEW, 'b' * 40), legacy_pin)
+
+    def test_overlay_and_pin_of_version_2_end_with_the_removal(self):
+        for text in (rt.overlay(dedicated_contract()), rt.overlay(dedicated_contract(), IMAGE_NEW, 'b' * 40),
+                     rt.pin(dedicated_contract(), IMAGE_NEW, 'b' * 40)):
+            self.assertEqual(text.count('broadcast-worker'), 1)
+            self.assertTrue(text.rstrip().endswith('"broadcast-worker": !reset null}}'), text)
+        for image, sha in (('pastorai-backend:latest', 'b' * 40), (IMAGE_NEW, None)):
+            with self.assertRaises(rt.Refused):
+                rt.pin(dedicated_contract(), image, sha)
+
+    def test_real_file_list_must_end_with_the_unchanged_removal(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            removal = root / rt.REMOVAL_FILE
+            removal.write_text(rt.REMOVAL)
+            (root / 'pin.yml').write_text(rt.pin(dedicated_contract(), IMAGE_NEW, 'b' * 40))
+            topology, pin = str(root / 'topology.yml'), str(root / 'pin.yml')
+            rt.check_files(dedicated_contract(), ['docker-compose.yml', topology, pin, str(removal)])
+            for files in (['docker-compose.yml', topology, pin], ['docker-compose.yml', topology, str(removal), pin],
+                          ['docker-compose.yml', str(removal), topology, str(removal)],
+                          [topology, 'docker-compose.yml', str(removal)]):
+                with self.subTest(files=files), self.assertRaises(rt.Refused):
+                    rt.check_files(dedicated_contract(), files)
+            with self.assertRaises(rt.Refused):
+                rt.check_files(contract(), ['docker-compose.yml', topology, str(removal)])
+            removal.write_text(rt.REMOVAL + 'services: {"broadcast-worker": {}}\n')
+            with self.assertRaises(rt.Refused):
+                rt.check_files(dedicated_contract(), ['docker-compose.yml', topology, str(removal)])
+
+    def test_active_maintenance_override_is_exactly_the_dedicated_overlay(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'docker-compose.override.yml'
+            path.write_text(rt.overlay(dedicated_contract(), IMAGE_OLD, 'a' * 40))
+            rt.check_override(dedicated_contract(), path, 'a' * 40)
+            for text, sha in ((rt.overlay(contract(), IMAGE_OLD, 'a' * 40), 'a' * 40),
+                              (rt.overlay(dedicated_contract(), IMAGE_OLD, 'a' * 40), 'b' * 40),
+                              (rt.overlay(dedicated_contract()), 'a' * 40),
+                              (rt.overlay(dedicated_contract(), IMAGE_OLD, 'a' * 40) + '#\n', 'a' * 40)):
+                path.write_text(text)
+                with self.subTest(text=text, sha=sha), self.assertRaises(rt.Refused):
+                    rt.check_override(dedicated_contract(), path, sha)
+
+
+class DedicatedStateTest(unittest.TestCase):
+    def refused(self, phase, state, code, revisions=REVISIONS):
+        with self.assertRaises(rt.Refused) as caught:
+            rt.evaluate(dedicated_contract(), phase, state, revisions, 'a' * 40)
+        self.assertEqual(str(caught.exception), code)
+
+    def test_closed_inventory_with_dedicated_broadcast_is_accepted(self):
+        for phase in ('predecessor', 'replace'):
+            rt.evaluate(dedicated_contract(), phase, dedicated_world(), REVISIONS, 'a' * 40)
+        owned, strangers = rt.ownership(dedicated_contract(), dedicated_world())
+        self.assertEqual(({c['service'] for c in owned}, strangers), (set(SERVICES[:3]), []))
+
+    def test_every_extra_or_unhealthy_broadcast_is_refused_in_every_phase(self):
+        def mutate(change):
+            state = copy.deepcopy(dedicated_world())
+            change(state)
+            return state
+        dedicated = lambda s: next(c for c in s['containers'] if c['id'] == 'c' * 64)
+        precursor = lambda s: next(c for c in s['containers'] if c['id'] == PRECURSOR)
+        extra = lambda **k: lambda s: s['containers'].append(dict(container('e' * 64, k.pop('name', 'x'), **k),
+                                                                   argv=k.get('argv', BROADCAST_ARGV)))
+        cases = (
+            (extra(project=None), 'broadcast-inventory-not-closed'),  # standalone, found by argv only
+            (lambda s: s['containers'].append(dict(container('e' * 64, 'pastorai_broadcast_worker', project=None),
+                                                    argv=['sleep'])), 'broadcast-inventory-not-closed'),
+            (lambda s: s['containers'].append(dict(container('e' * 64, f'{PROJECT}-broadcast-worker-2',
+                                                             service='broadcast-worker'), argv=['sleep'])),
+             'project-foreign-member'),  # second instance in the permanent project
+            (lambda s: s['containers'].append(dict(dedicated(s), id='e' * 64, name=DEDICATED_NAME + '-2')),
+             'broadcast-inventory-not-closed'),
+            (lambda s: dedicated(s).update(running=False), 'broadcast-dedicated-not-active'),
+            (lambda s: dedicated(s).update(health='unhealthy'), 'broadcast-dedicated-not-active'),
+            (lambda s: dedicated(s).update(policy='no'), 'broadcast-dedicated-not-active'),
+            (lambda s: dedicated(s).update(image=IMAGE_NEW), 'broadcast-dedicated-image'),
+            (lambda s: dedicated(s)['networks'].update(second={}), 'broadcast-dedicated-network'),
+            (lambda s: dedicated(s).update(project='other'), 'broadcast-inventory-not-closed'),
+            (lambda s: precursor(s).update(running=True), 'project-foreign-member'),
+            (lambda s: precursor(s).update(policy='always'), 'project-foreign-member'),
+            (lambda s: s['containers'].remove(precursor(s)), 'broadcast-precursor-missing'),
+            (lambda s: s['containers'].remove(next(c for c in s['containers'] if c['id'] == '4' * 64)),
+             'legacy-reserved-missing'),
+        )
+        for change, code in cases:
+            for phase in rt.PHASES:
+                with self.subTest(code=code, phase=phase):
+                    self.refused(phase, mutate(change), code)
+
+    def test_release_sha_is_bound_to_the_effective_dedicated_image(self):
+        for phase in rt.PHASES:
+            with self.subTest(phase=phase):
+                self.refused(phase, dedicated_world(), 'broadcast-dedicated-revision',
+                             revisions={**REVISIONS, IMAGE_BROADCAST: 'd' * 40})
+
+    def test_dedicated_alias_is_not_a_sibling_alias_conflict(self):
+        # Version 1 still refuses any outside broadcast alias (see StateTest); version 2 expects it.
+        rt.check_readiness(dedicated_contract(), dedicated_world())
+
+    def test_unparseable_argv_is_refused(self):
+        row = [PRECURSOR, '/x', False, 'no', PROJECT, 'broadcast-worker', 'False', None, IMAGE_OLD, {}, None, 'sh']
+        with self.assertRaises(rt.Refused):
+            rt.parse_row(json.dumps(row), argv=True)
+        self.assertEqual(rt.parse_row(json.dumps(row[:10] + [None, ['a']]), argv=True)['argv'], ['a'])
+
+
 class ConfigTest(unittest.TestCase):
     def model(self):
         return {'name': PROJECT, 'networks': {'default': {'name': NETWORK, 'external': True}},

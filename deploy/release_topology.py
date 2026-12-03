@@ -19,6 +19,16 @@ never a reserved legacy ID) and exits 3 when a stranger member exists, which
 is left untouched. ``image-name`` prints the build tag shared by the four
 services in an effective model read on stdin.
 
+Version 2 (formal, explicit, written only by a reviewed adoption, never by a
+release): ``broadcast-worker`` leaves the permanent project for its own
+dedicated Compose project. The contract then lists the three siblings in
+``containers``, keeps the four reserved legacy IDs and adds ``broadcast``: the
+dedicated project, container name, verified image ID with its revision label,
+and the preserved precursor (the former permanent-project broadcast, stopped).
+Every Compose call of the release ends with ``removal`` (the structural
+removal of ``broadcast-worker``) and the inventory of every container on the
+engine admits exactly those broadcast containers. Version 1 is unchanged.
+
 Exit status 0 = accepted; 1 = refused with a fixed code on stderr (values are
 never echoed); 2 = usage; 3 = stranger project member (``owned`` only).
 """
@@ -35,6 +45,17 @@ import sys
 SCHEMA = 'pastorai.release-topology'
 VERSION = 1
 SERVICES = ('backend', 'queue-worker', 'cron-worker', 'broadcast-worker')
+# Version 2 only: broadcast in its dedicated project, siblings in the permanent one.
+DEDICATED_VERSION = 2
+BROADCAST = 'broadcast-worker'
+SIBLINGS = SERVICES[:3]
+BROADCAST_KEYS = frozenset({'project', 'container', 'image', 'revision', 'precursor'})
+# Last file of every Compose call of a version-2 release; a later file naming the
+# service would recreate a partial one, so it must stay last (see check-files).
+REMOVAL = 'services:\n  broadcast-worker: !reset null\n'
+REMOVAL_FILE = 'broadcast-removal.yml'
+# Broadcast evidence independent of labels and names (deploy/docker-compose.yml).
+BROADCAST_MODULE = 'app.workers.broadcast_worker'
 # Base services that live only in the legacy project: kept out of the
 # permanent project (inactive profile) and required to run on the network.
 BASE_ONLY = ('redis', 'evolution-postgres', 'evolution-api')
@@ -64,6 +85,8 @@ INSPECT = ('[{{json .Id}},{{json .Name}},{{json .State.Running}},{{json .HostCon
            # ``index`` tolerates the absent Health key; only its status is printed, never the log.
            '{{with index .State "Health"}}{{json .Status}}{{else}}null{{end}},'
            '{{json .Image}},{{json .NetworkSettings.Networks}}]')
+# Version 2 also reads argv (never Config.Env) to find every broadcast-capable container.
+INSPECT_DEDICATED = INSPECT[:-1] + ',{{json .Config.Entrypoint}},{{json .Config.Cmd}}]'
 
 
 class Refused(Exception):
@@ -81,12 +104,23 @@ def _no_duplicates(pairs):
     return dict(pairs)
 
 
+def dedicated(contract):
+    return contract['version'] == DEDICATED_VERSION
+
+
+def roles(contract):
+    """Services the release owns in the permanent project."""
+    return SIBLINGS if dedicated(contract) else SERVICES
+
+
 def validate(data):
-    require(isinstance(data, dict) and set(data) == {
-        'schema', 'version', 'project', 'legacy_project', 'network', 'containers', 'reserved_legacy'},
-        'contract-keys')
-    require(data['schema'] == SCHEMA and type(data['version']) is int and data['version'] == VERSION,
-            'contract-schema')
+    keys = {'schema', 'version', 'project', 'legacy_project', 'network', 'containers', 'reserved_legacy'}
+    require(isinstance(data, dict) and type(data.get('version')) is int
+            and data['version'] in (VERSION, DEDICATED_VERSION), 'contract-schema')
+    if dedicated(data):
+        keys.add('broadcast')
+    require(set(data) == keys, 'contract-keys')
+    require(data['schema'] == SCHEMA, 'contract-schema')
     for key in ('project', 'legacy_project'):
         require(isinstance(data[key], str) and PROJECT.fullmatch(data[key]), 'contract-project')
     require(data['project'] not in (data['legacy_project'], BASE_PROJECT), 'contract-project-is-legacy')
@@ -94,12 +128,23 @@ def validate(data):
     require(isinstance(network, dict) and set(network) == {'name', 'id'}
             and isinstance(network['name'], str) and NETWORK.fullmatch(network['name'])
             and isinstance(network['id'], str) and RESOURCE_ID.fullmatch(network['id']), 'contract-network')
-    for key, pattern in (('containers', CONTAINER), ('reserved_legacy', RESOURCE_ID)):
+    for key, pattern, wanted in (('containers', CONTAINER, roles(data)), ('reserved_legacy', RESOURCE_ID, SERVICES)):
         values = data[key]
-        require(isinstance(values, dict) and set(values) == set(SERVICES)
+        require(isinstance(values, dict) and set(values) == set(wanted)
                 and all(isinstance(v, str) and pattern.fullmatch(v) for v in values.values())
-                and len(set(values.values())) == len(SERVICES), 'contract-' + key.replace('_', '-'))
+                and len(set(values.values())) == len(wanted), 'contract-' + key.replace('_', '-'))
     require(not set(data['containers'].values()) & set(SERVICES), 'contract-containers')
+    if dedicated(data):
+        b = data['broadcast']
+        require(isinstance(b, dict) and set(b) == BROADCAST_KEYS, 'contract-broadcast')
+        require(isinstance(b['project'], str) and PROJECT.fullmatch(b['project'])
+                and b['project'] not in (data['project'], data['legacy_project'], BASE_PROJECT), 'contract-broadcast')
+        require(isinstance(b['container'], str) and CONTAINER.fullmatch(b['container'])
+                and b['container'] not in {*data['containers'].values(), *SERVICES}, 'contract-broadcast')
+        require(isinstance(b['image'], str) and IMAGE_ID.fullmatch(b['image'])
+                and isinstance(b['revision'], str) and SHA.fullmatch(b['revision']), 'contract-broadcast')
+        require(isinstance(b['precursor'], str) and RESOURCE_ID.fullmatch(b['precursor'])
+                and b['precursor'] not in data['reserved_legacy'].values(), 'contract-broadcast')
     return data
 
 
@@ -139,12 +184,14 @@ def overlay(contract, image=None, sha=None):
             'overlay-pin')
     q = json.dumps
     services = []
-    for role in SERVICES:
+    for role in roles(contract):
         fields = [f'"container_name": {q(contract["containers"][role])}', '"depends_on": !reset {}']
         if image is not None:
             fields += [f'"image": {q(image)}', f'"environment": {{"PASTORAI_RELEASE_SHA": {q(sha)}}}']
         services.append(f'    {q(role)}: {{{", ".join(fields)}}}')
     services += [f'    {q(name)}: {{"profiles": [{q(DEPENDENCY_PROFILE)}]}}' for name in BASE_ONLY]
+    if dedicated(contract):
+        services.append(f'    {q(BROADCAST)}: !reset null')  # last entry; the file is last when auto-loaded
     return ('# Generated from the validated release topology; public data only.\n'
             f'{{"name": {q(contract["project"])},\n'
             f' "networks": {{"default": {{"name": {q(contract["network"]["name"])}, "external": true}}}},\n'
@@ -161,14 +208,58 @@ def check_config(contract, model):
             and set(networks['default']) <= {'name', 'external', 'ipam'}
             and not networks['default'].get('ipam'), 'config-network')
     services = model.get('services')
-    require(isinstance(services, dict) and set(services) == set(SERVICES), 'config-services')
-    for role in SERVICES:
+    require(isinstance(services, dict) and set(services) == set(roles(contract)), 'config-services')
+    for role in roles(contract):
         service = services[role]
         require(service.get('container_name') == contract['containers'][role], 'config-container-name')
         require(set(service.get('networks') or {}) == {'default'} and 'network_mode' not in service,
                 'config-service-network')
         require(not service.get('depends_on') and not service.get('links')
                 and not service.get('external_links'), 'config-dependencies')
+
+
+def pin(contract, image, sha):
+    """Image/revision pin of the release roles; version 2 ends with the removal."""
+    require(bool(IMAGE_REF.fullmatch(image or '') or IMAGE_ID.fullmatch(image or ''))
+            and SHA.fullmatch(sha or '') is not None, 'pin')
+    services = {name: {'image': image, 'environment': {'PASTORAI_RELEASE_SHA': sha}} for name in roles(contract)}
+    if not dedicated(contract):
+        return json.dumps({'services': services})
+    body = json.dumps({'services': services})[:-2]  # reopen the services mapping, keep the removal last
+    return body + f', {json.dumps(BROADCAST)}: !reset null}}}}\n'
+
+
+def check_files(contract, files):
+    """The real ``-f`` list of one call: base first, the removal last and only last."""
+    require(dedicated(contract), 'files-not-dedicated')
+    require(len(files) >= 3 and files[0] == 'docker-compose.yml', 'files-order')
+    require(sum(1 for f in files if os.path.basename(f) == REMOVAL_FILE) == 1
+            and os.path.basename(files[-1]) == REMOVAL_FILE, 'files-removal-not-last')
+    require(read_bounded(files[-1]) == REMOVAL.encode(), 'files-removal-changed')
+
+
+def check_override(contract, path, sha):
+    """Persisted maintenance override of the active tree: exactly ``overlay`` for its pin."""
+    text = read_bounded(path).decode('utf-8', 'replace')
+    found = re.search(r'"image": "([^"]{1,200})"', text)
+    require(found is not None, 'override-not-dedicated')
+    try:
+        expected = overlay(contract, found.group(1), sha)
+    except Refused:
+        raise Refused('override-not-dedicated') from None
+    require(text == expected, 'override-not-dedicated')
+
+
+def read_bounded(path):
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    except OSError:
+        raise Refused('file-unreadable') from None
+    with os.fdopen(fd, 'rb') as handle:
+        require(stat.S_ISREG(os.fstat(handle.fileno()).st_mode), 'file-unreadable')
+        raw = handle.read(MAX_BYTES + 1)
+    require(len(raw) <= MAX_BYTES, 'file-unreadable')
+    return raw
 
 
 def write_new(path, text):
@@ -188,14 +279,22 @@ def docker(*args):
     return done.stdout
 
 
-def parse_row(line):
-    cid, name, running, policy, project, service, oneoff, health, image, networks = json.loads(line)
-    return dict(id=cid, name=(name or '').lstrip('/'), running=running is True, policy=policy,
+def parse_row(line, argv=False):
+    row = json.loads(line)
+    if not argv:
+        cid, name, running, policy, project, service, oneoff, health, image, networks = row
+        return dict(id=cid, name=(name or '').lstrip('/'), running=running is True, policy=policy,
+                    project=project or None, service=service or None, oneoff=oneoff or None,
+                    health=health, image=image, networks=networks or {})
+    cid, name, running, policy, project, service, oneoff, health, image, networks, entrypoint, cmd = row
+    require(all(v is None or (isinstance(v, list) and all(isinstance(a, str) for a in v))
+                for v in (entrypoint, cmd)) and isinstance(name, str), 'docker-state-unparseable')
+    return dict(id=cid, name=name.lstrip('/'), running=running is True, policy=policy,
                 project=project or None, service=service or None, oneoff=oneoff or None,
-                health=health, image=image, networks=networks or {})
+                health=health, image=image, networks=networks or {}, argv=[*(entrypoint or ()), *(cmd or ())])
 
 
-def list_containers(attempts=3):
+def list_containers(attempts=3, argv=False):
     """Every container on the engine, one consistent listing + inspect.
 
     A container removed between ``ls`` and ``inspect`` (another process) makes
@@ -207,11 +306,12 @@ def list_containers(attempts=3):
         if not ids:
             return []
         try:
-            rows = docker('container', 'inspect', '--format', INSPECT, *ids).splitlines()
+            rows = docker('container', 'inspect', '--format', INSPECT_DEDICATED if argv else INSPECT,
+                          *ids).splitlines()
         except Refused:
             continue
         try:
-            containers = [parse_row(line) for line in rows]
+            containers = [parse_row(line, argv) for line in rows]
         except (TypeError, ValueError):
             raise Refused('docker-state-unparseable') from None
         require({c['id'] for c in containers} == set(ids) and len(containers) == len(ids), 'docker-state-changed')
@@ -225,7 +325,8 @@ def read_state(contract):
         network_id, network_name = json.loads(network)
     except (TypeError, ValueError):
         raise Refused('docker-state-unparseable') from None
-    return dict(network=dict(id=network_id, name=network_name), containers=list_containers())
+    return dict(network=dict(id=network_id, name=network_name),
+                containers=list_containers(argv=dedicated(contract)))
 
 
 def names_on(container, network):
@@ -243,11 +344,14 @@ def ownership(contract, state):
     """
     project = contract['project']
     reserved = set(contract['reserved_legacy'].values())
+    precursor = contract['broadcast']['precursor'] if dedicated(contract) else None
     owned, strangers = [], []
     for c in state['containers']:
         if c['project'] != project:
             continue
-        if (c['id'] not in reserved and c['service'] in SERVICES and c['oneoff'] in (None, 'False')
+        if c['id'] == precursor and not c['running'] and c['policy'] == 'no':
+            continue  # preserved precursor: never owned, never touched; see check_broadcast
+        if (c['id'] not in reserved and c['service'] in roles(contract) and c['oneoff'] in (None, 'False')
                 and c['name'] == contract['containers'][c['service']]):
             owned.append(c)
         else:
@@ -272,14 +376,46 @@ def check_targets(contract, state):
             require(c['project'] == project and c['service'] == names[c['name']], 'container-name-not-owned')
     owned, strangers = ownership(contract, state)
     require(not strangers, 'project-foreign-member')
+    if dedicated(contract):
+        check_broadcast(contract, state)
     return {c['service']: c for c in owned}  # names are unique, so at most one per role
+
+
+def is_broadcast(contract, c):
+    """Any evidence counts: service label, any known name, or the broadcast module in argv."""
+    names = {contract['broadcast']['container'], contract['legacy_project'] + '_broadcast_worker',
+             BASE_PROJECT + '_broadcast_worker'}
+    return (c['service'] == BROADCAST or c['name'] in names
+            or any(BROADCAST_MODULE in arg for arg in c['argv']))
+
+
+def check_broadcast(contract, state):
+    """Closed broadcast inventory over every container on the engine: the contained legacy,
+    the stopped precursor and exactly one dedicated broadcast; anything else refuses."""
+    b = contract['broadcast']
+    legacy, precursor = contract['reserved_legacy'][BROADCAST], b['precursor']
+    found = [c for c in state['containers'] if is_broadcast(contract, c)]
+    by_id = {c['id']: c for c in found}
+    require(legacy in by_id, 'broadcast-legacy-missing')
+    stale = by_id.get(precursor)
+    require(stale is not None and stale['project'] == contract['project'] and stale['service'] == BROADCAST,
+            'broadcast-precursor-missing')
+    require(not stale['running'] and stale['policy'] == 'no', 'broadcast-precursor-not-contained')
+    others = [c for c in found if c['id'] not in (legacy, precursor)]
+    require(len(others) == 1, 'broadcast-inventory-not-closed')
+    d = others[0]
+    require(d['project'] == b['project'] and d['service'] == BROADCAST and d['name'] == b['container']
+            and d['oneoff'] in (None, 'False'), 'broadcast-inventory-not-closed')
+    require(d['running'] and d['policy'] == 'always' and d['health'] == 'healthy', 'broadcast-dedicated-not-active')
+    require(set(d['networks']) == {contract['network']['name']}, 'broadcast-dedicated-network')
+    require(d['image'] == b['image'], 'broadcast-dedicated-image')
 
 
 def check_readiness(contract, state):
     """Before any start: no running container outside the project answers to a service
     alias on the network, and exactly one healthy Redis and Evolution are running."""
     project, network = contract['project'], contract['network']['name']
-    names = set(SERVICES) | set(contract['containers'].values())
+    names = set(roles(contract)) | set(contract['containers'].values())
     outside = [c for c in state['containers'] if c['project'] != project and c['running']
                and network in c['networks']]
     for c in outside:
@@ -298,13 +434,17 @@ def evaluate(contract, phase, state, revisions=None, revision=None):
     """
     require(phase in PHASES, 'guard-phase')
     members = check_targets(contract, state)
+    if dedicated(contract):
+        # Release SHA of the dedicated broadcast bound to its effective image ID, every phase.
+        b = contract['broadcast']
+        require((revisions or {}).get(b['image']) == b['revision'], 'broadcast-dedicated-revision')
     if phase == 'replace':
         return
     check_readiness(contract, state)
     network = contract['network']['name']
-    roles = SERVICES if phase != 'checker' else ('backend',)
+    wanted = roles(contract) if phase != 'checker' else ('backend',)
     images = set()
-    for role in roles:
+    for role in wanted:
         c = members.get(role)
         require(c is not None, 'project-service-identity')
         if phase == 'predecessor':
@@ -314,7 +454,8 @@ def evaluate(contract, phase, state, revisions=None, revision=None):
             require(set(c['networks']) == {network}, 'created-network-union')
         images.add(c['image'])
     if phase == 'checker':
-        require(not any(members[r]['running'] for r in SERVICES[1:] if r in members), 'checker-consumer-running')
+        require(not any(members[r]['running'] for r in roles(contract)[1:] if r in members),
+                'checker-consumer-running')
     require(len(images) == 1, 'image-identity-inconsistent')
     require(revision is not None and (revisions or {}).get(images.pop()) == revision, 'image-revision-mismatch')
 
@@ -322,6 +463,10 @@ def evaluate(contract, phase, state, revisions=None, revision=None):
 def guard(contract, phase, revision=None):
     state = read_state(contract)
     revisions = {}
+    if dedicated(contract):
+        image = contract['broadcast']['image']
+        revisions[image] = docker('image', 'inspect', '--format',
+                                  '{{index .Config.Labels "' + REVISION_LABEL + '"}}', image).strip()
     if phase != 'replace':
         require(revision is not None and SHA.fullmatch(revision), 'guard-revision')
         for image in {c['image'] for c in state['containers'] if c['project'] == contract['project']}:
@@ -334,16 +479,17 @@ def guard(contract, phase, revision=None):
 def owned_ids(contract):
     """IDs safe to stop. Reads only container listing/inspect; network and dependencies
     are irrelevant here, so a degraded Redis/Evolution never blocks containment."""
-    owned, strangers = ownership(contract, dict(containers=list_containers()))
+    owned, strangers = ownership(contract, dict(containers=list_containers(argv=dedicated(contract))))
     require(all(RESOURCE_ID.fullmatch(c['id']) for c in owned), 'docker-state-unparseable')
     return [c['id'] for c in owned], len(strangers)
 
 
-def image_name(model):
-    """The single image the four services share in the effective model (the build tag)."""
+def image_name(model, contract=None):
+    """The single image the release services share in the effective model (the build tag)."""
+    wanted = roles(contract) if contract is not None else SERVICES
     services = (model or {}).get('services') if isinstance(model, dict) else None
-    require(isinstance(services, dict) and set(SERVICES) <= set(services), 'config-services')
-    images = {services[role].get('image') for role in SERVICES}
+    require(isinstance(services, dict) and set(wanted) <= set(services), 'config-services')
+    images = {services[role].get('image') for role in wanted}
     require(len(images) == 1, 'config-image')
     image = images.pop()
     require(isinstance(image, str) and LOCAL_TAG.fullmatch(image), 'config-image')
@@ -353,16 +499,22 @@ def image_name(model):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest='command', required=True)
-    for name in ('validate', 'overlay', 'persist', 'check-config', 'guard', 'owned', 'image-name'):
+    for name in ('validate', 'overlay', 'persist', 'check-config', 'guard', 'owned', 'image-name',
+                 'roles', 'removal', 'pin', 'check-files', 'check-override'):
         command = sub.add_parser(name)
         command.add_argument('--contract', required=True)
         if name == 'validate':
             command.add_argument('--marker')
-        if name in ('overlay', 'persist'):
+        if name in ('overlay', 'persist', 'removal'):
             command.add_argument('--out', required=True)
-        if name == 'overlay':
-            command.add_argument('--image')
-            command.add_argument('--sha')
+        if name in ('overlay', 'pin'):
+            command.add_argument('--image', required=name == 'pin')
+            command.add_argument('--sha', required=name == 'pin')
+        if name == 'check-files':
+            command.add_argument('files', nargs='+')
+        if name == 'check-override':
+            command.add_argument('--file', required=True)
+            command.add_argument('--sha', required=True)
         if name == 'guard':
             command.add_argument('--phase', required=True, choices=PHASES)
             command.add_argument('--revision')
@@ -384,6 +536,18 @@ def main(argv=None):
             write_new(args.out, overlay(contract, args.image, args.sha))
         elif args.command == 'persist':
             write_new(args.out, canonical(contract))
+        elif args.command == 'roles':
+            print('\n'.join(roles(contract)))
+        elif args.command == 'removal':
+            require(dedicated(contract), 'files-not-dedicated')
+            write_new(args.out, REMOVAL)
+        elif args.command == 'pin':
+            print(pin(contract, args.image, args.sha), end='')
+        elif args.command == 'check-files':
+            check_files(contract, args.files)
+        elif args.command == 'check-override':
+            require(dedicated(contract), 'files-not-dedicated')
+            check_override(contract, args.file, args.sha)
         elif args.command == 'check-config':
             try:
                 model = json.load(sys.stdin)
@@ -395,7 +559,7 @@ def main(argv=None):
                 model = json.load(sys.stdin)
             except ValueError:
                 raise Refused('config-unparseable') from None
-            print(image_name(model))
+            print(image_name(model, contract))
         elif args.command == 'owned':
             ids, strangers = owned_ids(contract)
             print('\n'.join(ids))

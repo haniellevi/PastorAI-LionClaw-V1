@@ -157,6 +157,28 @@ fi
 
 export PASTORAI_ENV_FILE="$env_file"
 services=(backend queue-worker cron-worker broadcast-worker)
+# Formal contract version 2 only (adopted from the active release, never from the
+# candidate): broadcast-worker lives in its own dedicated project and is removed
+# by the last file of every Compose call here. Anything else refuses.
+broadcast_dedicated=0
+broadcast_removal=
+if [[ -n "$topology_contract" ]]; then
+  topology_roles=$(python3 -I "$topology_tool" roles --contract "$topology_contract") || {
+    echo "active release topology roles unverifiable; release refused before effects" >&2; exit 1;
+  }
+  case "$topology_roles" in
+    $'backend\nqueue-worker\ncron-worker\nbroadcast-worker') ;;
+    $'backend\nqueue-worker\ncron-worker')
+      services=(backend queue-worker cron-worker)
+      broadcast_dedicated=1
+      # Ordinary maintenance in the active tree must not recreate broadcast either.
+      python3 -I "$topology_tool" check-override --contract "$topology_contract" \
+        --file "$active/deploy/docker-compose.override.yml" --sha "$active_release_sha" || {
+        echo "active maintenance override not dedicated; release refused before effects" >&2; exit 1;
+      } ;;
+    *) echo "active release topology roles unknown; release refused before effects" >&2; exit 1 ;;
+  esac
+fi
 restart_started=0
 candidate_configuration_needed=0
 checker_override=
@@ -197,6 +219,21 @@ compose() {
   elif (( ${#extra[@]} )); then
     files=(-f docker-compose.yml "${extra[@]}")
   fi
+  if (( broadcast_dedicated )); then
+    # Structural removal is the last file of every call; the real list is verified.
+    [[ -n "$topology_overlay" && -n "$broadcast_removal" ]] || {
+      echo "broadcast removal unavailable; Compose call refused" >&2; return 1;
+    }
+    files+=(-f "$broadcast_removal")
+    local -a listed=()
+    local index
+    for ((index = 0; index < ${#files[@]}; index++)); do
+      [[ "${files[index]}" != -f ]] || listed+=("${files[index + 1]}")
+    done
+    python3 -I "$topology_tool" check-files --contract "$topology_contract" "${listed[@]}" || {
+      echo "Compose file list without final broadcast removal; call refused" >&2; return 1;
+    }
+  fi
   if (( external_configuration )); then
     env_options=(--env-file /dev/null)
     docker compose "${env_options[@]}" "${files[@]}" "$@" 2>/dev/null || {
@@ -234,6 +271,11 @@ image_revision() {
   docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$1"
 }
 write_pin() {
+  if (( broadcast_dedicated )); then
+    # YAML: release roles only, broadcast removal last (JSON cannot carry !reset).
+    python3 -I "$topology_tool" pin --contract "$topology_contract" --image "$2" --sha "$3" > "$1"
+    return
+  fi
   python3 - "$1" "$2" "$3" <<'PIN'
 import json, sys
 from pathlib import Path
@@ -359,14 +401,16 @@ expected = {
     "BREVO_SEND_MODE": "off",
     "BROADCAST_ASYNC_ENABLED": "false",
 }
-for name in ("backend", "queue-worker", "cron-worker", "broadcast-worker"):
+if len(sys.argv) < 2:
+    sys.exit("effective Compose gates unverifiable")
+for name in sys.argv[1:]:
     environment = services.get(name, {}).get("environment")
     if not isinstance(environment, dict) or any(
         environment.get(key) != value for key, value in expected.items()
     ):
         print(f"effective Compose gates open or unverifiable: {name}", file=sys.stderr)
         sys.exit(1)
-'
+' "${services[@]}"
 }
 
 check_external_gates() {
@@ -657,6 +701,10 @@ if [[ -n "$topology_contract" ]]; then
   topology_dir=$(mktemp -d /tmp/backend-topology.XXXXXXXX)
   python3 -I "$topology_tool" overlay --contract "$topology_contract" --out "$topology_dir/topology.yml"
   topology_overlay="$topology_dir/topology.yml"
+  if (( broadcast_dedicated )); then
+    python3 -I "$topology_tool" removal --contract "$topology_contract" --out "$topology_dir/broadcast-removal.yml"
+    broadcast_removal="$topology_dir/broadcast-removal.yml"
+  fi
 fi
 
 # Capability failure must leave the active services and configuration untouched.
