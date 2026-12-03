@@ -31,10 +31,79 @@ REVIEWED_DOCSTRINGS = {
     "backend/app/domain/phone.py": ("normalize_phone", "9e653f83ac8df81f5ddba799ec644c2db4e4fecedca3fb76096b0b7013efe56a"),
     "backend/app/services/evolution.py": ("numero_from_jid", "cefda5e588f75ab89f2c2477051ff1e37be7cc700ea2693e72bcab0291c24a70"),
 }
-REVIEWED_DEPRECATION = (
-    "node_modules/rimraf/node_modules/glob",
-    "55485ce46ec1f7d3378548cbc9d651e489f775e5b19ce47544e7c1de8782b504",
-)
+# Upstream npm "deprecated" notice of glob, verified read-only against the
+# official registry metadata for each exact version. Every listed package must
+# match path, version, resolved URL, integrity hash and notice hash, and the
+# notice must appear exactly at these fields and nowhere else; otherwise the
+# whole lockfile stays unmasked (fail closed).
+REVIEWED_DEPRECATION_SHA256 = "55485ce46ec1f7d3378548cbc9d651e489f775e5b19ce47544e7c1de8782b504"
+REVIEWED_DEPRECATIONS = {
+    "node_modules/rimraf/node_modules/glob": (
+        "7.2.3",
+        "https://registry.npmjs.org/glob/-/glob-7.2.3.tgz",
+        "475c920f0eaddcb036a32342df03ffdd502b6df751911c8a3d09440426461d48",
+    ),
+    "node_modules/@node-minify/core/node_modules/glob": (
+        "10.3.3",
+        "https://registry.npmjs.org/glob/-/glob-10.3.3.tgz",
+        "4f4670f7b9e27e779085891908879213717705d77b5d3917d1a97a42c816cda2",
+    ),
+}
+
+
+def _string_locations(node, path=()):
+    if isinstance(node, dict):
+        for key, child in node.items():
+            yield from _string_locations(child, path + (key,))
+    elif isinstance(node, list):
+        for index, child in enumerate(node):
+            yield from _string_locations(child, path + (index,))
+    elif isinstance(node, str):
+        yield path, node
+
+
+def deprecation_view(text):
+    """Mask only the reviewed glob notices; any mismatch returns text intact."""
+    reviewed = REVIEWED_DEPRECATIONS
+    if not reviewed:
+        return text
+    try:
+        data = json.loads(text)
+        packages = data["packages"]
+        values = set()
+        for package, (version, resolved, integrity) in reviewed.items():
+            entry = packages[package]
+            value = entry["deprecated"]
+            if not (isinstance(value, str)
+                    and entry.get("version") == version
+                    and entry.get("resolved") == resolved
+                    and isinstance(entry.get("integrity"), str)
+                    and hashlib.sha256(entry["integrity"].encode()).hexdigest() == integrity
+                    and hashlib.sha256(value.encode()).hexdigest() == REVIEWED_DEPRECATION_SHA256):
+                return text
+            values.add(value)
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return text
+    if len(values) != 1:
+        return text
+    value = values.pop()
+    expected = {("packages", package, "deprecated") for package in reviewed}
+    # The notice (even as a substring) may live only in the reviewed fields.
+    found = [path for path, string in _string_locations(data) if value in string]
+    if len(found) != len(expected) or set(found) != expected:
+        return text
+    field = '"deprecated": ' + json.dumps(value, ensure_ascii=False)
+    if text.count(field) != len(expected):
+        return text
+    masked = text.replace(field, '"deprecated": ""')
+    try:
+        check = json.loads(masked)
+    except ValueError:
+        return text
+    for package in reviewed:
+        data["packages"][package]["deprecated"] = ""
+    # Exactly the reviewed fields changed; nothing else.
+    return masked if check == data else text
 
 
 def technical_view(name, text):
@@ -61,17 +130,7 @@ def technical_view(name, text):
                         lines[i] = "\n" if lines[i].endswith("\n") else ""
                     return "".join(lines)
     if name == "frontend/package-lock.json":
-        package, expected = REVIEWED_DEPRECATION
-        try:
-            value = json.loads(text)["packages"][package]["deprecated"]
-        except (ValueError, KeyError, TypeError):
-            return text
-        if isinstance(value, str) and hashlib.sha256(value.encode()).hexdigest() == expected:
-            literal = json.dumps(value, ensure_ascii=False)
-            # Only this exact field, exactly once. Other contacts remain visible.
-            field = '"deprecated": ' + literal
-            if text.count(field) == 1:
-                return text.replace(field, '"deprecated": ""', 1)
+        return deprecation_view(text)
     return text
 
 
@@ -326,18 +385,62 @@ class SourceContactPrivacyTests(unittest.TestCase):
 
     def test_technical_dependency_review_is_exact_field_only(self):
         value = "Synthetic upstream notice " + "contact" + chr(64) + "vendor.internal"
-        package = "node_modules/synthetic-package"
-        review = (package, hashlib.sha256(value.encode()).hexdigest())
-        data = {"packages": {package: {"deprecated": value}}}
-        with patch.dict(globals(), {"REVIEWED_DEPRECATION": review}):
-            text = json.dumps(data)
-            self.assertFalse(contacts(technical_view("frontend/package-lock.json", text)))
-            self.assertTrue(contacts(technical_view("frontend/src/source.json", text)))
-            data["contact"] = value
-            self.assertTrue(contacts(technical_view("frontend/package-lock.json", json.dumps(data))))
-            data["packages"][package]["deprecated"] = value + " changed"
-            self.assertTrue(contacts(technical_view("frontend/package-lock.json", json.dumps(data))))
+        digest = hashlib.sha256(value.encode()).hexdigest()
+        names = ["node_modules/a/node_modules/synthetic", "node_modules/b/node_modules/synthetic"]
+        integrity = ["sha512-synthetic-a", "sha512-synthetic-b"]
+        review = {name: ("1.0." + str(i), "https://registry.invalid/synthetic-1.0." + str(i) + ".tgz",
+                         hashlib.sha256(integrity[i].encode()).hexdigest())
+                  for i, name in enumerate(names)}
 
+        def lock():
+            return {"name": "fixture", "packages": {
+                name: {"version": review[name][0], "resolved": review[name][1],
+                       "integrity": integrity[i], "deprecated": value}
+                for i, name in enumerate(names)}}
+
+        def visible(data, name="frontend/package-lock.json"):
+            return contacts(technical_view(name, json.dumps(data, indent=2)))
+
+        with patch.dict(globals(), {"REVIEWED_DEPRECATIONS": review,
+                                    "REVIEWED_DEPRECATION_SHA256": digest}):
+            self.assertFalse(visible(lock()))
+            # Only the lockfile path is reviewed.
+            self.assertTrue(visible(lock(), "frontend/src/source.json"))
+            # Notice copied to any other field, or a third package, fails closed.
+            data = lock(); data["contact"] = value
+            self.assertTrue(visible(data))
+            data = lock(); data["packages"]["node_modules/c"] = {"deprecated": value}
+            self.assertTrue(visible(data))
+            data = lock(); data["packages"][names[0]]["description"] = "see " + value
+            self.assertTrue(visible(data))
+            # Changed notice, version, resolved URL or integrity fails closed.
+            for key, new in (("deprecated", value + " changed"), ("version", "9.9.9"),
+                             ("resolved", "https://registry.invalid/other.tgz"),
+                             ("integrity", "sha512-other")):
+                data = lock(); data["packages"][names[1]][key] = new
+                self.assertTrue(visible(data), key)
+            # A reviewed package missing, or a field missing, fails closed.
+            data = lock(); del data["packages"][names[0]]
+            self.assertTrue(visible(data))
+            data = lock(); del data["packages"][names[0]]["integrity"]
+            self.assertTrue(visible(data))
+            # Unrelated contacts stay visible even when the notice is masked.
+            data = lock(); data["packages"]["node_modules/d"] = {"author": "person" + chr(64) + "gmail.com"}
+            self.assertEqual(len(visible(data)), 1)
+            # Same literal duplicated in raw text (e.g. duplicate JSON key) fails closed.
+            text = json.dumps(lock(), indent=2)
+            raw = text.replace('"deprecated":', '"deprecated": ' + json.dumps(value) + ', "deprecated":', 1)
+            self.assertTrue(contacts(technical_view("frontend/package-lock.json", raw)))
+            # Invalid JSON never exempts.
+            self.assertTrue(contacts(technical_view("frontend/package-lock.json", text[:-1])))
+        with patch.dict(globals(), {"REVIEWED_DEPRECATIONS": {}}):
+            self.assertTrue(visible(lock()))
+
+    def test_reviewed_dependency_notices_match_current_lockfile(self):
+        text = (ROOT / "frontend/package-lock.json").read_text(encoding="utf-8")
+        self.assertTrue(contacts(text), "Expected upstream notice before masking (value withheld)")
+        self.assertFalse(contacts(technical_view("frontend/package-lock.json", text)),
+                         "Lockfile contacts outside the reviewed notices (values withheld)")
 
 if __name__ == "__main__":
     unittest.main()
