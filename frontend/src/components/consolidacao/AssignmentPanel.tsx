@@ -5,9 +5,47 @@ import { upsertConsolidation } from "@/lib/consolidacao-store";
 import { useAuth } from "@/lib/auth-context";
 import { SessionExpiredError } from "@/lib/api";
 import { ApiError, fetchTeamLookup, type TeamLookupMember } from "@/lib/dashboard-api";
-import { answerInvitation, assignConsolidador, canConsolidate, fetchAssignments, type AssignmentTrack } from "@/lib/consolidacao-api";
+import {
+  answerInvitation,
+  canConsolidate,
+  fetchInvitations,
+  inviteConsolidador,
+  type AssignmentTrack,
+  type ConsolidationInvitationStatus,
+} from "@/lib/consolidacao-api";
 
-const labels = { atribuida: "Aguardando aceite", aceita: "Aceito", recusada: "Recusado — coordenação", expirada: "Expirado — coordenação", substituida: "Substituído" };
+const labels: Record<ConsolidationInvitationStatus, string> = {
+  atribuida: "Aguardando aceite",
+  aceita: "Aceito",
+  recusada: "Recusado — coordenação",
+  expirada: "Expirado — coordenação",
+  substituida: "Substituído",
+  obsoleta: "Obsoleto — sem promoção",
+};
+
+function answerNoticeFor(status: ConsolidationInvitationStatus): string {
+  switch (status) {
+    case "aceita":
+      return "Convite aceito. Você é o responsável efetivo.";
+    case "recusada":
+      return "Convite recusado. A coordenação foi sinalizada no painel.";
+    case "expirada":
+      return "O prazo de aceite expirou. A coordenação deve indicar um responsável.";
+    case "obsoleta":
+      return "Convite encerrado como obsoleto após alteração ou encerramento da consolidação. Nenhuma promoção foi realizada.";
+    case "substituida":
+      return "Convite substituído por outra indicação mais recente. Nenhuma promoção foi realizada.";
+    case "atribuida":
+      return "Convite permanece aguardando aceite. Nenhuma promoção foi realizada.";
+  }
+}
+
+function inviteNoticeFor(status: ConsolidationInvitationStatus): string {
+  if (status === "atribuida") {
+    return "Convite registrado por 24 horas. O responsável efetivo só muda após o aceite.";
+  }
+  return answerNoticeFor(status);
+}
 
 /** Live state survives reload; deadlines and recipient authority are decided by the server. */
 type AssignmentPanelProps = { team?: TeamLookupMember[]; onChanged?: () => void };
@@ -25,6 +63,7 @@ function AssignmentPanelContent({ team, onChanged }: AssignmentPanelProps) {
   const [members, setMembers] = useState<TeamLookupMember[]>([]);
   const [selected, setSelected] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
+  const [unavailable, setUnavailable] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
@@ -39,17 +78,31 @@ function AssignmentPanelContent({ team, onChanged }: AssignmentPanelProps) {
     setBusy(true);
     setError(null);
     try {
-      const page = await fetchAssignments(token, after);
+      const result = await fetchInvitations(token, after);
       if (request !== generation.current) return;
-      for (const track of page.items) upsertConsolidation({
+      if (!result.available) {
+        setUnavailable(true);
+        setRows([]);
+        setNextCursor(null);
+        setNotice(null);
+        return;
+      }
+      setUnavailable(false);
+      for (const track of result.items) upsertConsolidation({
         pessoaId: track.pessoaId, consolidacaoId: track.id, responsavelId: track.responsavelId,
         prazoConexao: track.prazoConexao, vinculo: track.prazoConexao ? "visitante" : "celula",
         confirmedStages: track.etapasConfirmadas, concluida: false,
       });
-      setRows(current => after ? [...current, ...page.items] : page.items);
-      setNextCursor(page.nextCursor);
-    } catch (err) { if (request === generation.current) handleError(err); }
-    finally { if (request === generation.current) setBusy(false); }
+      setRows(current => after ? [...current, ...result.items] : result.items);
+      setNextCursor(result.nextCursor);
+    } catch (err) {
+      if (request === generation.current) {
+        setUnavailable(false);
+        handleError(err);
+      }
+    } finally {
+      if (request === generation.current) setBusy(false);
+    }
   }, [token, handleError]);
   useEffect(() => { void load(); return () => { generation.current += 1; }; }, [load]);
   useEffect(() => {
@@ -60,17 +113,17 @@ function AssignmentPanelContent({ team, onChanged }: AssignmentPanelProps) {
     return () => { active = false; };
   }, [token, coordinator, handleError, team]);
   async function act(row: AssignmentTrack, accept?: boolean) {
-    if (!token || busy) return;
+    if (!token || busy || unavailable) return;
     setBusy(true); setError(null); setNotice(null);
     try {
       if (accept !== undefined && row.convite) {
         const result = await answerInvitation(token, row.convite, accept);
-        setNotice(result.status === "expirada" ? "O prazo de aceite expirou. A coordenação deve indicar um responsável." : accept ? "Convite aceito. Você é o responsável efetivo." : "Convite recusado. A coordenação foi sinalizada no painel.");
+        setNotice(answerNoticeFor(result.status));
       } else {
         const targetId = selected[row.id];
         if (!targetId) return;
-        await assignConsolidador(token, row.id, targetId);
-        setNotice("Convite registrado por 24 horas. O responsável efetivo só muda após o aceite.");
+        const result = await inviteConsolidador(token, row.id, targetId);
+        setNotice(inviteNoticeFor(result.status));
       }
       await load();
       onChanged?.();
@@ -86,12 +139,13 @@ function AssignmentPanelContent({ team, onChanged }: AssignmentPanelProps) {
     {error ? <p role="alert">{error}</p> : null}
     {notice ? <p role="status">{notice}</p> : null}
     {busy && rows.length === 0 ? <p role="status">Carregando convites…</p> : null}
-    {!busy && !error && rows.length === 0 ? <p>{nextCursor ? "Há mais registros. Carregue a próxima página." : "Nenhuma consolidação disponível para aceite."}</p> : null}
-    <div className="queue">{rows.map(row => <div className="qitem" key={row.id}>
+    {unavailable && !busy && !error ? <p role="status">Aceite de fonovisita ainda não disponível nesta versão do servidor.</p> : null}
+    {!unavailable && !busy && !error && rows.length === 0 ? <p>{nextCursor ? "Há mais registros. Carregue a próxima página." : "Nenhuma consolidação disponível para aceite."}</p> : null}
+    {!unavailable ? <div className="queue">{rows.map(row => <div className="qitem" key={row.id}>
       <div className="qbody">
         <strong>{row.pessoaNome}</strong>
         <p>{name(row.responsavelId)}</p>
-        {row.convite ? <p>{labels[row.convite.status]} · Candidato: {name(row.convite.responsavelId)} · Prazo de aceite: {new Date(row.convite.prazoAceite).toLocaleString("pt-BR")}</p> : <p>Sem convite novo · atribuição anterior preservada</p>}
+        {row.convite ? <p>{labels[row.convite.status] ?? row.convite.status} · Candidato: {name(row.convite.responsavelId)} · Prazo de aceite: {new Date(row.convite.prazoAceite).toLocaleString("pt-BR")}</p> : <p>Sem convite novo · atribuição anterior preservada</p>}
         {row.convite?.status === "atribuida" && row.convite.responsavelId === user?.appUserId ? <div className="actions">
           <button type="button" className="btn btn-primary" disabled={busy} onClick={() => void act(row, true)}>Aceitar fonovisita de {row.pessoaNome}</button>
           <button type="button" className="btn" disabled={busy} onClick={() => void act(row, false)}>Recusar convite</button>
@@ -104,7 +158,7 @@ function AssignmentPanelContent({ team, onChanged }: AssignmentPanelProps) {
           <button type="button" className="btn btn-sm" disabled={busy || !candidatesFor(row).some(member => member.usuarioId === selected[row.id])} onClick={() => void act(row)}>Registrar convite no painel</button>
         </div> : null}
       </div>
-    </div>)}</div>
-    {nextCursor ? <button type="button" className="btn" disabled={busy} onClick={() => void load(nextCursor)}>Carregar mais convites</button> : null}
+    </div>)}</div> : null}
+    {!unavailable && nextCursor ? <button type="button" className="btn" disabled={busy} onClick={() => void load(nextCursor)}>Carregar mais convites</button> : null}
   </section>;
 }

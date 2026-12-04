@@ -2,9 +2,12 @@
  * Cliente da API de consolidação (#consolidar · #consol-individual).
  * Consome os endpoints do backend (sprint-005):
  *
- *   POST /consolidacao/decisao            -> LaunchDecisionResult  (api-launch-decision)
- *   POST /pipeline/assign-consolidador    -> AssignResult          (api-pipeline)
- *   POST /pipeline/advance-stage          -> AdvanceStageResult     (api-pipeline)
+ *   POST /consolidacao/decisao                         -> LaunchDecisionResult        (api-launch-decision)
+ *   POST /pipeline/assign-consolidador                 -> AssignResult                (atribuição direta legada)
+ *   POST /pipeline/advance-stage                       -> AdvanceStageResult          (api-pipeline)
+ *   GET  /consolidacao/convites                        -> AssignmentPage | 404        (coleção separada de convites)
+ *   POST /consolidacao/{id}/convites                   -> ConsolidationInvitation     (convite 24h separado)
+ *   POST /consolidacao/{id}/convites/{convite}/resposta -> ConsolidationInvitation    (aceite/recusa/expiração/obsoleta)
  *
  * Regras de domínio espelhadas do backend (app/domain/consolidation.py):
  *  - fluxo visitante abre prazo de conexão de 24h (deadline-badge);
@@ -111,7 +114,11 @@ export async function launchDecision(
   return (await res.json()) as LaunchDecisionResult;
 }
 
-/** Convida um responsável; a troca efetiva depende do aceite no painel. */
+/**
+ * Atribuição direta legada (`POST /pipeline/assign-consolidador`).
+ * Mantida exclusivamente para consumidores legados fora do painel de convites;
+ * o fluxo de convite 24h usa `inviteConsolidador` (`POST /consolidacao/{id}/convites`).
+ */
 export async function assignConsolidador(
   token: string,
   consolidacaoId: string,
@@ -284,15 +291,31 @@ export function etapaLabel(etapa: string): string {
   return TRACK_STEPS.find((s) => s.etapa === etapa)?.label ?? etapa;
 }
 
+/**
+ * Estados do convite de fonovisita na coleção separada (`/consolidacao/convites`).
+ * Estados terminais (`recusada`, `expirada`, `substituida`, `obsoleta`) nunca
+ * promovem o destinatário. `obsoleta` indica encerramento por atribuição direta
+ * posterior ou encerramento/abandono da consolidação antes do aceite.
+ */
+export type ConsolidationInvitationStatus =
+  | "atribuida"
+  | "aceita"
+  | "recusada"
+  | "expirada"
+  | "substituida"
+  | "obsoleta";
+
+/** DTO de convite compatível com os campos de negócio usados pelo painel. */
 export interface ConsolidationInvitation {
   id: string;
   consolidacaoId: string;
   responsavelId: string;
-  status: "atribuida" | "aceita" | "recusada" | "expirada" | "substituida";
+  status: ConsolidationInvitationStatus;
   prazoAceite: string;
   autoatribuicao: boolean;
 }
 
+/** Item da coleção separada de convites com responsável efetivo preservado. */
 export interface AssignmentTrack {
   id: string;
   pessoaId: string;
@@ -309,17 +332,78 @@ export interface AssignmentPage {
   nextCursor: string | null;
 }
 
-export async function fetchAssignments(token: string, after?: string): Promise<AssignmentPage> {
+/** Resultado explícito da leitura de `/consolidacao/convites` (404 = indisponível). */
+export type InvitationCollectionResult =
+  | ({ available: true } & AssignmentPage)
+  | { available: false };
+
+/**
+ * Lê a coleção separada de convites (`GET /consolidacao/convites`).
+ * 404 nessa coleção significa endpoint ausente no backend publicado
+ * (`available: false`); 401/403/5xx e falhas de rede seguem como erro real.
+ */
+export async function fetchInvitations(
+  token: string,
+  after?: string,
+): Promise<InvitationCollectionResult> {
   const query = after ? `?after=${encodeURIComponent(after)}` : "";
-  const res = await authedFetch(token, `/consolidacao/atribuicoes${query}`, { cache: "no-store" });
-  if (!res.ok) throw new ApiError(res.status, await readDetail(res) ?? "Não foi possível carregar os convites.");
-  return await res.json() as AssignmentPage;
+  const res = await authedFetch(token, `/consolidacao/convites${query}`, { cache: "no-store" });
+  if (res.status === 404) return { available: false };
+  if (!res.ok) {
+    throw new ApiError(res.status, (await readDetail(res)) ?? "Não foi possível carregar os convites.");
+  }
+  const page = (await res.json()) as AssignmentPage;
+  return { available: true, items: page.items, nextCursor: page.nextCursor };
 }
 
-export async function answerInvitation(token: string, invitation: ConsolidationInvitation, aceitar: boolean): Promise<ConsolidationInvitation> {
-  const res = await authedFetch(token, `/consolidacao/${invitation.consolidacaoId}/atribuicoes/${invitation.id}/resposta`, {
-    method: "POST", body: JSON.stringify({ aceitar }),
-  });
-  if (!res.ok) throw new ApiError(res.status, await readDetail(res) ?? "Não foi possível responder ao convite.");
-  return await res.json() as ConsolidationInvitation;
+/**
+ * Registra convite de 24h na coleção separada (`POST /consolidacao/{id}/convites`),
+ * sem alterar o responsável efetivo nem chamar `/pipeline/assign-consolidador`.
+ */
+export async function inviteConsolidador(
+  token: string,
+  consolidacaoId: string,
+  responsavelId: string,
+): Promise<ConsolidationInvitation> {
+  const res = await authedFetch(
+    token,
+    `/consolidacao/${encodeURIComponent(consolidacaoId)}/convites`,
+    {
+      method: "POST",
+      body: JSON.stringify({ responsavelId }),
+    },
+  );
+  if (res.status === 403) {
+    throw new ApiError(
+      403,
+      (await readDetail(res)) ?? "Você não tem permissão para registrar convites.",
+    );
+  }
+  if (!res.ok) {
+    throw new ApiError(
+      res.status,
+      (await readDetail(res)) ?? "Não foi possível registrar o convite.",
+    );
+  }
+  return (await res.json()) as ConsolidationInvitation;
+}
+
+/** Responde a um convite pendente (`POST /consolidacao/{id}/convites/{conviteId}/resposta`). */
+export async function answerInvitation(
+  token: string,
+  invitation: ConsolidationInvitation,
+  aceitar: boolean,
+): Promise<ConsolidationInvitation> {
+  const res = await authedFetch(
+    token,
+    `/consolidacao/${encodeURIComponent(invitation.consolidacaoId)}/convites/${encodeURIComponent(invitation.id)}/resposta`,
+    {
+      method: "POST",
+      body: JSON.stringify({ aceitar }),
+    },
+  );
+  if (!res.ok) {
+    throw new ApiError(res.status, (await readDetail(res)) ?? "Não foi possível responder ao convite.");
+  }
+  return (await res.json()) as ConsolidationInvitation;
 }

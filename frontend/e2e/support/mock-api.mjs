@@ -330,7 +330,15 @@ const server = createServer(async (request, response) => {
       });
       return;
     }
+    // Coleção antiga de atribuições permanece ausente; nunca devolver lista falsa.
     if (method === "GET" && pathname === "/consolidacao/atribuicoes") {
+      record.status = 404;
+      sendJson(response, 404, { detail: "Coleção antiga de atribuições ausente." });
+      return;
+    }
+    // Coleção nova padrão para fluxos compartilhados sem relaxar o gate global de 404;
+    // os cenários dedicados em consolidation-acceptance.spec.ts testam 404 e listas reais.
+    if (method === "GET" && pathname === "/consolidacao/convites") {
       record.status = 200;
       sendJson(response, 200, { items: [], nextCursor: null });
       return;
