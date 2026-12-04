@@ -16,6 +16,15 @@ export async function conhecimento<T>(token: string, path: string, payload?: obj
   if (!res.ok) throw new ApiError(res.status, await readDetail(res) ?? 'Não foi possível concluir. Atualize e tente novamente.');
   return res.json();
 }
+/**
+ * 404 em coleção sem id (`GET documentos`, primeira página, e `GET busca`)
+ * significa endpoint ausente no backend publicado: coleção indisponível nesta
+ * versão. Mesmo contrato de `fetchInvitations` (CAP55a). Detalhe, paginação e
+ * POST não usam este teste; 401/403/5xx e falha de rede seguem como erro real.
+ */
+export function colecaoIndisponivel(error: unknown): boolean {
+  return error instanceof ApiError && error.status === 404;
+}
 export const PUBLICOS: Record<string, string> = {
   institucional_publico: 'Público institucional (inclui visitantes)', membros: 'Pessoas com vínculo ativo de membro',
   'papel:admin': 'Administradores', 'papel:pastor': 'Pastores', 'papel:lider_g12': 'Líderes G12',

@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import { useAuth } from '@/lib/auth-context';
 import { SessionExpiredError } from '@/lib/api';
 import { ApiError } from '@/lib/dashboard-api';
-import { conhecimento, appendPainel, ESTADOS, PUBLICOS, publicoTexto, type Documento, type Leitura, type Painel, type Recibo, type Trecho, type Versao } from '@/lib/conhecimento-api';
+import { conhecimento, appendPainel, colecaoIndisponivel, ESTADOS, PUBLICOS, publicoTexto, type Documento, type Leitura, type Painel, type Recibo, type Trecho, type Versao } from '@/lib/conhecimento-api';
 import './conhecimento.css';
 
 type Editor = { doc?: Documento; versao?: Versao; conteudo: string; origem: string; publicos: string[] };
@@ -29,6 +29,9 @@ export function PainelConhecimento({ token, onExpired }: { token: string; onExpi
   const [erro, setErro] = useState('');
   const [aviso, setAviso] = useState('');
   const [busy, setBusy] = useState(false);
+  // F0: 404 da coleção (primeira página) ou da busca = indisponível nesta versão.
+  const [documentosIndisponiveis, setDocumentosIndisponiveis] = useState(false);
+  const [buscaIndisponivel, setBuscaIndisponivel] = useState(false);
   const [retry, setRetry] = useState<Operacao | null>(null);
   const locked = useRef(false);
   const controller = useRef<AbortController | null>(null);
@@ -43,8 +46,14 @@ export function PainelConhecimento({ token, onExpired }: { token: string; onExpi
   }
 
   const load = useCallback(async (signal?: AbortSignal) => {
-    const result = await conhecimento<Painel>(token, 'documentos', undefined, signal);
-    if (active.current && !signal?.aborted) setPainel(result);
+    let result: Painel;
+    try { result = await conhecimento<Painel>(token, 'documentos', undefined, signal); }
+    catch (e) {
+      if (!colecaoIndisponivel(e)) throw e;
+      if (active.current && !signal?.aborted) { setPainel(null); setDocumentosIndisponiveis(true); }
+      return;
+    }
+    if (active.current && !signal?.aborted) { setDocumentosIndisponiveis(false); setPainel(result); }
   }, [token]);
   const failure = useCallback((e: unknown) => {
     if (!active.current || (e instanceof DOMException && e.name === 'AbortError')) return;
@@ -135,7 +144,7 @@ export function PainelConhecimento({ token, onExpired }: { token: string; onExpi
 
   return <div className="screen conhecimento-screen" aria-busy={busy}>
     <div className="screen-head"><div className="titles"><h2>Conhecimento oficial</h2><p>Documentos aprovados pela igreja, com versão e público definidos.</p></div>
-      <button className="btn" disabled={busy || !!retry} onClick={() => { setPainel(null); setLeitura(null); setResultados(null); setEditor(null); setConfirmacao(null); void run(load); }}>Atualizar</button>
+      <button className="btn" disabled={busy || !!retry} onClick={() => { setPainel(null); setLeitura(null); setResultados(null); setEditor(null); setConfirmacao(null); setDocumentosIndisponiveis(false); setBuscaIndisponivel(false); void run(load); }}>Atualizar</button>
     </div>
     <p>Conversas e mensagens privadas nunca são convertidas em conhecimento oficial. A revisão é opcional; somente o administrador aprova e publica.</p>
     {erro && <p role="alert">{erro}</p>}
@@ -143,14 +152,22 @@ export function PainelConhecimento({ token, onExpired }: { token: string; onExpi
     {retry && <section className="card card-pad"><p>O resultado ainda não foi confirmado. Repita a mesma operação com segurança para consultar o recibo.</p><button className="btn" disabled={busy} onClick={() => void mutate(retry)}>Repetir operação</button></section>}
     <fieldset disabled={busy || !!retry} className="conhecimento-controls">
       <legend className="sr-only">Consulta e edição</legend>
-      <form onSubmit={e => { e.preventDefault(); setResultados(null); setLeitura(null); void run(async signal => { setResultados(await conhecimento<Trecho[]>(token, `busca?q=${encodeURIComponent(consulta)}`, undefined, signal)); }); }}>
-        <label htmlFor="conhecimento-busca">Buscar nos documentos publicados</label><div className="conhecimento-actions"><input id="conhecimento-busca" required maxLength={200} value={consulta} onChange={e => setConsulta(e.target.value)} /><button className="btn" type="submit">Buscar</button></div>
+      <form onSubmit={e => { e.preventDefault(); setResultados(null); setLeitura(null); setBuscaIndisponivel(false); void run(async signal => {
+        let trechos: Trecho[];
+        try { trechos = await conhecimento<Trecho[]>(token, `busca?q=${encodeURIComponent(consulta)}`, undefined, signal); }
+        catch (error) { if (!colecaoIndisponivel(error)) throw error; if (active.current && !signal.aborted) setBuscaIndisponivel(true); return; }
+        if (active.current && !signal.aborted) setResultados(trechos);
+      }); }}>
+        <label htmlFor="conhecimento-busca">Buscar nos documentos publicados</label><div className="conhecimento-actions"><input id="conhecimento-busca" required maxLength={200} value={consulta} disabled={documentosIndisponiveis} aria-describedby={documentosIndisponiveis ? 'conhecimento-busca-indisponivel' : undefined} onChange={e => setConsulta(e.target.value)} /><button className="btn" type="submit" disabled={documentosIndisponiveis}>Buscar</button></div>
+        {documentosIndisponiveis && <p id="conhecimento-busca-indisponivel">A busca fica disponível quando os documentos oficiais estiverem disponíveis nesta versão do servidor.</p>}
       </form>
+      {buscaIndisponivel && <p role="status">Busca indisponível nesta versão do servidor.</p>}
       {resultados && <section aria-label="Resultados da busca"><h3>Resultados</h3>{resultados.length === 0 && <p role="status">Nenhum trecho autorizado encontrado. Consulte o responsável se faltar informação oficial.</p>}
         <ul>{resultados.map((r, i) => <li key={i}><button className="btn" onClick={() => openVersion(r.versao_id)}>{r.titulo}</button><p>{r.trecho}</p></li>)}</ul></section>}
       {painel?.pode_criar && <button className="btn btn-primary" onClick={() => { rememberFocus(); setEditor({ conteudo: '', origem: '', publicos: [] }); setLeitura(null); setConfirmacao(null); }}>Criar rascunho</button>}
       {pending.map((p, i) => <section key={p.versao_id} className="card card-pad"><h3>Rascunho pendente {i + 1}</h3><p>O rascunho é restrito ao administrador até o envio para revisão. Você pode retomar o envio após voltar ao painel.</p><button className="btn" onClick={() => void mutate({ path: `documentos/${p.documento_id}/enviar-revisao`, payload: { operacao_id: crypto.randomUUID(), versao_id: p.versao_id } })}>Enviar rascunho salvo para revisão</button></section>)}
-      {!painel && !erro && <p role="status">Carregando documentos…</p>}
+      {documentosIndisponiveis && <p role="status">Conhecimento oficial não está disponível nesta versão do servidor.</p>}
+      {!painel && !erro && !documentosIndisponiveis && <p role="status">Carregando documentos…</p>}
       {painel && <section aria-label="Documentos"><h3>Documentos disponíveis</h3>{painel.documentos.length === 0 && <p>Nenhum documento disponível para seu acesso.</p>}
         {painel.documentos.map(doc => <article key={doc.id} className="card card-pad"><h4>{doc.titulo}</h4><p>{doc.assunto}</p>
           <p>Versão vigente: {(doc.vigente_numero ?? doc.versoes.find(v => v.vigente)?.numero) ? `versão ${doc.vigente_numero ?? doc.versoes.find(v => v.vigente)!.numero}` : 'nenhuma versão disponível para leitura'}</p>
