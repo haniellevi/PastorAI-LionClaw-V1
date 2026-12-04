@@ -4,16 +4,16 @@ import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { ResponsabilidadesScreen } from './ResponsabilidadesScreen';
 import { ApiError } from '@/lib/dashboard-api';
-const mocks = vi.hoisted(() => ({ list: vi.fn(), assign: vi.fn(), end: vi.fn(), roles: ['pastor'], expire: vi.fn() }));
+const mocks = vi.hoisted(() => ({ list: vi.fn(), caps: vi.fn(), assign: vi.fn(), end: vi.fn(), roles: ['pastor'], expire: vi.fn() }));
 vi.mock('@/lib/auth-context', () => ({ useAuth: () => ({ token: 'synthetic', user: { roles: mocks.roles }, expireSession: mocks.expire }) }));
-vi.mock('@/lib/responsabilidades-api', async original => ({ ...await original<object>(), listarResponsabilidades: mocks.list, atribuirResponsabilidade: mocks.assign, encerrarResponsabilidade: mocks.end }));
+vi.mock('@/lib/responsabilidades-api', async original => ({ ...await original<object>(), listarResponsabilidades: mocks.list, consultarCapacidades: mocks.caps, atribuirResponsabilidade: mocks.assign, encerrarResponsabilidade: mocks.end }));
 vi.mock('@/lib/contacts-api', () => ({ fetchContactDetail: vi.fn().mockResolvedValue({ nome: 'Pessoa sintética' }) }));
 vi.mock('@/lib/lookup-api', () => ({ fetchContactLookupPage: vi.fn().mockResolvedValue({ items: [{ id: 'p1', nome: 'Pessoa sintética', arquivada: false }, { id: 'p2', nome: 'Pessoa arquivada', arquivada: true }], total: 2, page: 1, pageSize: 25 }) }));
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 const row = { id: 'r1', pessoa_id: 'p1', setor: 'agenda', inicio: '2026-01-01', fim: null, encerrada_em: null };
 let host: HTMLDivElement;
 let root: ReturnType<typeof createRoot>;
-beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(new Date('2026-10-21T01:00:00Z')); mocks.roles = ['pastor']; mocks.list.mockResolvedValue([row]); host = document.createElement('div'); document.body.append(host); root = createRoot(host); });
+beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(new Date('2026-10-21T01:00:00Z')); mocks.roles = ['pastor']; mocks.list.mockResolvedValue([row]); mocks.caps.mockResolvedValue({ escrita_habilitada: true, retificacao_disponivel: false }); host = document.createElement('div'); document.body.append(host); root = createRoot(host); });
 afterEach(() => { act(() => root.unmount()); host.remove(); vi.clearAllMocks(); vi.useRealTimers(); });
 const render = async () => { await act(async () => root.render(<ResponsabilidadesScreen />)); };
 const button = (text: string) => [...host.querySelectorAll('button')].find(b => b.textContent === text)!;
@@ -57,5 +57,54 @@ it('remove ações quando a autorização é revogada durante a escrita', async 
  mocks.end.mockRejectedValue(new ApiError(403, 'Vínculo revogado'));
  await render(); await act(async () => button('Encerrar').click()); change('#encerrar-fim', '2026-10-21');
  await act(async () => host.querySelector('form')!.requestSubmit());
+ expect(host.textContent).toContain('Acesso restrito'); expect(host.querySelector('button')).toBeNull();
+});
+it('com escrita fechada mostra o histórico real e bloqueia ações com motivo explícito', async () => {
+ mocks.caps.mockResolvedValue({ escrita_habilitada: false, retificacao_disponivel: false });
+ await render();
+ expect(host.textContent).toContain('Vigente');
+ expect(host.querySelector('#escrita-estado')?.textContent).toContain('ainda não foi habilitado');
+ expect(button('Nova atribuição').disabled).toBe(true);
+ expect(button('Encerrar').disabled).toBe(true);
+ expect(button('Nova atribuição').getAttribute('aria-describedby')).toBe('escrita-estado');
+ expect(host.textContent).toContain('Retificação de lançamento errado ainda não está disponível');
+});
+it('com escrita fechada e histórico vazio não fabrica dados', async () => {
+ mocks.caps.mockResolvedValue({ escrita_habilitada: false, retificacao_disponivel: false }); mocks.list.mockResolvedValue([]);
+ await render();
+ expect(host.textContent).toContain('Nenhuma responsabilidade encontrada neste filtro.');
+ expect(host.querySelector('article')).toBeNull();
+});
+it('sem confirmação do servidor (ex.: backend anterior) bloqueia ações e permite verificar de novo', async () => {
+ mocks.caps.mockRejectedValueOnce(new ApiError(404, 'Not Found')).mockResolvedValueOnce({ escrita_habilitada: true, retificacao_disponivel: false });
+ await render();
+ expect(host.querySelector('#escrita-estado')?.textContent).toContain('Não foi possível confirmar');
+ expect(button('Nova atribuição').disabled).toBe(true);
+ await act(async () => button('Verificar novamente').click());
+ expect(mocks.caps).toHaveBeenCalledTimes(2);
+ expect(button('Nova atribuição').disabled).toBe(false);
+ expect(host.querySelector('#escrita-estado')).toBeNull();
+});
+it('enquanto verifica, ações ficam indisponíveis', async () => {
+ mocks.caps.mockImplementation(() => new Promise(() => undefined));
+ await render();
+ expect(host.querySelector('#escrita-estado')?.textContent).toContain('Verificando');
+ expect(button('Nova atribuição').disabled).toBe(true);
+});
+it('se o servidor fechar a escrita durante o uso, preserva a mensagem real e bloqueia novas ações', async () => {
+ mocks.assign.mockRejectedValue(new ApiError(503, 'O registro de responsabilidades ainda não foi habilitado. A consulta continua disponível.'));
+ await render(); await act(async () => button('Nova atribuição').click());
+ await act(async () => button('Pessoa sintética').click());
+ await act(async () => host.querySelector('form')!.requestSubmit());
+ expect(host.querySelector('#responsabilidade-form-error')?.textContent).toContain('ainda não foi habilitado');
+ expect(button('Nova atribuição').disabled).toBe(true);
+ expect(button('Encerrar').disabled).toBe(true);
+ expect(host.textContent).not.toContain('Atribuição registrada');
+ expect(button('Atribuir').disabled).toBe(true); expect(button('Cancelar').disabled).toBe(false);
+ await act(async () => host.querySelector('form')!.requestSubmit()); expect(mocks.assign).toHaveBeenCalledTimes(1);
+});
+it('403 nas capacidades nega o acesso como na listagem', async () => {
+ mocks.caps.mockRejectedValue(new ApiError(403, 'Sem permissão'));
+ await render();
  expect(host.textContent).toContain('Acesso restrito'); expect(host.querySelector('button')).toBeNull();
 });
