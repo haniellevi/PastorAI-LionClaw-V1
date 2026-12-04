@@ -80,6 +80,7 @@ do $$ begin
   if not exists (select 1 from pg_roles where rolname='authenticator') then
     create role authenticator nologin noinherit; end if;
 end $$;
+alter role service_role bypassrls;
 grant authenticated to authenticator;
 grant usage on schema public to anon, authenticated, service_role;
 alter default privileges for role postgres in schema public grant all on tables to anon, authenticated, service_role;
