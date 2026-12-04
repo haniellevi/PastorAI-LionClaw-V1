@@ -19,7 +19,7 @@ import uuid
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 from sqlalchemy import false, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, load_only
@@ -45,6 +45,7 @@ from app.deps import (
 from app.domain.phone import normalize_phone, phone_suffix
 from app.services.pessoa_dedup import (
     _PG_UNIQUE_VIOLATION,
+    _is_pessoa_phone_unique_violation,
     insert_pessoa_or_get_winner,
     lock_canonical_phone,
 )
@@ -106,12 +107,25 @@ def _validate_tipo(value: str | None) -> str | None:
     return value
 
 
-def _leads_active_cell(db: Session, pessoa_id) -> bool:
+def _clean_optional_text(value: str | None) -> str | None:
+    if value is None:
+        return None
+    trimmed = value.strip()
+    return trimmed or None
+
+
+def _leads_active_cell(
+    db: Session, pessoa_id, igreja_id: uuid.UUID | None = None
+) -> bool:
     """True se a pessoa lidera alguma célula ATIVA (líder de célula derivado)."""
     return (
         db.execute(
             select(Celula.id)
-            .where(Celula.lider_id == pessoa_id, Celula.ativo.is_(True))
+            .where(
+                Celula.lider_id == pessoa_id,
+                Celula.ativo.is_(True),
+                *([Celula.igreja_id == igreja_id] if igreja_id is not None else []),
+            )
             .limit(1)
         ).scalar_one_or_none()
         is not None
@@ -443,6 +457,11 @@ class CreateContactRequest(BaseModel):
             raise ValueError("genero deve ser 'm' ou 'f'")
         return value
 
+    @field_validator("email", "faixaEtaria", "endereco", "origem")
+    @classmethod
+    def _clean_opt(cls, value: str | None) -> str | None:
+        return _clean_optional_text(value)
+
     @field_validator("tipo")
     @classmethod
     def _tipo(cls, value: str | None) -> str | None:
@@ -480,6 +499,11 @@ class UpdateContactRequest(BaseModel):
             raise ValueError("Campo não pode ser vazio")
         return value
 
+    @field_validator("email", "faixaEtaria", "endereco", "semInteresseMotivo")
+    @classmethod
+    def _clean_opt(cls, value: str | None) -> str | None:
+        return _clean_optional_text(value)
+
     @field_validator("genero")
     @classmethod
     def _genero(cls, value: str | None) -> str | None:
@@ -494,6 +518,16 @@ class UpdateContactRequest(BaseModel):
     @classmethod
     def _tipo(cls, value: str | None) -> str | None:
         return _validate_tipo(value)
+
+    @model_validator(mode="after")
+    def _reject_explicit_null_required_fields(self) -> "UpdateContactRequest":
+        for required_field in ("nome", "telefone"):
+            if (
+                required_field in self.model_fields_set
+                and getattr(self, required_field) is None
+            ):
+                raise ValueError(f"{required_field} não pode ser nulo")
+        return self
 
 
 class LinkCellRequest(BaseModel):
@@ -698,13 +732,15 @@ def create_contact(
     igreja_uuid = uuid.UUID(current_user.igreja_id)
     lock_canonical_phone(db, igreja_id=igreja_uuid, canonical=normalized)
 
-    # Dedupe by CANONICAL phone (look up before creating): narrow by the stable
-    # 8-digit suffix in SQL, then confirm the full canonical match in Python so
-    # +55 / 9th-digit variations of the same number collapse to one contact.
+    # Dedupe by CANONICAL phone among active contacts (look up before creating):
+    # narrow by the stable 8-digit suffix in SQL, then confirm the full
+    # canonical match in Python so +55 / 9th-digit variations collapse to one
+    # active contact without being shadowed by archived records.
     stored_digits = func.regexp_replace(Pessoa.telefone, r"\D", "", "g")
     candidates = db.execute(
         select(Pessoa).where(
             Pessoa.igreja_id == igreja_uuid,
+            Pessoa.arquivada_em.is_(None),
             func.right(stored_digits, 8) == phone_suffix(normalized),
         )
     ).scalars().all()
@@ -717,7 +753,8 @@ def create_contact(
         logger.info("create_contact deduped to existing pessoa")
         return CreateContactResponse(
             contact=ContactOut.from_model(
-                existing, lider_de_celula=_leads_active_cell(db, existing.id)
+                existing,
+                lider_de_celula=_leads_active_cell(db, existing.id, igreja_uuid),
             ),
             deduped=True,
         )
@@ -745,14 +782,17 @@ def create_contact(
         canonical=normalized,
     )
     db.refresh(pessoa)
+    lider_de_celula = (
+        _leads_active_cell(db, pessoa.id, igreja_uuid)
+        if pessoa is not new_pessoa
+        else False
+    )
     db.commit()
 
     if pessoa is not new_pessoa:
         logger.info("create_contact deduped to existing pessoa (race)")
         return CreateContactResponse(
-            contact=ContactOut.from_model(
-                pessoa, lider_de_celula=_leads_active_cell(db, pessoa.id)
-            ),
+            contact=ContactOut.from_model(pessoa, lider_de_celula=lider_de_celula),
             deduped=True,
         )
 
@@ -793,25 +833,32 @@ def get_contact(
             status_code=status.HTTP_404_NOT_FOUND, detail="Contato não encontrado"
         )
 
-    # Nomes de célula e líder resolvidos à parte (consultas simples, escopo de
-    # tenant garantido pela RLS) para exibir rótulos legíveis no painel.
+    # Nomes de célula e líder resolvidos à parte (filtro explícito de tenant +
+    # RLS) para exibir rótulos legíveis no painel.
+    igreja_uuid = uuid.UUID(current_user.igreja_id)
     celula_nome: str | None = None
     if pessoa.celula_id:
         celula_nome = db.execute(
-            select(Celula.nome).where(Celula.id == pessoa.celula_id)
+            select(Celula.nome).where(
+                Celula.id == pessoa.celula_id,
+                Celula.igreja_id == igreja_uuid,
+            )
         ).scalar_one_or_none()
 
     lider_nome: str | None = None
     if pessoa.lider_id:
         lider_nome = db.execute(
-            select(Pessoa.nome).where(Pessoa.id == pessoa.lider_id)
+            select(Pessoa.nome).where(
+                Pessoa.id == pessoa.lider_id,
+                Pessoa.igreja_id == igreja_uuid,
+            )
         ).scalar_one_or_none()
 
     return ContactDetailOut.from_model(
         pessoa,
         celula_nome=celula_nome,
         lider_nome=lider_nome,
-        lider_de_celula=_leads_active_cell(db, pessoa.id),
+        lider_de_celula=_leads_active_cell(db, pessoa.id, igreja_uuid),
     )
 
 
@@ -856,39 +903,43 @@ def update_contact(
                 detail="Telefone inválido",
             )
         lock_canonical_phone(db, igreja_id=igreja_uuid, canonical=normalized)
-        # Colisão com OUTRA pessoa do tenant (mesmo telefone canônico).
-        stored_digits = func.regexp_replace(Pessoa.telefone, r"\D", "", "g")
-        candidates = db.execute(
-            select(Pessoa).where(
-                Pessoa.igreja_id == uuid.UUID(current_user.igreja_id),
-                func.right(stored_digits, 8) == phone_suffix(normalized),
-                Pessoa.id != pessoa_uuid,
-            )
-        ).scalars().all()
-        if any(normalize_phone(p.telefone) == normalized for p in candidates):
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail="Já existe outra pessoa com este telefone",
-            )
+        # Colisão com OUTRA pessoa ativa do tenant (mesmo telefone canônico).
+        if pessoa.arquivada_em is None:
+            stored_digits = func.regexp_replace(Pessoa.telefone, r"\D", "", "g")
+            candidates = db.execute(
+                select(Pessoa).where(
+                    Pessoa.igreja_id == igreja_uuid,
+                    Pessoa.arquivada_em.is_(None),
+                    func.right(stored_digits, 8) == phone_suffix(normalized),
+                    Pessoa.id != pessoa_uuid,
+                )
+            ).scalars().all()
+            if any(normalize_phone(p.telefone) == normalized for p in candidates):
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="Já existe outra pessoa com este telefone",
+                )
         pessoa.telefone = payload.telefone
 
     if payload.nome is not None:
         pessoa.nome = payload.nome
-    if payload.email is not None:
-        pessoa.email = payload.email
-    if payload.genero is not None:
-        pessoa.genero = payload.genero
-    if payload.faixaEtaria is not None:
-        pessoa.faixa_etaria = payload.faixaEtaria
-    if payload.endereco is not None:
-        pessoa.endereco = payload.endereco
-    if payload.tipo is not None:
-        pessoa.tipo = payload.tipo
+
+    fields_set = payload.model_fields_set
+    for payload_attr, model_attr in (
+        ("email", "email"),
+        ("genero", "genero"),
+        ("faixaEtaria", "faixa_etaria"),
+        ("endereco", "endereco"),
+        ("tipo", "tipo"),
+    ):
+        if payload_attr in fields_set:
+            setattr(pessoa, model_attr, getattr(payload, payload_attr))
+
     # CSIM (#1): admin marca/desmarcar; ao desmarcar, limpa o motivo. Marcar
     # CSIM zera a aptidão — CSIM está fora da visão, nunca apto/líder. Quem
     # LIDERA célula ativa não pode virar CSIM sem antes trocar o líder (409).
     if payload.semInteresse is not None:
-        if payload.semInteresse and _leads_active_cell(db, pessoa.id):
+        if payload.semInteresse and _leads_active_cell(db, pessoa.id, igreja_uuid):
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail=(
@@ -901,8 +952,11 @@ def update_contact(
             pessoa.sem_interesse_motivo = None
         else:
             pessoa.apto_lider = False
-            if payload.semInteresseMotivo is not None:
-                pessoa.sem_interesse_motivo = payload.semInteresseMotivo
+
+    if "semInteresseMotivo" in fields_set:
+        pessoa.sem_interesse_motivo = (
+            payload.semInteresseMotivo if pessoa.sem_interesse else None
+        )
 
     # Aptidão (Reencontro): flag administrativa; CSIM não pode ser apto.
     if payload.aptoLider is not None:
@@ -913,11 +967,20 @@ def update_contact(
             )
         pessoa.apto_lider = payload.aptoLider
 
-    db.flush()
+    try:
+        db.flush()
+    except IntegrityError as exc:
+        db.rollback()
+        if _is_pessoa_phone_unique_violation(exc):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Já existe outra pessoa com este telefone",
+            ) from exc
+        raise
     db.refresh(pessoa)
     # Deriva ANTES do commit: o SET LOCAL da RLS reverte no commit e a query
     # passaria a rodar fora do contexto de tenant (role com BYPASSRLS).
-    lider_de_celula = _leads_active_cell(db, pessoa.id)
+    lider_de_celula = _leads_active_cell(db, pessoa.id, igreja_uuid)
     db.commit()
 
     return ContactOut.from_model(pessoa, lider_de_celula=lider_de_celula)
