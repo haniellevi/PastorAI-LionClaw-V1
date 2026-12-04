@@ -17,6 +17,7 @@
 
 import { SessionExpiredError } from "./api";
 import { ApiError, authedFetch, isRecord, readDetail, type Page } from "./dashboard-api";
+import { isInboxEligibleRole } from "./permissions";
 import type { Role } from "./roles";
 
 export type { Page };
@@ -117,23 +118,15 @@ export interface HandoffResult {
 }
 
 /**
- * Papéis com acesso ao inbox (US-11/#5). Espelha INBOX_ROLES do backend
+ * Papéis com acesso ao inbox (US-11/#5/B3). Espelha INBOX_ROLES do backend
  * (app/domain/conversations.py): admin passa implicitamente; pastor tem visão
  * da lista; líder G12/consolidação/célula e operador são "responsáveis" (veem
- * só as conversas transferidas a eles). Membro nunca acessa.
+ * só as conversas transferidas a eles). Membro e líder de multiplicação nunca acessam.
  */
-const INBOX_ROLES: ReadonlySet<Role> = new Set<Role>([
-  "pastor",
-  "lider_g12",
-  "lider_consol",
-  "lider_celula",
-  "operador",
-]);
-
 /** True se o conjunto de papéis acumulados pode abrir o inbox (US-11). */
 export function canAccessInbox(roles: readonly Role[]): boolean {
   if (roles.includes("admin")) return true;
-  return roles.some((r) => INBOX_ROLES.has(r));
+  return roles.some((r) => isInboxEligibleRole(r));
 }
 
 /** Conflito de concorrência: conversa já assumida por outro usuário (US-12). */

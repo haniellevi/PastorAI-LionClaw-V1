@@ -171,7 +171,15 @@ for (const width of [390, 1440]) {
       await page.getByRole("combobox", { name: "Responsabilidade" }).selectOption("membro");
       await expect(page.getByText("Restrito a pastor/admin", { exact: true })).toBeVisible();
       await expect(page.getByRole("checkbox", { name: "Membro vê Central Célula", exact: true })).toHaveCount(0);
+      await expect(page.locator(".perm-mobile").getByText("Restrito aos papéis de atendimento", { exact: true })).toBeVisible();
+      await expect(page.getByRole("checkbox", { name: "Membro vê Conversas", exact: true })).toHaveCount(0);
       await page.getByRole("combobox", { name: "Responsabilidade" }).selectOption("pastor");
+    } else {
+      await expect(page.locator(".perm-desktop").getByText("Restrito aos papéis de atendimento", { exact: true })).toBeVisible();
+      await expect(page.locator(".perm-desktop").getByText("Indisponível").first()).toBeVisible();
+      for (const label of ["Líder de Multiplicação vê Conversas", "Membro vê Conversas"]) {
+        await expect(page.getByRole("checkbox", { name: label, exact: true })).toHaveCount(0);
+      }
     }
     const inbox = page.getByRole("checkbox", { name: "Pastor vê Conversas", exact: true });
     await expect(inbox).toBeChecked();

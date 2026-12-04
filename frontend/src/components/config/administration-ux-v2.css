@@ -96,6 +96,7 @@
 .administration-ux .perm-table tbody th { position: sticky; left: 0; background: var(--surface-raised); min-width: 160px; }
 .administration-ux .perm-table :is(th, td) { font-size: 14px; padding: 14px 12px; }
 .administration-ux .perm-table td.locked { color: var(--admin-copy); opacity: 1; }
+.administration-ux .perm-lock-legend { margin: 12px 0 0; }
 .administration-ux .perm-mobile { display: none; }
 .administration-ux .perm-access-row { display: flex; justify-content: space-between; align-items: center; gap: 16px; min-height: 56px; padding: 16px 0; border-bottom: 1px solid var(--border-subtle); }
 .administration-ux .perm-review { margin-block: 20px; }
