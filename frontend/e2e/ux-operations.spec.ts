@@ -69,6 +69,7 @@ async function fixtures(page: Page) {
     else if (method === "GET" && path === "/cell-central/pending-reports") data = { items: [], page: 1, page_size: 20 };
     else if (method === "GET" && path === "/cell-central/health") data = { cells: [] };
     else if (method === "GET" && ["/cell-requests", "/cell-materials", "/cell-notices"].includes(path)) data = pageOf([]);
+    // Contrato futuro de /enviar (200). O backend publicado responde 404: ver cap58b-enviar-indisponivel.spec.ts (opt-in).
     else if (method === "GET" && ["/enviar/pessoas", "/enviar/historico"].includes(path)) data = { items: [], total: 0, page: 1, page_size: 25 };
     else if (method === "GET" && path === "/multiplicacoes") {
       if (controls.failEnviar) { status = 500; data = { detail: "Falha fictícia ao carregar multiplicações." }; }
@@ -403,7 +404,7 @@ test("falha de leitura não vira conclusão de ausência de relatório ou multip
   expect(safety.consoleErrors.filter((message) => !/^Failed to load resource: the server responded with a status of 500/.test(message))).toEqual([]);
 });
 
-test("Enviar consulta aptos, pendências e histórico sem efetuar decisões", async ({ page }) => {
+test("Enviar (contrato futuro 200) consulta aptos, pendências e histórico sem efetuar decisões", async ({ page }) => {
   const safety = await armBrowserSafety(page);
   await loginThroughUi(page);
   const fixture = await fixtures(page);
@@ -435,7 +436,7 @@ test("Enviar consulta aptos, pendências e histórico sem efetuar decisões", as
   expectCleanBrowser(safety);
 });
 
-test('líder de célula alcança Enviar e consulta panorama sem decisão da Central', async ({ page }) => {
+test('líder de célula alcança Enviar (contrato futuro 200) e consulta panorama sem decisão da Central', async ({ page }) => {
   const safety = await armBrowserSafety(page);
   await loginThroughUi(page);
   const fixture = await fixtures(page);
