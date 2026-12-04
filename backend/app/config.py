@@ -89,6 +89,13 @@ class Settings(BaseSettings):
     # dependem deste flag. Espelha a disciplina do PLANO-IMPLEMENTACAO-CELULAS.
     celulas_requests_enabled: bool = Field(default=False)
 
+    # ---- Responsabilidades: escrita (CAP07a) ---------------------------------
+    # Capacidade de registrar/encerrar responsabilidades por setor. Default OFF
+    # em todos os ambientes: a leitura (listagem e capacidades) segue aberta a
+    # admin/pastor; as escritas respondem 503 até a ativação nominal controlada.
+    # Não muda papéis nem visibilidade. Liga por env RESPONSABILIDADES_ESCRITA_ENABLED.
+    responsabilidades_escrita_enabled: bool = Field(default=False)
+
     # ---- Governança de consentimento: rascunhos do Console Master (D2B2b3A) --
     # Libera somente a preparação de rascunhos por igreja no plano da
     # plataforma. Default OFF em todos os ambientes. Esta flag não autoriza
