@@ -401,7 +401,7 @@ def test_closed_write_keeps_real_reads_and_writes_nothing(api, lab, monkeypatch)
 
     caps = api.get("/responsabilidades/capacidades", headers=_auth("admin_a"))
     assert caps.status_code == 200
-    assert caps.json() == {"escrita_habilitada": False, "retificacao_disponivel": True}
+    assert caps.json() == {"escrita_habilitada": False, "retificacao_disponivel": False}
     # Leitura legítima continua mostrando o dado real, sem inventar nada.
     listed = api.get("/responsabilidades", headers=_auth("admin_a"))
     assert [r["id"] for r in listed.json()] == [existing.json()["id"]]

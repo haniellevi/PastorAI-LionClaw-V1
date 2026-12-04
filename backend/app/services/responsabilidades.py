@@ -40,9 +40,11 @@ def vigentes_em(db, *, igreja_id: UUID, em: date, setor: str | None = None):
 
 
 def capacidades(db, user, *, escrita_habilitada: bool):
-    """Papel vivo como na listagem; a retificação segue a mesma guarda de escrita."""
+    """Papel vivo como na listagem. A retificação usa a mesma guarda de escrita,
+    então só é anunciada quando ela está aberta (nunca com a escrita fechada)."""
     _autor(db, user)
-    return {'escrita_habilitada': bool(escrita_habilitada), 'retificacao_disponivel': True}
+    aberta = bool(escrita_habilitada)
+    return {'escrita_habilitada': aberta, 'retificacao_disponivel': aberta}
 
 
 def listar(db, user, *, em=None, setor=None, limit=50, offset=0):

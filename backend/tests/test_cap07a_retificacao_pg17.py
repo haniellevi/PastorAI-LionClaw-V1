@@ -409,9 +409,12 @@ def test_other_roles_and_closed_guard_cannot_rectify(api, lab, monkeypatch):
     monkeypatch.setattr(get_settings(), "responsabilidades_escrita_enabled", False)
     assert _retificar(api, rid).status_code == 503
     caps = api.get("/responsabilidades/capacidades", headers=_auth("admin_a")).json()
-    assert caps == {"escrita_habilitada": False, "retificacao_disponivel": True}
+    # P2-R1: retificação só é anunciada quando a mesma guarda de escrita está aberta.
+    assert caps == {"escrita_habilitada": False, "retificacao_disponivel": False}
     assert _row(lab["engine"], rid)["anulada_em"] is None
     monkeypatch.setattr(get_settings(), "responsabilidades_escrita_enabled", True)
+    caps = api.get("/responsabilidades/capacidades", headers=_auth("admin_a")).json()
+    assert caps == {"escrita_habilitada": True, "retificacao_disponivel": True}
     assert _retificar(api, rid).status_code == 200
 
 

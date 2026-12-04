@@ -183,7 +183,7 @@ def test_capabilities_report_the_server_state(monkeypatch, client_as, escrita, e
     monkeypatch.setattr(service, "_autor", lambda db, user: seen.append(user.roles) or (None, None))
     response = client_as("pastor").get("/responsabilidades/capacidades")
     assert response.status_code == 200
-    assert response.json() == {"escrita_habilitada": enabled, "retificacao_disponivel": True}
+    assert response.json() == {"escrita_habilitada": enabled, "retificacao_disponivel": enabled}
     assert seen == [frozenset({"pastor"})]  # papel vivo conferido, como na listagem
 
 
