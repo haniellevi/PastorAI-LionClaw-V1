@@ -23,13 +23,14 @@ from __future__ import annotations
 
 import datetime as dt
 import uuid
+from contextlib import contextmanager
 from collections.abc import Iterator
 
 import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 from sqlalchemy import Column, Index, MetaData, Table, create_engine, text
-from sqlalchemy.orm import sessionmaker
+from sqlalchemy.orm import Session, sessionmaker
 
 import app.db.session  # noqa: F401 - registra listener after_begin do seam de tenant
 from app.config import get_settings
@@ -45,6 +46,7 @@ from app.db.models import (
     UserRole,
 )
 from app.db.session import get_db
+from app.deps import CurrentUser
 from app.routers import contacts, pipeline
 from app.routers._common import PaginationParams
 from app.routers.conversations import _respect_manual_contact_preference, list_conversations
@@ -375,6 +377,23 @@ def _make_client(factory: sessionmaker) -> TestClient:
     return TestClient(api)
 
 
+@contextmanager
+def _tenant_session(
+    factory: sessionmaker, schema: str, igreja_id: uuid.UUID
+) -> Iterator[Session]:
+    """Abre uma nova sessão/transação escopada por RLS para leitura pós-commit."""
+    with factory() as db, db.begin():
+        db.execute(text(f"SET LOCAL search_path TO {schema}"))
+        db.execute(
+            text(
+                "SELECT set_config('app.tenant_igreja_id', :ig, true), "
+                "set_config('role', 'authenticated', true)"
+            ),
+            {"ig": str(igreja_id)},
+        )
+        yield db
+
+
 def test_cap28a_create_dedup_edit_rls_cap13_cap27_pg17(cap28a_rls_env) -> None:
     factory, schema = cap28a_rls_env
     client = _make_client(factory)
@@ -465,7 +484,7 @@ def test_cap28a_create_dedup_edit_rls_cap13_cap27_pg17(cap28a_rls_env) -> None:
         == 404
     )
 
-    # 8. Admin edita, limpa email/genero com null e marca/atualiza/limpa CSIM motivo
+    # 8. Admin edita, limpa email/genero/tipo com null e marca/atualiza/limpa CSIM motivo
     upd1 = client.patch(
         f"/contacts/{created_id}",
         headers=_auth("clerk-28a-admin-a"),
@@ -473,6 +492,7 @@ def test_cap28a_create_dedup_edit_rls_cap13_cap27_pg17(cap28a_rls_env) -> None:
             "nome": "Contato Editado Alfa",
             "email": None,
             "genero": None,
+            "tipo": None,
             "semInteresse": True,
             "semInteresseMotivo": "empresa",
         },
@@ -480,10 +500,28 @@ def test_cap28a_create_dedup_edit_rls_cap13_cap27_pg17(cap28a_rls_env) -> None:
     assert upd1.status_code == 200, upd1.text
     assert upd1.json()["email"] is None
     assert upd1.json()["genero"] is None
+    assert upd1.json()["tipo"] is None
     assert upd1.json()["semInteresse"] is True
     assert upd1.json()["semInteresseMotivo"] == "empresa"
 
-    # Atualiza apenas semInteresseMotivo sem reenviar semInteresse
+    # Releitura física em sessão/transação nova após commit
+    with _tenant_session(factory, schema, CHURCH_A) as verify_db:
+        persisted = verify_db.get(Pessoa, uuid.UUID(created_id))
+        assert persisted is not None
+        assert persisted.nome == "Contato Editado Alfa"
+        assert persisted.email is None
+        assert persisted.genero is None
+        assert persisted.tipo is None
+        assert persisted.sem_interesse is True
+        assert persisted.sem_interesse_motivo == "empresa"
+
+    # Contato com tipo=None permanece visível na visão "all"
+    all_items = client.get(
+        "/contacts", headers=_auth("clerk-28a-pastor-a"), params={"view": "all"}
+    ).json()["items"]
+    assert any(item["id"] == created_id and item["tipo"] is None for item in all_items)
+
+    # Atualiza apenas semInteresseMotivo sem reenviar semInteresse e relê após commit
     upd2 = client.patch(
         f"/contacts/{created_id}",
         headers=_auth("clerk-28a-admin-a"),
@@ -491,8 +529,13 @@ def test_cap28a_create_dedup_edit_rls_cap13_cap27_pg17(cap28a_rls_env) -> None:
     )
     assert upd2.status_code == 200, upd2.text
     assert upd2.json()["semInteresseMotivo"] == "outra cidade"
+    with _tenant_session(factory, schema, CHURCH_A) as verify_db:
+        persisted2 = verify_db.get(Pessoa, uuid.UUID(created_id))
+        assert persisted2 is not None
+        assert persisted2.sem_interesse is True
+        assert persisted2.sem_interesse_motivo == "outra cidade"
 
-    # Limpa semInteresseMotivo com null
+    # Limpa semInteresseMotivo com null e relê em sessão nova após commit
     upd3 = client.patch(
         f"/contacts/{created_id}",
         headers=_auth("clerk-28a-admin-a"),
@@ -500,6 +543,11 @@ def test_cap28a_create_dedup_edit_rls_cap13_cap27_pg17(cap28a_rls_env) -> None:
     )
     assert upd3.status_code == 200, upd3.text
     assert upd3.json()["semInteresseMotivo"] is None
+    with _tenant_session(factory, schema, CHURCH_A) as verify_db:
+        persisted3 = verify_db.get(Pessoa, uuid.UUID(created_id))
+        assert persisted3 is not None
+        assert persisted3.sem_interesse is True
+        assert persisted3.sem_interesse_motivo is None
 
     # 9. CAP27: contato marcado como CSIM sai de GET /pipeline e aparece em view=csim
     pipe_after = client.get(
@@ -511,14 +559,25 @@ def test_cap28a_create_dedup_edit_rls_cap13_cap27_pg17(cap28a_rls_env) -> None:
     ).json()["items"]
     assert any(item["id"] == created_id for item in csim_items)
 
-    # 10. Colisão 409 no PATCH contra outra pessoa ativa (variação canônica), mas
-    # telefone existente só na Igreja B ou em arquivada da Igreja A é permitido
+    # 10. Colisão 409 no PATCH contra outra pessoa ativa (variação canônica),
+    # inclusive quando o contato editado está arquivado (P1)
     conflict = client.patch(
         f"/contacts/{created_id}",
         headers=_auth("clerk-28a-admin-a"),
         json={"telefone": "+55 00 99999-0020"},
     )
     assert conflict.status_code == 409
+
+    archived_conflict = client.patch(
+        f"/contacts/{P_ARCHIVED_A}",
+        headers=_auth("clerk-28a-admin-a"),
+        json={"telefone": "00999990020"},
+    )
+    assert archived_conflict.status_code == 409
+    with _tenant_session(factory, schema, CHURCH_A) as verify_db:
+        archived_row = verify_db.get(Pessoa, P_ARCHIVED_A)
+        assert archived_row is not None
+        assert archived_row.telefone == "+55 00 99999-0010"
 
     # 11. CAP13: editar cadastro de P_CONSENT_A e P_OPTOUT_A preserva consentimento/optout
     assert (
@@ -538,14 +597,7 @@ def test_cap28a_create_dedup_edit_rls_cap13_cap27_pg17(cap28a_rls_env) -> None:
         == 200
     )
 
-    with factory() as db:
-        db.execute(text(f"SET LOCAL search_path TO {schema}"))
-        db.execute(
-            text("SELECT set_config('app.tenant_igreja_id', :ig, true), set_config('role', 'authenticated', true)"),
-            {"ig": str(CHURCH_A)},
-        )
-        from app.deps import CurrentUser
-
+    with _tenant_session(factory, schema, CHURCH_A) as db:
         actor = CurrentUser(
             app_user_id=str(U_ADMIN_A),
             clerk_user_id="clerk-28a-admin-a",
@@ -579,3 +631,16 @@ def test_cap28a_create_dedup_edit_rls_cap13_cap27_pg17(cap28a_rls_env) -> None:
                 db, Conversation(igreja_id=CHURCH_A, pessoa_id=created_person.id, telefone=created_person.telefone)
             )
         assert exc_new.value.status_code == 409
+
+    # 12. Validação do outro tenant (Igreja B) após todas as mutações na Igreja A
+    beta_detail = client.get(f"/contacts/{P_CHURCH_B}", headers=_auth("clerk-28a-admin-b"))
+    assert beta_detail.status_code == 200, beta_detail.text
+    assert beta_detail.json()["nome"] == "Contato Beta"
+    assert beta_detail.json()["telefone"] == "00999990001"
+    with _tenant_session(factory, schema, CHURCH_B) as db_b:
+        assert db_b.get(Pessoa, uuid.UUID(created_id)) is None
+        beta_row = db_b.get(Pessoa, P_CHURCH_B)
+        assert beta_row is not None
+        assert beta_row.nome == "Contato Beta"
+        assert beta_row.telefone == "00999990001"
+        assert beta_row.sem_interesse is False

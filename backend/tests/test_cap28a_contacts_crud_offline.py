@@ -357,6 +357,32 @@ def test_update_phone_ignores_archived_person_same_tenant(app) -> None:
     assert session.committed is True
 
 
+def test_update_archived_contact_still_rejects_active_phone_collision(app) -> None:
+    """P1: edição de contato arquivado recusa 409 telefone de outro contato ativo."""
+    archived = _make_pessoa(
+        pessoa_id=_PID_ARCHIVED,
+        telefone="00999990001",
+        arquivada_em=dt.datetime(2026, 11, 1, tzinfo=dt.UTC),
+    )
+    other_active = _make_pessoa(
+        pessoa_id=_PID_OTHER,
+        telefone="+55 (00) 9999-0002",
+        arquivada_em=None,
+    )
+    session = _ContactsSession(roles=["admin"], pessoas=[archived, other_active])
+    client = _wire(app, session=session)
+
+    resp = client.patch(
+        f"/contacts/{_PID_ARCHIVED}",
+        headers=_AUTH,
+        json={"telefone": "00999990002"},
+    )
+
+    assert resp.status_code == 409
+    assert archived.telefone == "00999990001"
+    assert session.committed is False
+
+
 def test_update_phone_allows_reformatting_same_person_number(app) -> None:
     pessoa = _make_pessoa(pessoa_id=_PID_ACTIVE, telefone="00999990001")
     session = _ContactsSession(roles=["admin"], pessoas=[pessoa])
@@ -516,6 +542,66 @@ def test_update_rejects_invalid_or_explicit_null_required_fields(app, payload: d
 
     assert resp.status_code == 422
     assert session.committed is False
+
+
+def test_update_tipo_null_remains_visible_in_all_view(app) -> None:
+    """tipo=null é previsto em EditContactModal e não exclui o contato da visão all."""
+    pessoa = _make_pessoa(tipo="visitante")
+    session = _ContactsSession(roles=["admin"], pessoas=[pessoa])
+    client = _wire(app, session=session)
+
+    upd = client.patch(f"/contacts/{_PID_ACTIVE}", headers=_AUTH, json={"tipo": None})
+    assert upd.status_code == 200
+    assert upd.json()["tipo"] is None
+
+    # Confirma que GET /contacts?view=all devolve o contato com tipo=None.
+    class _ListSession(_ContactsSession):
+        def execute(self, statement, params=None) -> _Result:
+            sql = str(statement).lower()
+            if "count(" in sql and "pessoas" in sql:
+                return _Result(scalar=len(self.pessoas))
+            return super().execute(statement, params)
+
+    list_session = _ListSession(roles=["pastor"], pessoas=[pessoa])
+    list_client = _wire(app, session=list_session)
+    list_resp = list_client.get("/contacts?view=all", headers=_AUTH)
+    assert list_resp.status_code == 200, list_resp.text
+    assert [item["id"] for item in list_resp.json()["items"]] == [str(_PID_ACTIVE)]
+    assert list_resp.json()["items"][0]["tipo"] is None
+
+
+def test_cross_tenant_isolation_on_create_detail_and_update(app) -> None:
+    """Outro tenant não vaza em POST (dedup), GET {id} nem PATCH {id}."""
+    church_b_person = _make_pessoa(
+        pessoa_id=_PID_CHURCH_B,
+        igreja_id=_IGREJA_B,
+        telefone="00999990001",
+        nome="Pessoa Igreja Beta",
+    )
+    session = _ContactsSession(roles=["admin"], pessoas=[church_b_person])
+    client = _wire(app, session=session)
+
+    # POST na Igreja A não deduplica com a Igreja B
+    create_resp = client.post(
+        "/contacts",
+        headers=_AUTH,
+        json={"nome": "Pessoa Igreja Alfa", "telefone": "00999990001"},
+    )
+    assert create_resp.status_code == 200, create_resp.text
+    assert create_resp.json()["deduped"] is False
+    assert create_resp.json()["contact"]["id"] != str(_PID_CHURCH_B)
+
+    # GET e PATCH na Igreja A para o ID da Igreja B respondem 404 sem mutar
+    assert client.get(f"/contacts/{_PID_CHURCH_B}", headers=_AUTH).status_code == 404
+    assert (
+        client.patch(
+            f"/contacts/{_PID_CHURCH_B}",
+            headers=_AUTH,
+            json={"nome": "Invasão"},
+        ).status_code
+        == 404
+    )
+    assert church_b_person.nome == "Pessoa Igreja Beta"
 
 
 def test_update_preserves_cap13_consent_and_optout(app) -> None:

@@ -476,7 +476,15 @@ class CreateContactResponse(BaseModel):
 
 
 class UpdateContactRequest(BaseModel):
-    """Edição de dados cadastrais (somente admin). Campos ausentes não mudam."""
+    """Edição de dados cadastrais (somente admin).
+
+    Campos omitidos permanecem inalterados. Campos opcionais enviados com
+    ``null`` explícito (``email``, ``genero``, ``faixaEtaria``, ``endereco``,
+    ``tipo``, ``semInteresseMotivo``) são limpos para ``NULL`` (observado que
+    ``semInteresseMotivo`` só persiste quando ``sem_interesse`` está ativo).
+    Campos obrigatórios (``nome``, ``telefone``) não aceitam ``null`` explícito
+    (422).
+    """
 
     nome: str | None = Field(default=None, max_length=200)
     telefone: str | None = Field(default=None, max_length=40)
@@ -871,9 +879,13 @@ def update_contact(
 ) -> ContactOut:
     """Edita os dados cadastrais de uma pessoa (somente admin — RF-05).
 
-    Tenant-scoped (RLS). Campos ausentes/None não mudam. Se o telefone mudar,
-    re-checa o dedup canônico por igreja: não pode colidir com OUTRA pessoa
-    (409). Os gatilhos de estado da pessoa não são reimplementados aqui.
+    Tenant-scoped (RLS). Campos omitidos permanecem inalterados; campos
+    opcionais com ``null`` explícito limpam o valor no cadastro, enquanto
+    ``nome`` e ``telefone`` nulos retornam 422. Se o telefone mudar, re-checa o
+    dedup canônico contra outros contatos ativos da mesma igreja (409),
+    independentemente de ``arquivada_em`` da pessoa editada. Os gatilhos de
+    estado da pessoa e os registros de consentimento CAP13 não são alterados
+    aqui.
     """
     igreja_uuid = uuid.UUID(current_user.igreja_id)
 
@@ -903,22 +915,22 @@ def update_contact(
                 detail="Telefone inválido",
             )
         lock_canonical_phone(db, igreja_id=igreja_uuid, canonical=normalized)
-        # Colisão com OUTRA pessoa ativa do tenant (mesmo telefone canônico).
-        if pessoa.arquivada_em is None:
-            stored_digits = func.regexp_replace(Pessoa.telefone, r"\D", "", "g")
-            candidates = db.execute(
-                select(Pessoa).where(
-                    Pessoa.igreja_id == igreja_uuid,
-                    Pessoa.arquivada_em.is_(None),
-                    func.right(stored_digits, 8) == phone_suffix(normalized),
-                    Pessoa.id != pessoa_uuid,
-                )
-            ).scalars().all()
-            if any(normalize_phone(p.telefone) == normalized for p in candidates):
-                raise HTTPException(
-                    status_code=status.HTTP_409_CONFLICT,
-                    detail="Já existe outra pessoa com este telefone",
-                )
+        # Colisão com OUTRA pessoa ativa do tenant (mesmo telefone canônico),
+        # independentemente de arquivada_em da pessoa editada.
+        stored_digits = func.regexp_replace(Pessoa.telefone, r"\D", "", "g")
+        candidates = db.execute(
+            select(Pessoa).where(
+                Pessoa.igreja_id == igreja_uuid,
+                Pessoa.arquivada_em.is_(None),
+                func.right(stored_digits, 8) == phone_suffix(normalized),
+                Pessoa.id != pessoa_uuid,
+            )
+        ).scalars().all()
+        if any(normalize_phone(p.telefone) == normalized for p in candidates):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Já existe outra pessoa com este telefone",
+            )
         pessoa.telefone = payload.telefone
 
     if payload.nome is not None:
