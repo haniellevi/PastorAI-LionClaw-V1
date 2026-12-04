@@ -89,6 +89,16 @@ class Settings(BaseSettings):
     # dependem deste flag. Espelha a disciplina do PLANO-IMPLEMENTACAO-CELULAS.
     celulas_requests_enabled: bool = Field(default=False)
 
+    # ---- Consolidação: convite de fonovisita com aceite em 24h (CAP55b) ------
+    # Chave FECHADA por padrão. Só abre com marco de continuidade válido:
+    # ATIVO_DESDE em ISO-8601 COM fuso, não no futuro e, se houver fechamento
+    # registrado, ESTRITAMENTE posterior a ele. Fechar = registrar
+    # ULTIMO_FECHAMENTO (recibo) com a hora do banco; isso fecha mesmo que
+    # ATIVO_DESDE continue preenchido. Valor inválido em qualquer um = fechada.
+    # Runbook: docs/ops/CAP55B-CONVITES-RUNBOOK.md.
+    consolidacao_convites_ativo_desde: str = Field(default="")
+    consolidacao_convites_ultimo_fechamento: str = Field(default="")
+
     # ---- Governança de consentimento: rascunhos do Console Master (D2B2b3A) --
     # Libera somente a preparação de rascunhos por igreja no plano da
     # plataforma. Default OFF em todos os ambientes. Esta flag não autoriza
