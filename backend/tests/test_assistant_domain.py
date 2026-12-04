@@ -120,3 +120,19 @@ def test_never_suggests_contatos_for_non_admin_even_with_legacy_grant() -> None:
     assert "contatos" not in allowed
     telas = suggest_screens("preciso do cadastro de pessoa", allowed)
     assert "contatos" not in telas
+
+
+def test_inbox_only_from_fixed_roles_b3() -> None:
+    """B3: linha legada não faz o assistente sugerir Conversas a quem não atende."""
+    assert "inbox" not in allowed_screens_for_roles({"membro": ["inbox"]}, ["membro"])
+    assert "inbox" not in allowed_screens_for_roles(
+        {"lider_mult": ["inbox"]}, ["lider_mult"]
+    )
+    assert "inbox" not in allowed_screens_for_roles(
+        {"operador": ["ganhar"], "membro": ["inbox"]}, ["operador", "membro"]
+    )
+    assert "inbox" in allowed_screens_for_roles({"operador": ["inbox"]}, ["operador"])
+    assert "inbox" not in allowed_screens_for_roles(
+        {"operador": ["ganhar"]}, ["operador"]
+    )
+    assert "inbox" in allowed_screens_for_roles({}, ["admin"])

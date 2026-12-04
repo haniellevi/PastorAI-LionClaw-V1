@@ -169,3 +169,21 @@ def test_assistant_papeis_cannot_widen_access(app) -> None:
     telas = resp.json()["telasSugeridas"]
     assert "permissoes" not in telas
     assert "gerentes" not in telas
+
+
+def test_assistant_never_suggests_inbox_to_non_inbox_role_with_legacy_grant(app) -> None:
+    """B3: concessão legada de `inbox` para `membro` não aparece nas sugestões."""
+    session = FakeAssistantSession(
+        app_user=make_app_user(),
+        roles=["membro"],
+        role_permissions=[("membro", "inbox")],
+        credential=None,
+    )
+    client = _client(app, session)
+    resp = client.post(
+        "/assistant/message",
+        json={"tenantId": _TENANT, "texto": "quero ver a conversa e atendimento"},
+        headers=_AUTH,
+    )
+    assert resp.status_code == 200
+    assert "inbox" not in resp.json()["telasSugeridas"]
