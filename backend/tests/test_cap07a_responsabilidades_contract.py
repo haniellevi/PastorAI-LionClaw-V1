@@ -1,0 +1,149 @@
+"""Contrato offline de Responsabilidades (CAP07a).
+
+Sem banco: prova só o que não depende de PostgreSQL — rotas registradas no app
+real, validação do payload/query antes de qualquer acesso ao banco, papéis do
+``require_role`` e o dia civil da igreja. O comportamento com dados, RLS,
+integridade temporal e exclusão de igreja fica em
+``test_cap07a_responsabilidades_pg17.py`` (PostgreSQL real, dados fictícios).
+
+``get_current_user`` é simulado aqui (identidade fictícia, sem IdP): isto NÃO
+prova autenticação; a prova pelo caminho real fica no teste PostgreSQL.
+"""
+
+from __future__ import annotations
+
+from datetime import date, datetime, timezone
+from uuid import uuid4
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from app import datas
+from app.db.session import get_db
+from app.deps import CurrentUser, get_current_user
+
+PESSOA = "11111111-0000-0000-0000-000000000001"
+
+
+def _principal(*roles: str) -> CurrentUser:
+    return CurrentUser(
+        app_user_id=str(uuid4()),
+        clerk_user_id="clerk-ficticio",
+        igreja_id=str(uuid4()),
+        email="ficticio@example.invalid",
+        nome="Fictício",
+        roles=frozenset(roles),
+    )
+
+
+class _UnusableDb:
+    """Qualquer uso do banco neste caminho é falha do teste."""
+
+    def __getattr__(self, name):
+        raise AssertionError(f"o banco não deve ser acessado neste caminho ({name})")
+
+
+def _db_must_not_be_used():
+    yield _UnusableDb()
+
+
+@pytest.fixture()
+def client_as():
+    from app.routers.responsabilidades import router
+
+    def _make(*roles: str) -> TestClient:
+        api = FastAPI()
+        api.include_router(router)
+        api.dependency_overrides[get_current_user] = lambda: _principal(*roles)
+        api.dependency_overrides[get_db] = _db_must_not_be_used
+        return TestClient(api, raise_server_exceptions=False)
+
+    return _make
+
+
+def test_create_app_registers_the_three_routes_consumed_by_the_ui():
+    from app.main import create_app
+
+    routes = {
+        (method, route.path)
+        for route in create_app().routes
+        for method in getattr(route, "methods", ()) or ()
+    }
+    assert ("GET", "/responsabilidades") in routes
+    assert ("POST", "/responsabilidades") in routes
+    assert ("POST", "/responsabilidades/{responsabilidade_id}/encerrar") in routes
+    # Sem rota de exclusão ou edição livre: o histórico só admite encerramento.
+    assert not {
+        (m, p) for m, p in routes
+        if p.startswith("/responsabilidades") and m in {"DELETE", "PUT", "PATCH"}
+    }
+
+
+@pytest.mark.parametrize(
+    "role", ["lider_g12", "lider_consol", "lider_celula", "lider_mult", "membro", "operador"]
+)
+def test_roles_outside_admin_and_pastor_get_403_before_touching_the_database(client_as, role):
+    client = client_as(role)
+    assert client.get("/responsabilidades").status_code == 403
+    assert client.post(
+        "/responsabilidades",
+        json={"pessoa_id": PESSOA, "setor": "agenda", "inicio": "2026-12-10", "fim": None},
+    ).status_code == 403
+    assert client.post(
+        f"/responsabilidades/{uuid4()}/encerrar", json={"fim": "2026-12-20"}
+    ).status_code == 403
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"pessoa_id": PESSOA, "setor": "qualquer", "inicio": "2026-12-10"},
+        {"pessoa_id": "nao-e-uuid", "setor": "agenda", "inicio": "2026-12-10"},
+        {"pessoa_id": PESSOA, "setor": "agenda"},
+        {"pessoa_id": PESSOA, "setor": "agenda", "inicio": "2026-12-10", "igreja_id": PESSOA},
+        {"pessoa_id": PESSOA, "setor": "agenda", "inicio": "2026-12-10", "atribuida_por": PESSOA},
+    ],
+)
+def test_assignment_payload_is_strict(client_as, body):
+    assert client_as("admin").post("/responsabilidades", json=body).status_code == 422
+
+
+@pytest.mark.parametrize(
+    "body", [{}, {"fim": "nao-data"}, {"fim": "2026-12-20", "encerrada_por": PESSOA}]
+)
+def test_closing_payload_is_strict(client_as, body):
+    response = client_as("pastor").post(f"/responsabilidades/{uuid4()}/encerrar", json=body)
+    assert response.status_code == 422
+
+
+@pytest.mark.parametrize(
+    "params",
+    [{"limit": 0}, {"limit": 101}, {"offset": -1}, {"setor": "qualquer"}, {"em": "ontem"}],
+)
+def test_list_query_is_bounded(client_as, params):
+    assert client_as("admin").get("/responsabilidades", params=params).status_code == 422
+
+
+def test_ui_setores_match_the_router_literal():
+    from typing import get_args
+
+    from app.routers.responsabilidades import Setor
+
+    # Mesmos 7 setores da UI publicada e do CHECK da migration.
+    assert set(get_args(Setor)) == {
+        "atendimento", "consolidacao", "central_celulas", "universidade_vida",
+        "capacitacao_destino", "agenda", "conhecimento_oficial",
+    }
+
+
+def test_church_day_uses_sao_paulo_not_server_timezone(monkeypatch):
+    instant = datetime(2026, 12, 5, 2, 30, tzinfo=timezone.utc)  # 23:30 do dia 4 em SP
+
+    class _FixedDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return instant.astimezone(tz) if tz else instant.replace(tzinfo=None)
+
+    monkeypatch.setattr(datas, "datetime", _FixedDatetime)
+    assert datas.hoje_da_igreja() == date(2026, 12, 4)
