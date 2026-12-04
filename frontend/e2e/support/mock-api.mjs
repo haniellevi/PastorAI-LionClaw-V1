@@ -22,6 +22,7 @@ const profile = {
 };
 
 let performanceMode = false;
+let publishedCentralSuggestions404 = false;
 let queueSize = 1;
 const permissionEnvelope = {matriz:{pastor:["dashboard","inbox","ganhar","consolidar","consol-individual","universidade-vida","capacitacao","g12","central-celula","enviar","calendario","celulas","relatorios"],lider_g12:[],lider_consol:[],lider_celula:[],lider_mult:[],operador:[],membro:[]}};
 let requests = [];
@@ -59,6 +60,7 @@ resetUxInbox();
 
 function resetState() {
   performanceMode = false;
+  publishedCentralSuggestions404 = false;
   queueSize = 1;
   uxFixture = defaultUxFixture;
   requests = [];
@@ -170,6 +172,7 @@ const server = createServer(async (request, response) => {
     const options = await readBody(request);
     resetState();
     performanceMode = options?.performance === true;
+    publishedCentralSuggestions404 = options?.publishedCentralSuggestions404 === true;
     queueSize = Math.min(2000,Math.max(1,Number(options?.queueSize ?? 1)));
     sendJson(response, 200, { status: "reset" });
     return;
@@ -284,6 +287,11 @@ const server = createServer(async (request, response) => {
       record.status = 200; sendJson(response, 200, null); return;
     }
     if (method === "GET" && pathname === "/cell-central/visit-cell-suggestions") {
+      if (publishedCentralSuggestions404) {
+        record.status = 404;
+        sendJson(response, 404, { detail: "Not Found" });
+        return;
+      }
       record.status = 200; sendJson(response, 200, {items: [], page: Number(url.searchParams.get("page") ?? 1), page_size: 20, total: 0}); return;
     }
     // New prayer capability stays off in the shared synthetic scenarios.

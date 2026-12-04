@@ -2,6 +2,8 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { beforeEach, afterEach, expect, it, vi } from "vitest";
+import { SessionExpiredError } from "@/lib/api";
+import { ApiError } from "@/lib/dashboard-api";
 import { VisitCellSuggestions } from "./VisitCellSuggestions";
 const mocks = vi.hoisted(() => ({read: vi.fn(), confirm: vi.fn(), expire: vi.fn(), roles: ["pastor"]}));
 vi.mock("@/lib/auth-context", () => ({useAuth: () => ({token: "synthetic", user: {roles: mocks.roles}, expireSession: mocks.expire})}));
@@ -60,4 +62,46 @@ it("falha ao atualizar cadastro após commit permite tentar a leitura sem repeti
   expect(onConfirmed).toHaveBeenCalledTimes(2);
   expect(mocks.confirm).toHaveBeenCalledTimes(1);
   expect(container.textContent).not.toContain("não foi possível atualizar o cadastro");
+});
+
+it("Central trata apenas 404 da coleção como indisponibilidade neutra sem alert", async () => {
+  mocks.read.mockRejectedValue(new ApiError(404, "Not Found"));
+  await render();
+  expect(mocks.read).toHaveBeenCalledWith("synthetic", undefined, 1);
+  const section = container.querySelector('section[aria-label="Sugestões de vínculo por visita"]');
+  expect(section).not.toBeNull();
+  expect(section?.querySelector('[role="alert"]')).toBeNull();
+  expect(section?.querySelector('[role="status"]')?.textContent).toContain("indisponíveis nesta versão");
+  expect(section?.textContent).not.toContain("Not Found");
+  expect(section?.textContent).not.toContain("Nenhuma visita comprovada");
+});
+
+it.each([
+  [403, "Acesso negado"],
+  [500, "Erro interno do servidor"],
+  [0, "Falha de conexão. Verifique sua internet e tente novamente."],
+])("Central mantém erro real %i e retry na coleção de sugestões", async (status, message) => {
+  mocks.read.mockRejectedValueOnce(new ApiError(status, message)).mockResolvedValueOnce({ items: [item], page: 1, page_size: 20, total: 1 });
+  await render();
+  const alert = container.querySelector('[role="alert"]');
+  expect(alert?.textContent).toContain(message);
+  await click("Atualizar sugestões");
+  expect(mocks.read).toHaveBeenCalledTimes(2);
+  expect(container.querySelector('[role="alert"]')).toBeNull();
+  expect(container.textContent).toContain(item.pessoa_nome);
+});
+
+it("Central encaminha 401/SessionExpiredError para expirar a sessão", async () => {
+  mocks.read.mockRejectedValueOnce(new SessionExpiredError());
+  await render();
+  expect(mocks.expire).toHaveBeenCalledTimes(1);
+});
+
+it("detalhe de contato mantém 404 como erro ordinário sem virar indisponibilidade", async () => {
+  mocks.read.mockRejectedValueOnce(new ApiError(404, "Sugestão não encontrada"));
+  await render("p1");
+  expect(mocks.read).toHaveBeenCalledWith("synthetic", "p1", 1);
+  const alert = container.querySelector('[role="alert"]');
+  expect(alert?.textContent).toContain("Sugestão não encontrada");
+  expect(container.textContent).not.toContain("indisponíveis nesta versão");
 });

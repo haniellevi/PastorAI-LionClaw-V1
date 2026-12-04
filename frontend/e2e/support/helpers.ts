@@ -45,7 +45,10 @@ export interface LoginMetrics {
 
 const browserSafetyByPage = new WeakMap<Page, BrowserSafety>();
 
-export async function resetHarness(request: APIRequestContext, options?: {performance?:boolean;queueSize?:number}): Promise<void> {
+export async function resetHarness(
+  request: APIRequestContext,
+  options?: { performance?: boolean; queueSize?: number; publishedCentralSuggestions404?: boolean },
+): Promise<void> {
   const response = await request.post(`${API_URL}/__e2e/reset`, {data:options});
   expect(response.ok()).toBeTruthy();
 }

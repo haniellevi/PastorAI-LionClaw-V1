@@ -2,6 +2,7 @@
 import { useEffect, useState } from "react";
 import { useAuth } from "@/lib/auth-context";
 import { SessionExpiredError } from "@/lib/api";
+import { ApiError } from "@/lib/dashboard-api";
 import { Dialog } from "@/components/ds/Dialog";
 import { confirmVisitCell, readVisitSuggestions, type VisitCellPage, type VisitCellSuggestion } from "@/lib/visit-cell-api";
 
@@ -13,16 +14,18 @@ export function VisitCellSuggestions({ personId, onConfirmed }: { personId?: str
   const [selected, setSelected] = useState<VisitCellSuggestion | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [unavailable, setUnavailable] = useState(false);
   const [refreshError, setRefreshError] = useState(false);
   const [success, setSuccess] = useState(false);
   const [reload, setReload] = useState(0);
   useEffect(() => {
     let active = true;
-    setResult(null); setSelected(null); setError(null); setSuccess(false); setRefreshError(false);
+    setResult(null); setSelected(null); setError(null); setUnavailable(false); setSuccess(false); setRefreshError(false);
     if (!token || !allowed) return;
     void readVisitSuggestions(token, personId, page).then(data => { if (active) setResult(data); }).catch(err => {
       if (!active) return;
       if (err instanceof SessionExpiredError) expireSession();
+      else if (!personId && err instanceof ApiError && err.status === 404) setUnavailable(true);
       else setError(err instanceof Error ? err.message : "Não foi possível carregar as sugestões.");
     });
     return () => { active = false; };
@@ -52,9 +55,10 @@ export function VisitCellSuggestions({ personId, onConfirmed }: { personId?: str
   return <section className="card card-pad" aria-label="Sugestões de vínculo por visita">
     <h3>Sugestões de vínculo por visita</h3>
     {error ? <div role="alert"><p>{error}</p><button type="button" disabled={busy} onClick={() => setReload(n => n + 1)}>Atualizar sugestões</button></div> : null}
+    {unavailable ? <p role="status">Sugestões de vínculo por visita indisponíveis nesta versão do servidor.</p> : null}
     {refreshError ? <div role="alert"><p>O vínculo foi confirmado, mas não foi possível atualizar o cadastro. Tente atualizar os dados.</p><button type="button" className="btn" disabled={busy} onClick={() => void refreshContact()}>Atualizar cadastro</button></div> : null}
     {success ? <p role="status">Vínculo confirmado. Pendências de conexão encerradas.</p> : null}
-    {!result && !error ? <p role="status">Carregando sugestões…</p> : null}
+    {!result && !error && !unavailable ? <p role="status">Carregando sugestões…</p> : null}
     {result?.items.length === 0 ? <p>Nenhuma visita comprovada para sugerir vínculo.</p> : null}
     {result?.items.map(item => <article key={item.pessoa_id}>
       <p><strong>{item.pessoa_nome}</strong> · {item.celula_nome ?? "Célula indisponível"}</p>
