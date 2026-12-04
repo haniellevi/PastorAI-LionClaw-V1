@@ -41,7 +41,17 @@ async function json(route: Route, status: number, body: unknown) {
 }
 
 /** Store em memória: POST/PATCH persistem e o GET seguinte devolve o estado novo. */
-async function contactsContract(page: Page) {
+/**
+ * Semântica do PATCH para campo opcional enviado como null explícito:
+ *  - "publicado": base publicada (5d1c8ba0/6686fafc) — `if payload.email is not None`,
+ *    ou seja, null é IGNORADO e o valor antigo permanece;
+ *  - "candidato-8504e4d6": backend candidato em revisão, NÃO publicado — campo
+ *    presente em model_fields_set é gravado, então null LIMPA o valor.
+ * Ambos são mocks; nenhum simula o backend real.
+ */
+type PatchSemantics = "publicado" | "candidato-8504e4d6";
+
+async function contactsContract(page: Page, patchSemantics: PatchSemantics = "publicado") {
   const people: Contact[] = [
     person(1, { nome: "Ana Cap28a" }),
     person(2, { nome: "Bruno Cap28a" }),
@@ -116,7 +126,9 @@ async function contactsContract(page: Page) {
         ...current,
         ...(input.nome != null ? { nome: input.nome } : {}),
         ...(input.telefone != null ? { telefone: input.telefone } : {}),
-        ...(input.email != null ? { email: input.email } : {}),
+        ...(patchSemantics === "candidato-8504e4d6"
+          ? ("email" in input ? { email: input.email?.trim() || null } : {})
+          : (input.email != null ? { email: input.email } : {})),
         ...(input.genero != null ? { genero: input.genero } : {}),
         ...(input.tipo != null ? { tipo: input.tipo } : {}),
       };
@@ -247,6 +259,47 @@ for (const width of [390, 1440]) {
     ]);
     expect(contract.people.find((p) => p.id === "cap28a-person-2")).toMatchObject({ nome: "Bruno Editado Cap28a", telefone: "550000000002" });
     await attachJson(testInfo, "cap28a-contracts", contract);
+    expectSafety(safety);
+  });
+}
+
+for (const patchSemantics of ["publicado", "candidato-8504e4d6"] as const) {
+  test(`CAP28a: limpar e-mail envia null explícito (mock ${patchSemantics})`, async ({ page }) => {
+    const safety = await armBrowserSafety(page);
+    const contract = await contactsContract(page, patchSemantics);
+    contract.people[0] = { ...contract.people[0]!, email: "ana.cap28a@example.test" };
+    await loginThroughUi(page);
+    await page.goto("/gestao#contatos");
+    await page.getByRole("button", { name: "Abrir pessoa: Ana Cap28a", exact: true }).click();
+    const detail = page.getByRole("region", { name: "Detalhes de Ana Cap28a" });
+    await detail.getByRole("button", { name: "Editar dados", exact: true }).first().click();
+    const edit = page.getByRole("dialog", { name: "Editar pessoa", exact: true });
+    await expect(edit.getByLabel("E-mail", { exact: true })).toHaveValue("ana.cap28a@example.test");
+    await edit.getByLabel("E-mail", { exact: true }).fill("");
+    await edit.getByRole("button", { name: "Salvar alterações", exact: true }).click();
+    await expect(edit).toBeHidden();
+    await expect(page.getByRole("status").filter({ hasText: "Ana Cap28a atualizado." })).toBeVisible();
+    // O frontend envia exatamente o null explícito, igual nos dois contratos.
+    expect(contract.writes).toEqual([
+      { method: "PATCH", path: "/contacts/cap28a-person-1", body: { email: null } },
+    ]);
+
+    // Pós-reload: lista e detalhe refletem o que o mock persistiu.
+    await page.reload();
+    await page.goto("/gestao#contatos");
+    await page.getByRole("button", { name: "Abrir pessoa: Ana Cap28a", exact: true }).click();
+    const reloaded = page.getByRole("region", { name: "Detalhes de Ana Cap28a" });
+    const percurso = reloaded.locator("details").filter({ hasText: "Contato e percurso" });
+    await percurso.locator("summary").click();
+    await expect(percurso.getByText("Decisão por Jesus", { exact: true })).toBeVisible();
+    if (patchSemantics === "candidato-8504e4d6") {
+      expect(contract.people[0]!.email).toBeNull();
+      await expect(percurso.getByText("ana.cap28a@example.test", { exact: true })).toHaveCount(0);
+    } else {
+      // Legado publicado: null ignorado; o e-mail antigo volta após reload.
+      expect(contract.people[0]!.email).toBe("ana.cap28a@example.test");
+      await expect(percurso.getByText("ana.cap28a@example.test", { exact: true })).toBeVisible();
+    }
     expectSafety(safety);
   });
 }
