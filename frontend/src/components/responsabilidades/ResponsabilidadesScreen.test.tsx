@@ -4,9 +4,9 @@ import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { ResponsabilidadesScreen } from './ResponsabilidadesScreen';
 import { ApiError } from '@/lib/dashboard-api';
-const mocks = vi.hoisted(() => ({ list: vi.fn(), caps: vi.fn(), assign: vi.fn(), end: vi.fn(), roles: ['pastor'], expire: vi.fn() }));
+const mocks = vi.hoisted(() => ({ list: vi.fn(), caps: vi.fn(), assign: vi.fn(), end: vi.fn(), rect: vi.fn(), roles: ['pastor'], expire: vi.fn() }));
 vi.mock('@/lib/auth-context', () => ({ useAuth: () => ({ token: 'synthetic', user: { roles: mocks.roles }, expireSession: mocks.expire }) }));
-vi.mock('@/lib/responsabilidades-api', async original => ({ ...await original<object>(), listarResponsabilidades: mocks.list, consultarCapacidades: mocks.caps, atribuirResponsabilidade: mocks.assign, encerrarResponsabilidade: mocks.end }));
+vi.mock('@/lib/responsabilidades-api', async original => ({ ...await original<object>(), listarResponsabilidades: mocks.list, consultarCapacidades: mocks.caps, atribuirResponsabilidade: mocks.assign, encerrarResponsabilidade: mocks.end, retificarResponsabilidade: mocks.rect }));
 vi.mock('@/lib/contacts-api', () => ({ fetchContactDetail: vi.fn().mockResolvedValue({ nome: 'Pessoa sintética' }) }));
 vi.mock('@/lib/lookup-api', () => ({ fetchContactLookupPage: vi.fn().mockResolvedValue({ items: [{ id: 'p1', nome: 'Pessoa sintética', arquivada: false }, { id: 'p2', nome: 'Pessoa arquivada', arquivada: true }], total: 2, page: 1, pageSize: 25 }) }));
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
@@ -136,4 +136,106 @@ it('403 nas capacidades nega o acesso como na listagem', async () => {
  mocks.caps.mockRejectedValue(new ApiError(403, 'Sem permissão'));
  await render();
  expect(host.textContent).toContain('Acesso restrito'); expect(host.querySelector('button')).toBeNull();
+});
+
+// Retificação (R4): histórico marcado e ação só com as duas capacidades do servidor.
+const anulada = { ...row, id: 'r0', anulada_em: '2026-10-20T15:00:00Z', anulada_por: 'u-admin', anulacao_motivo: 'Lançamento na Pessoa errada', retifica_id: null };
+const correcao = { ...row, id: 'r2', pessoa_id: 'p2', anulada_em: null, anulada_por: null, anulacao_motivo: null, retifica_id: 'r0' };
+const abertas = { escrita_habilitada: true, retificacao_disponivel: true };
+function changeText(selector: string, value: string) { const el = host.querySelector<HTMLTextAreaElement>(selector)!; act(() => { Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(el, value); el.dispatchEvent(new Event('input', { bubbles: true })); }); }
+const card = (id: string) => host.querySelector(`[data-responsabilidade="${id}"]`)!;
+it('marca a linha anulada e a correção mesmo com a escrita fechada, sem ações nelas', async () => {
+ mocks.caps.mockResolvedValue({ escrita_habilitada: false, retificacao_disponivel: false });
+ mocks.list.mockResolvedValue([anulada, correcao]);
+ await render();
+ const a = card('r0');
+ expect(a.querySelector('.pill')?.textContent).toBe('Anulada');
+ expect(a.textContent).toContain('Motivo: Lançamento na Pessoa errada');
+ expect(a.textContent).toContain('Anulada em 20/10/2026 pelo usuário u-admin');
+ expect(a.textContent).not.toContain('Vigente');
+ expect(a.querySelector('button')).toBeNull();
+ expect(card('r2').textContent).toContain('Corrige lançamento anulado');
+ expect(card('r2').textContent).toContain('Vigente');
+ expect(host.textContent).toContain('Retificação de lançamento errado ainda não está disponível');
+ expect(host.textContent).not.toContain('Retificar');
+});
+it('sem retificação disponível (R1) não oferece Retificar, mesmo com escrita aberta', async () => {
+ await render();
+ expect([...host.querySelectorAll('button')].some(b => b.textContent === 'Retificar')).toBe(false);
+ expect(button('Encerrar').disabled).toBe(false);
+});
+it('com escrita e retificação abertas, Retificar só aparece em linha válida', async () => {
+ mocks.caps.mockResolvedValue(abertas); mocks.list.mockResolvedValue([anulada, correcao]);
+ await render();
+ expect(card('r0').querySelector('button')).toBeNull();
+ expect([...card('r2').querySelectorAll('button')].map(b => b.textContent)).toEqual(['Encerrar', 'Retificar']);
+ expect(host.textContent).not.toContain('ainda não está disponível');
+});
+it('exige motivo de 10 a 500 caracteres e confirmação antes de enviar', async () => {
+ mocks.caps.mockResolvedValue(abertas); mocks.rect.mockResolvedValue({ anulada: { ...row, anulada_em: 'x' }, correcao: null });
+ await render(); await act(async () => button('Retificar').click());
+ expect(host.querySelector('h2#responsabilidade-form-title')?.textContent).toBe('Retificar · Agenda');
+ const motivo = host.querySelector<HTMLTextAreaElement>('#retificar-motivo')!;
+ expect(motivo.maxLength).toBe(500); expect(motivo.required).toBe(true);
+ changeText('#retificar-motivo', '   curto   ');
+ await act(async () => host.querySelector('form')!.requestSubmit());
+ expect(host.querySelector('#responsabilidade-form-error')?.textContent).toContain('entre 10 e 500');
+ changeText('#retificar-motivo', '  Lançamento na Pessoa errada  ');
+ expect(host.querySelector('#retificar-motivo-contagem')?.textContent).toBe('27 de 500 caracteres (mínimo 10).');
+ await act(async () => host.querySelector('form')!.requestSubmit());
+ expect(host.querySelector('#responsabilidade-form-error')?.textContent).toContain('Confirme');
+ expect(mocks.rect).not.toHaveBeenCalled();
+ await act(async () => host.querySelector<HTMLInputElement>('#retificar-confirmar')!.click());
+ await act(async () => host.querySelector('form')!.requestSubmit());
+ expect(mocks.rect).toHaveBeenCalledWith('synthetic', 'r1', { motivo: 'Lançamento na Pessoa errada' });
+ expect(host.textContent).toContain('Retificação registrada');
+ expect(mocks.list).toHaveBeenCalledTimes(2);
+});
+it('registra a correção opcional com os campos de atribuição, partindo do lançamento original', async () => {
+ mocks.caps.mockResolvedValue(abertas); mocks.rect.mockResolvedValue({ anulada: row, correcao });
+ await render(); await act(async () => button('Retificar').click());
+ changeText('#retificar-motivo', 'Lançamento na Pessoa errada');
+ await act(async () => host.querySelector<HTMLInputElement>('#retificar-com-correcao')!.click());
+ expect(host.querySelector<HTMLSelectElement>('#atribuir-setor')!.value).toBe('agenda');
+ expect(host.querySelector<HTMLInputElement>('#atribuir-inicio')!.value).toBe('2026-01-01');
+ await act(async () => host.querySelector('form')!.requestSubmit());
+ expect(host.querySelector('#responsabilidade-form-error')?.textContent).toContain('Selecione uma Pessoa ativa');
+ await act(async () => button('Pessoa sintética').click());
+ await act(async () => host.querySelector<HTMLInputElement>('#retificar-confirmar')!.click());
+ await act(async () => host.querySelector('form')!.requestSubmit());
+ expect(mocks.rect).toHaveBeenCalledTimes(1);
+ expect(mocks.rect).toHaveBeenCalledWith('synthetic', 'r1', { motivo: 'Lançamento na Pessoa errada', correcao: { pessoa_id: 'p1', setor: 'agenda', inicio: '2026-01-01', fim: null } });
+});
+it('preserva 409 e 422 do servidor sem anunciar sucesso nem repetir o envio', async () => {
+ mocks.caps.mockResolvedValue(abertas);
+ mocks.rect.mockRejectedValueOnce(new ApiError(409, 'Setor já possui responsável no período')).mockRejectedValueOnce(new ApiError(422, 'Fim deve ser posterior ao início'));
+ await render(); await act(async () => button('Retificar').click());
+ changeText('#retificar-motivo', 'Lançamento na Pessoa errada');
+ await act(async () => host.querySelector<HTMLInputElement>('#retificar-confirmar')!.click());
+ await act(async () => host.querySelector('form')!.requestSubmit());
+ expect(host.querySelector('[role="alert"]')?.textContent).toContain('Setor já possui');
+ await act(async () => host.querySelector('form')!.requestSubmit());
+ expect(host.querySelector('[role="alert"]')?.textContent).toContain('Fim deve ser posterior');
+ expect(mocks.rect).toHaveBeenCalledTimes(2); expect(host.textContent).not.toContain('Retificação registrada');
+ expect(mocks.list).toHaveBeenCalledTimes(1);
+});
+it('503 na retificação consulta capacidades de novo e não repete o POST', async () => {
+ mocks.caps.mockResolvedValueOnce(abertas).mockResolvedValueOnce({ escrita_habilitada: false, retificacao_disponivel: false });
+ mocks.rect.mockRejectedValue(new ApiError(503, 'O registro de responsabilidades ainda não foi habilitado. A consulta continua disponível.'));
+ await render(); await act(async () => button('Retificar').click());
+ changeText('#retificar-motivo', 'Lançamento na Pessoa errada');
+ await act(async () => host.querySelector<HTMLInputElement>('#retificar-confirmar')!.click());
+ await act(async () => host.querySelector('form')!.requestSubmit());
+ expect(mocks.caps).toHaveBeenCalledTimes(2);
+ expect(host.querySelector('#responsabilidade-form-error')?.textContent).toContain('ainda não foi habilitado');
+ expect(button('Confirmar retificação').disabled).toBe(true);
+ expect(host.textContent).toContain('Retificação de lançamento errado ainda não está disponível');
+ await act(async () => host.querySelector('form')!.requestSubmit());
+ expect(mocks.rect).toHaveBeenCalledTimes(1);
+});
+it('capacidade incoerente (retificação sem escrita) mantém Retificar desligado', async () => {
+ mocks.caps.mockResolvedValue({ escrita_habilitada: false, retificacao_disponivel: true });
+ await render();
+ expect(button('Retificar').disabled).toBe(true);
+ expect(button('Retificar').getAttribute('aria-describedby')).toBe('escrita-estado');
 });
