@@ -568,6 +568,37 @@ def test_history_only_admits_a_single_closing(api, lab):
     assert invalid.value.orig.pgcode == "23514"
 
 
+def test_schema_has_no_rectification_so_a_wrong_entry_keeps_its_period(api, lab):
+    """Caracteriza o limite físico do schema 20261021 (sem DDL nova).
+
+    Um lançamento errado não pode ser anulado: ocupa o período para sempre e
+    bloqueia o lançamento legítimo. Quando a retificação aprovada existir, este
+    teste deve mudar junto com a estrutura complementar.
+    """
+    past = {"inicio": (HOJE - timedelta(days=30)).isoformat(), "fim": (HOJE - timedelta(days=10)).isoformat()}
+    wrong = _assign(api, setor="agenda", **past)
+    assert wrong.status_code == 201, wrong.text
+    # O lançamento legítimo (outra Pessoa, mesmo setor e período) fica bloqueado.
+    assert _assign(api, pessoa_id=str(PESSOA_A2), setor="agenda", **past).status_code == 409
+    # Encerrar retroativamente é recusado; nenhuma rota anula ou corrige.
+    assert api.post(f"/responsabilidades/{wrong.json()['id']}/encerrar",
+                    json={"fim": (HOJE - timedelta(days=20)).isoformat()},
+                    headers=_auth("admin_a")).status_code == 422
+    assert api.post(f"/responsabilidades/{wrong.json()['id']}/retificar", json={},
+                    headers=_auth("admin_a")).status_code in (404, 405)
+    # Lançamento errado vigente: o menor encerramento possível ainda ocupa o 1º dia.
+    current = _assign(api, setor="consolidacao")
+    assert api.post(f"/responsabilidades/{current.json()['id']}/encerrar",
+                    json={"fim": (HOJE + timedelta(days=1)).isoformat()}, headers=_auth("admin_a")).status_code == 200
+    assert _assign(api, pessoa_id=str(PESSOA_A2), setor="consolidacao").status_code == 409
+    # Não há onde registrar anulação, motivo ou autor da retificação.
+    with lab["engine"].connect() as conn:
+        columns = set(conn.scalars(text(
+            "select column_name from information_schema.columns where table_name='responsabilidades_setor'")))
+    assert not columns & {"anulada_em", "anulada_por", "motivo", "retificada_por", "retifica_id"}
+    assert _rows(lab["engine"]) == 2
+
+
 def test_concurrent_overlapping_assignments_admit_only_one(lab):
     engine = lab["engine"]
     insert = text(
