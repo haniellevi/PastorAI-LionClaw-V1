@@ -111,7 +111,8 @@ export function ResponsabilidadesScreen() {
     } catch (err) {
       if (err instanceof SessionExpiredError) { expireSession(); return; }
       if (err instanceof ApiError && err.status === 403) { setDenied(true); setForm(null); }
-      if (err instanceof ApiError && err.status === 503) setEscrita('fechada');
+      // 503 não revela o motivo (guarda, proxy ou servidor fora): pergunta de novo ao servidor.
+      if (err instanceof ApiError && err.status === 503) { setEscrita('verificando'); setRecheck(v => v + 1); }
       setFormError(err instanceof Error ? err.message : 'Não foi possível salvar.');
     } finally { setSaving(false); }
   }

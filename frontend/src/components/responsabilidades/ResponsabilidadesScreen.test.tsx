@@ -92,6 +92,7 @@ it('enquanto verifica, ações ficam indisponíveis', async () => {
  expect(button('Nova atribuição').disabled).toBe(true);
 });
 it('se o servidor fechar a escrita durante o uso, preserva a mensagem real e bloqueia novas ações', async () => {
+ mocks.caps.mockResolvedValueOnce({ escrita_habilitada: true, retificacao_disponivel: false }).mockResolvedValueOnce({ escrita_habilitada: false, retificacao_disponivel: false });
  mocks.assign.mockRejectedValue(new ApiError(503, 'O registro de responsabilidades ainda não foi habilitado. A consulta continua disponível.'));
  await render(); await act(async () => button('Nova atribuição').click());
  await act(async () => button('Pessoa sintética').click());
@@ -102,6 +103,34 @@ it('se o servidor fechar a escrita durante o uso, preserva a mensagem real e blo
  expect(host.textContent).not.toContain('Atribuição registrada');
  expect(button('Atribuir').disabled).toBe(true); expect(button('Cancelar').disabled).toBe(false);
  await act(async () => host.querySelector('form')!.requestSubmit()); expect(mocks.assign).toHaveBeenCalledTimes(1);
+ // O estado vem da nova consulta ao servidor, não do texto do 503.
+ expect(mocks.caps).toHaveBeenCalledTimes(2);
+ expect(host.querySelector('#escrita-estado')?.textContent).toContain('ainda não foi habilitado');
+});
+it('503 genérico na escrita consulta o servidor de novo e, se a consulta falhar, fica não confirmado sem novo POST', async () => {
+ mocks.caps.mockResolvedValueOnce({ escrita_habilitada: true, retificacao_disponivel: false }).mockRejectedValueOnce(new ApiError(503, 'Não foi possível consultar responsabilidades.'));
+ mocks.assign.mockRejectedValue(new ApiError(503, 'Serviço temporariamente indisponível.'));
+ await render(); await act(async () => button('Nova atribuição').click());
+ await act(async () => button('Pessoa sintética').click());
+ await act(async () => host.querySelector('form')!.requestSubmit());
+ expect(host.querySelector('#responsabilidade-form-error')?.textContent).toContain('Serviço temporariamente indisponível');
+ expect(mocks.caps).toHaveBeenCalledTimes(2);
+ const estado = host.querySelector('#escrita-estado')?.textContent ?? '';
+ expect(estado).toContain('Não foi possível confirmar'); expect(estado).not.toContain('não foi habilitado');
+ expect(button('Verificar novamente')).toBeDefined();
+ expect(button('Atribuir').disabled).toBe(true); expect(button('Nova atribuição').disabled).toBe(true);
+ await act(async () => host.querySelector('form')!.requestSubmit());
+ expect(mocks.assign).toHaveBeenCalledTimes(1);
+});
+it('após 503 as ações ficam desligadas enquanto a nova consulta não responde', async () => {
+ mocks.caps.mockResolvedValueOnce({ escrita_habilitada: true, retificacao_disponivel: false }).mockImplementationOnce(() => new Promise(() => undefined));
+ mocks.end.mockRejectedValue(new ApiError(503, 'Serviço temporariamente indisponível.'));
+ await render(); await act(async () => button('Encerrar').click()); change('#encerrar-fim', '2026-10-21');
+ await act(async () => host.querySelector('form')!.requestSubmit());
+ expect(host.querySelector('#escrita-estado')?.textContent).toContain('Verificando');
+ expect(button('Confirmar encerramento').disabled).toBe(true); expect(button('Encerrar').disabled).toBe(true);
+ await act(async () => host.querySelector('form')!.requestSubmit());
+ expect(mocks.end).toHaveBeenCalledTimes(1);
 });
 it('403 nas capacidades nega o acesso como na listagem', async () => {
  mocks.caps.mockRejectedValue(new ApiError(403, 'Sem permissão'));
