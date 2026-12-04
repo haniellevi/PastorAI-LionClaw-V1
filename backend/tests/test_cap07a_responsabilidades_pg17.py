@@ -46,6 +46,7 @@ from tests.conftest_rls import rls_database_url  # noqa: F401
 pytestmark = pytest.mark.rls_integration
 
 TARGET = "20261021_100000_responsabilidades_setor.sql"
+COMPLEMENT = "20261204_120000_responsabilidades_retificacao.sql"
 HOJE = date(2026, 12, 4)
 
 CHURCH_A = uuid.UUID("aaaa0700-0000-0000-0000-000000000001")
@@ -140,7 +141,7 @@ def _disposable_database(rls_url: str, label: str) -> Iterator[tuple[Engine, str
         with engine.begin() as conn:
             conn.exec_driver_sql(_PREAMBLE)
         for file_name in migrate.migration_files():
-            if file_name != TARGET:
+            if file_name not in (TARGET, COMPLEMENT):
                 _apply(libpq, file_name)
         yield engine, libpq
     finally:
@@ -204,6 +205,8 @@ def lab(rls_database_url: str, request) -> Iterator[dict]:  # noqa: F811
             with engine.connect() as conn:
                 assert conn.scalar(text("select count(*) from responsabilidades_setor")) == 0
             _seed(engine)
+        # O código candidato exige o complemento de retificação, aplicado sozinho, depois.
+        _apply(libpq, COMPLEMENT)
         yield {"engine": engine, "libpq": libpq, "mode": request.param, "before": before}
 
 
@@ -286,6 +289,7 @@ def test_migration_ledger_catalog_and_preserved_data(lab):
     with engine.connect() as conn:
         names = conn.execute(text("select name from schema_migrations")).scalars().all()
         assert names.count(TARGET) == 1
+        assert names.count(COMPLEMENT) == 1
         assert sorted(names) == sorted(migrate.migration_files())
         owner, rls, force = conn.execute(text(
             "select pg_get_userbyid(relowner), relrowsecurity, relforcerowsecurity "
@@ -310,12 +314,15 @@ def test_migration_ledger_catalog_and_preserved_data(lab):
             "and grantee='authenticated' and privilege_type in ('INSERT','UPDATE') group by 1"
         )).all())
         assert columns == {
-            "INSERT": "atribuida_por,fim,igreja_id,inicio,pessoa_id,setor",
-            "UPDATE": "encerrada_em,encerrada_por,fim",
+            "INSERT": "atribuida_por,fim,igreja_id,inicio,pessoa_id,retifica_id,setor",
+            "UPDATE": "anulacao_motivo,anulada_por,encerrada_em,encerrada_por,fim",
         }
         for role in ("anon", "authenticated", "service_role"):
             assert conn.scalar(text(
                 "select has_function_privilege(:r, 'public.responsabilidade_preservar_historico()', 'EXECUTE')"
+            ), {"r": role}) is False
+            assert conn.scalar(text(
+                "select has_function_privilege(:r, 'public.responsabilidade_validar_insercao()', 'EXECUTE')"
             ), {"r": role}) is False
         assert conn.scalar(text("select count(*) from pg_extension where extname='btree_gist'")) == 1
     if lab["mode"] == "upgrade":
@@ -394,7 +401,7 @@ def test_closed_write_keeps_real_reads_and_writes_nothing(api, lab, monkeypatch)
 
     caps = api.get("/responsabilidades/capacidades", headers=_auth("admin_a"))
     assert caps.status_code == 200
-    assert caps.json() == {"escrita_habilitada": False, "retificacao_disponivel": False}
+    assert caps.json() == {"escrita_habilitada": False, "retificacao_disponivel": True}
     # Leitura legítima continua mostrando o dado real, sem inventar nada.
     listed = api.get("/responsabilidades", headers=_auth("admin_a"))
     assert [r["id"] for r in listed.json()] == [existing.json()["id"]]
@@ -566,37 +573,6 @@ def test_history_only_admits_a_single_closing(api, lab):
                 "values (:t, :p, 'agenda', :i, :i, :u)"
             ), {"t": CHURCH_A, "p": PESSOA_A2, "i": HOJE, "u": USERS["admin_a"][0]})
     assert invalid.value.orig.pgcode == "23514"
-
-
-def test_schema_has_no_rectification_so_a_wrong_entry_keeps_its_period(api, lab):
-    """Caracteriza o limite físico do schema 20261021 (sem DDL nova).
-
-    Um lançamento errado não pode ser anulado: ocupa o período para sempre e
-    bloqueia o lançamento legítimo. Quando a retificação aprovada existir, este
-    teste deve mudar junto com a estrutura complementar.
-    """
-    past = {"inicio": (HOJE - timedelta(days=30)).isoformat(), "fim": (HOJE - timedelta(days=10)).isoformat()}
-    wrong = _assign(api, setor="agenda", **past)
-    assert wrong.status_code == 201, wrong.text
-    # O lançamento legítimo (outra Pessoa, mesmo setor e período) fica bloqueado.
-    assert _assign(api, pessoa_id=str(PESSOA_A2), setor="agenda", **past).status_code == 409
-    # Encerrar retroativamente é recusado; nenhuma rota anula ou corrige.
-    assert api.post(f"/responsabilidades/{wrong.json()['id']}/encerrar",
-                    json={"fim": (HOJE - timedelta(days=20)).isoformat()},
-                    headers=_auth("admin_a")).status_code == 422
-    assert api.post(f"/responsabilidades/{wrong.json()['id']}/retificar", json={},
-                    headers=_auth("admin_a")).status_code in (404, 405)
-    # Lançamento errado vigente: o menor encerramento possível ainda ocupa o 1º dia.
-    current = _assign(api, setor="consolidacao")
-    assert api.post(f"/responsabilidades/{current.json()['id']}/encerrar",
-                    json={"fim": (HOJE + timedelta(days=1)).isoformat()}, headers=_auth("admin_a")).status_code == 200
-    assert _assign(api, pessoa_id=str(PESSOA_A2), setor="consolidacao").status_code == 409
-    # Não há onde registrar anulação, motivo ou autor da retificação.
-    with lab["engine"].connect() as conn:
-        columns = set(conn.scalars(text(
-            "select column_name from information_schema.columns where table_name='responsabilidades_setor'")))
-    assert not columns & {"anulada_em", "anulada_por", "motivo", "retificada_por", "retifica_id"}
-    assert _rows(lab["engine"]) == 2
 
 
 def test_concurrent_overlapping_assignments_admit_only_one(lab):

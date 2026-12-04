@@ -1,10 +1,10 @@
 """Gestão web sensível de responsabilidade; nenhum caller WhatsApp."""
 from datetime import date
-from typing import Literal
+from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, StringConstraints
 from sqlalchemy.orm import Session
 from app.config import get_settings
 from app.db.session import get_db
@@ -27,6 +27,13 @@ class AtribuicaoInput(BaseModel):
 class EncerramentoInput(BaseModel):
     model_config = ConfigDict(extra='forbid')
     fim: date
+
+
+class RetificacaoInput(BaseModel):
+    """Anulação auditada; hora e autor vêm do servidor, nunca do cliente."""
+    model_config = ConfigDict(extra='forbid')
+    motivo: Annotated[str, StringConstraints(strip_whitespace=True, min_length=10, max_length=500)]
+    correcao: AtribuicaoInput | None = None
 
 
 ESCRITA_FECHADA = ('O registro de responsabilidades ainda não foi habilitado. '
@@ -72,5 +79,14 @@ def encerrar(responsabilidade_id: UUID, payload: EncerramentoInput,
              db: Session = Depends(get_db), user: CurrentUser = Depends(require_role(['pastor']))):
     _exigir_escrita_habilitada()
     result = service.encerrar(db,user,responsabilidade_id,payload.fim)
+    db.commit()
+    return result
+
+
+@router.post('/{responsabilidade_id}/retificar')
+def retificar(responsabilidade_id: UUID, payload: RetificacaoInput,
+              db: Session = Depends(get_db), user: CurrentUser = Depends(require_role(['pastor']))):
+    _exigir_escrita_habilitada()
+    result = service.retificar(db,user,responsabilidade_id,payload.motivo,payload.correcao)
     db.commit()
     return result
