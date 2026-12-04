@@ -14,6 +14,9 @@ import {
   canSee,
   CENTRAL_ONLY,
   CENTRAL_ROLE,
+  INBOX_ROLES,
+  INBOX_SCREEN,
+  isInboxEligibleRole,
   type PermissionMatrix,
 } from "./permissions";
 import type { Role } from "./roles";
@@ -159,4 +162,73 @@ it("CD restringe concessões legadas e permite coordenação/responsável", () =
   expect(canSee("capacitacao", ["pastor"])).toBe(true);
   expect(canSee("capacitacao", ["operador"], { operador: ["capacitacao"] })).toBe(false);
   expect(canSee("capacitacao", ["lider_g12"], { lider_g12: ["capacitacao"] })).toBe(false);
+});
+
+describe("B3 — Conversas (inbox) restrita aos papéis fixos de atendimento", () => {
+  const NAO_ELEGIVEIS: Role[] = ["lider_mult", "membro"];
+
+  it("declara INBOX_SCREEN e exatamente os 5 papéis fixos do backend", () => {
+    expect(INBOX_SCREEN).toBe("inbox");
+    expect([...INBOX_ROLES].sort()).toEqual(
+      ["lider_celula", "lider_consol", "lider_g12", "operador", "pastor"].sort(),
+    );
+    for (const role of INBOX_ROLES) {
+      expect(isInboxEligibleRole(role)).toBe(true);
+    }
+    for (const role of NAO_ELEGIVEIS) {
+      expect(isInboxEligibleRole(role)).toBe(false);
+    }
+    expect(isInboxEligibleRole("admin")).toBe(false);
+  });
+
+  it.each(NAO_ELEGIVEIS)("matriz persistida não concede inbox a papel não elegível (%s)", (papel) => {
+    const matrix: PermissionMatrix = { [papel]: ["dashboard", "inbox", "calendario"] };
+    expect(canSee("inbox", [papel], matrix)).toBe(false);
+    expect(allowedScreens([papel], matrix)).not.toContain("inbox");
+    expect(allowedScreens([papel], matrix)).toContain("calendario");
+  });
+
+  it("somar papéis não elegíveis com concessão legada não desbloqueia inbox", () => {
+    const matrix: PermissionMatrix = {
+      membro: ["dashboard", "inbox"],
+      lider_mult: ["dashboard", "inbox", "g12"],
+    };
+    expect(canSee("inbox", ["membro", "lider_mult"], matrix)).toBe(false);
+    expect(allowedScreens(["membro", "lider_mult"], matrix)).toContain("g12");
+  });
+
+  it("papel fixo elegível pode ter Conversas removida e reconcedida", () => {
+    for (const role of INBOX_ROLES) {
+      expect(canSee("inbox", [role])).toBe(true);
+      expect(canSee("inbox", [role], { [role]: ["dashboard"] })).toBe(false);
+      expect(canSee("inbox", [role], { [role]: ["dashboard", "inbox"] })).toBe(true);
+    }
+  });
+
+  it("modelagem multipapel filtra por papel sem pegar carona nem ampliar acesso", () => {
+    const semInboxNoFixo: PermissionMatrix = {
+      operador: ["dashboard", "ganhar"],
+      membro: ["dashboard", "inbox"],
+    };
+    expect(canSee("inbox", ["membro", "operador"], semInboxNoFixo)).toBe(false);
+    expect(canSee("inbox", ["operador", "membro"], semInboxNoFixo)).toBe(false);
+
+    const semInboxNoPastor: PermissionMatrix = {
+      pastor: ["dashboard"],
+      lider_mult: ["dashboard", "inbox"],
+    };
+    expect(canSee("inbox", ["pastor", "lider_mult"], semInboxNoPastor)).toBe(false);
+
+    const comInboxNoFixo: PermissionMatrix = {
+      operador: ["dashboard", "inbox"],
+      membro: ["dashboard"],
+    };
+    expect(canSee("inbox", ["membro", "operador"], comInboxNoFixo)).toBe(true);
+    expect(canSee("inbox", ["operador", "membro"], comInboxNoFixo)).toBe(true);
+  });
+
+  it("admin mantém acesso implícito mesmo com matriz restritiva", () => {
+    expect(canSee("inbox", ["admin"], { membro: [] })).toBe(true);
+    expect(canSee("inbox", ["admin", "membro"], { membro: [] })).toBe(true);
+  });
 });

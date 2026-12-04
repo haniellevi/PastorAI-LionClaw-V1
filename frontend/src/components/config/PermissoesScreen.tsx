@@ -13,9 +13,10 @@ import "@/components/config/administration-ux-v2.css";
  * Regras refletidas na UI (garantidas no backend):
  *  - `admin` tem acesso total e não participa da matriz (não é linha editável);
  *  - `dashboard` é garantido a TODO papel — a coluna é travada (não editável);
+ *  - `inbox` (Conversas) fica travada para papéis fora de `INBOX_ROLES` (B3);
  *  - telas Central-only ficam travadas para papéis diferentes de `pastor`.
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 
 import { SessionExpiredError } from "@/lib/api";
 import { useAuth } from "@/lib/auth-context";
@@ -23,8 +24,11 @@ import { ApiError } from "@/lib/dashboard-api";
 import { Icon } from "@/lib/icons";
 import {
   CENTRAL_ROLE,
+  INBOX_SCREEN,
   isCentralOnlyScreen,
+  isInboxEligibleRole,
   MENU_SCREENS,
+  sanitizeInboxPermissions,
   type PermissionMatrix,
 } from "@/lib/permissions";
 import { usePermissions } from "@/lib/permissions-context";
@@ -69,11 +73,14 @@ function toDraft(matrix: PermissionMatrix): Record<string, Set<string>> {
   return draft;
 }
 
-/** Converte o draft de volta para PermissionMatrix (arrays). */
+/** Converte o draft de volta para PermissionMatrix (arrays), garantindo A1. */
 function fromDraft(draft: Record<string, Set<string>>): PermissionMatrix {
   const matrix: PermissionMatrix = {};
   for (const role of EDITABLE_ROLES) {
-    matrix[role] = Array.from(draft[role] ?? []);
+    const screens = Array.from(draft[role] ?? []);
+    matrix[role] = isInboxEligibleRole(role)
+      ? screens
+      : screens.filter((screen) => screen !== INBOX_SCREEN);
   }
   return matrix;
 }
@@ -89,6 +96,30 @@ function sameMatrix(a: PermissionMatrix, b: PermissionMatrix): boolean {
   return true;
 }
 
+/**
+ * Compara a matriz retornada pelo servidor com o rascunho submetido nas telas
+ * editáveis (ignorando `dashboard`, que o backend garante automaticamente).
+ */
+function sameSubmittedPermissions(persisted: PermissionMatrix, submitted: PermissionMatrix): boolean {
+  for (const role of EDITABLE_ROLES) {
+    const sp = new Set((persisted[role] ?? []).filter((s) => s !== "dashboard"));
+    const ss = new Set((submitted[role] ?? []).filter((s) => s !== "dashboard"));
+    if (sp.size !== ss.size) return false;
+    for (const s of sp) if (!ss.has(s)) return false;
+  }
+  return true;
+}
+
+function isScreenLocked(role: Exclude<Role, "admin">, screen: string): boolean {
+  return (
+    screen === "dashboard" ||
+    (role !== CENTRAL_ROLE && isCentralOnlyScreen(screen)) ||
+    (screen === INBOX_SCREEN && !isInboxEligibleRole(role))
+  );
+}
+
+const INBOX_LOCK_TEXT = "Restrito aos papéis de atendimento";
+
 export function PermissoesScreen() {
   const { token, expireSession } = useAuth();
   const { setMatrix } = usePermissions();
@@ -100,6 +131,8 @@ export function PermissoesScreen() {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [selectedRole, setSelectedRole] = useState<Exclude<Role, "admin">>(EDITABLE_ROLES[0] ?? "pastor");
+  const lockHintId = useId();
+  const desktopInboxHintId = `${lockHintId}-desktop-inbox-lock`;
 
   const [toast, setToast] = useState<Toast | null>(null);
   const toastTimer = useRef<number | null>(null);
@@ -132,7 +165,7 @@ export function PermissoesScreen() {
       if (mode === "initial") setLoading(true);
       setError(null);
       try {
-        const matrix = await fetchPermissions(token);
+        const matrix = sanitizeInboxPermissions(await fetchPermissions(token));
         setSaved(matrix);
         setDraft(toDraft(matrix));
         setMatrix(matrix); // publica a fonte de verdade no menu/dashboard
@@ -154,6 +187,7 @@ export function PermissoesScreen() {
   }, [load]);
 
   const toggle = useCallback((role: string, screen: string, on: boolean) => {
+    if (isScreenLocked(role as Exclude<Role, "admin">, screen)) return;
     setDraft((prev) => {
       const next: Record<string, Set<string>> = {};
       for (const r of EDITABLE_ROLES) next[r] = new Set(prev[r] ?? []);
@@ -166,6 +200,7 @@ export function PermissoesScreen() {
   const draftMatrix = useMemo(() => fromDraft(draft), [draft]);
   const dirty = useMemo(() => !sameMatrix(draftMatrix, saved), [draftMatrix, saved]);
   const changes = EDITABLE_ROLES.flatMap((role) => MENU_SCREENS.flatMap((screen) => {
+    if (isScreenLocked(role, screen)) return [];
     const before = saved[role]?.includes(screen) ?? false;
     const after = draft[role]?.has(screen) ?? false;
     return before === after ? [] : [`${ROLE_DEFS[role].label}: ${after ? "liberar" : "remover"} ${SCREEN_LABEL[screen] ?? screen}`];
@@ -220,11 +255,20 @@ export function PermissoesScreen() {
     setSaving(true);
     setError(null);
     try {
-      const persisted = await savePermissions(token, draftMatrix);
-      setSaved(persisted);
-      setDraft(toDraft(persisted));
-      setMatrix(persisted); // menu/dashboard refletem em tempo real após salvar
-      flashToast({ kind: "ok", text: "Permissões salvas — menu atualizado." });
+      const persistedRaw = await savePermissions(token, draftMatrix);
+      const effective = sanitizeInboxPermissions(persistedRaw);
+      const serverAdjusted = !sameSubmittedPermissions(persistedRaw, draftMatrix);
+      setSaved(effective);
+      setDraft(toDraft(effective));
+      setMatrix(effective); // menu/dashboard refletem a matriz efetiva retornada pelo servidor
+      flashToast(
+        serverAdjusted
+          ? {
+              kind: "err",
+              text: "Algumas concessões não são permitidas e foram ignoradas; o servidor ajustou a matriz para o estado efetivo.",
+            }
+          : { kind: "ok", text: "Permissões salvas — menu atualizado." },
+      );
     } catch (err) {
       if (handleSessionError(err)) return;
       flashToast({
@@ -284,8 +328,10 @@ export function PermissoesScreen() {
         <p className="perm-cap">
           Marque as telas liberadas para cada papel. As mudanças valem no menu
           assim que você salvar. <strong>Administrador</strong> tem acesso total
-          e não é editável. Papéis acumulados somam os acessos; as ações continuam
-          sujeitas à autorização do servidor.
+          e não é editável. <strong>Conversas</strong> só pode ser liberada aos
+          papéis de atendimento (Pastor, Líder G12, Líder de Consolidação, Líder
+          de Célula e Operador). Papéis acumulados somam os acessos; as ações
+          continuam sujeitas à autorização do servidor.
         </p>
 
         {showSkeleton ? (
@@ -313,20 +359,45 @@ export function PermissoesScreen() {
               <legend className="panel-title">Acessos desta responsabilidade</legend>
               {MENU_SCREENS.map((screen) => {
                 const label = SCREEN_LABEL[screen] ?? screen;
-                const locked = screen === "dashboard" || (selectedRole !== CENTRAL_ROLE && isCentralOnlyScreen(screen));
-                return <label className="perm-access-row" key={screen}>
-                  <span>{label}</span>
-                  {locked ? <span className="sub">{screen === "dashboard" ? "Garantido" : "Restrito a pastor/admin"}</span>
-                    : <input type="checkbox" checked={draft[selectedRole]?.has(screen) ?? false} disabled={saving}
+                const centralLocked = selectedRole !== CENTRAL_ROLE && isCentralOnlyScreen(screen);
+                const inboxLocked = screen === INBOX_SCREEN && !isInboxEligibleRole(selectedRole);
+                if (screen === "dashboard" || centralLocked) {
+                  return (
+                    <label className="perm-access-row" key={screen}>
+                      <span>{label}</span>
+                      <span className="sub">
+                        {screen === "dashboard" ? "Garantido" : "Restrito a pastor/admin"}
+                      </span>
+                    </label>
+                  );
+                }
+                if (inboxLocked) {
+                  return (
+                    <div className="perm-access-row" key={screen} title={INBOX_LOCK_TEXT}>
+                      <span>{label}</span>
+                      <span className="sub">{INBOX_LOCK_TEXT}</span>
+                    </div>
+                  );
+                }
+                return (
+                  <label className="perm-access-row" key={screen}>
+                    <span>{label}</span>
+                    <input
+                      type="checkbox"
+                      checked={draft[selectedRole]?.has(screen) ?? false}
+                      disabled={saving}
                       aria-label={`${ROLE_DEFS[selectedRole].label} vê ${label}`}
-                      onChange={(event) => toggle(selectedRole, screen, event.target.checked)} />}
-                </label>;
+                      onChange={(event) => toggle(selectedRole, screen, event.target.checked)}
+                    />
+                  </label>
+                );
               })}
             </fieldset>
           </div>
-          <div className="perm-wrap perm-desktop" tabIndex={0} role="region" aria-label="Matriz de acessos por papel">
+          <div className="perm-desktop">
+          <div className="perm-wrap" tabIndex={0} role="region" aria-label="Matriz de acessos por papel">
             <table className="perm-table">
-              <caption className="sr-only">Telas liberadas por papel. Hoje é garantido; áreas centrais continuam restritas.</caption>
+              <caption className="sr-only">Telas liberadas por papel. Hoje é garantido; áreas centrais continuam restritas e Conversas é restrita aos papéis de atendimento (Pastor, Líder G12, Líder de Consolidação, Líder de Célula e Operador).</caption>
               <thead>
                 <tr>
                   <th scope="col">Papel</th>
@@ -362,8 +433,22 @@ export function PermissoesScreen() {
                           </td>
                         );
                       }
-                      const on = draft[role]?.has(screen) ?? false;
                       const label = SCREEN_LABEL[screen] ?? screen;
+                      if (screen === INBOX_SCREEN && !isInboxEligibleRole(role)) {
+                        return (
+                          <td
+                            key={screen}
+                            className="locked"
+                            title={INBOX_LOCK_TEXT}
+                          >
+                            <span>
+                              Indisponível
+                              <span className="sr-only"> — {INBOX_LOCK_TEXT}</span>
+                            </span>
+                          </td>
+                        );
+                      }
+                      const on = draft[role]?.has(screen) ?? false;
                       return (
                         <td key={screen}>
                           <input
@@ -381,6 +466,10 @@ export function PermissoesScreen() {
               </tbody>
             </table>
           </div>
+          <p id={desktopInboxHintId} className="perm-cap perm-lock-legend">
+            Conversas: <strong>{INBOX_LOCK_TEXT}</strong> (Pastor, Líder G12, Líder de Consolidação, Líder de Célula e Operador).
+          </p>
+          </div>
           </>
         ) : null}
         {dirty ? (
@@ -396,7 +485,10 @@ export function PermissoesScreen() {
       </div>
 
       {toast ? (
-        <div className={`toast ${toast.kind}`} role="status">
+        <div
+          className={`toast ${toast.kind}`}
+          role={toast.kind === "err" ? "alert" : "status"}
+        >
           <Icon name={toast.kind === "ok" ? "check" : "alert"} />
           <span>{toast.text}</span>
         </div>

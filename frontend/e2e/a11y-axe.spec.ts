@@ -134,6 +134,15 @@ test("telas principais atendem WCAG 2.1 A e AA", async ({ page, request }, testI
       ready: () => expect(page.getByRole("main").getByText("Admin E2E", { exact: true })).toBeVisible(),
     },
     {
+      id: "permissoes",
+      path: "/gestao/#permissoes",
+      heading: page.getByRole("heading", { name: "Permissões por papel", exact: true }),
+      ready: async () => {
+        await expect(page.getByRole("checkbox", { name: "Membro vê Conversas", exact: true })).toHaveCount(0);
+        await expect(page.locator(".perm-desktop").getByText("Indisponível").first()).toBeVisible();
+      },
+    },
+    {
       id: "agenda",
       path: "/#calendario",
       heading: page.locator(".agenda .screen-head h2"),

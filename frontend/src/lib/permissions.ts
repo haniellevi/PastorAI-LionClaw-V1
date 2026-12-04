@@ -61,6 +61,21 @@ export const CENTRAL_ONLY = ["central-celula", "relatorios", "responsabilidades"
 /** Papel que enxerga as telas CENTRAL_ONLY (espelha CENTRAL_ROLE do backend). */
 export const CENTRAL_ROLE = "pastor";
 
+/**
+ * Decisão B3 (12/11/2026): Conversas (inbox) só existe para os papéis FIXOS
+ * de atendimento (espelha INBOX_ROLES de `backend/app/domain/conversations.py`;
+ * `admin` tem acesso implícito). A matriz pode remover de um papel fixo, mas
+ * nunca conceder a papel não elegível — sem ampliar visibilidade ou acesso.
+ */
+export const INBOX_SCREEN = "inbox";
+export const INBOX_ROLES = [
+  "pastor",
+  "lider_g12",
+  "lider_consol",
+  "lider_celula",
+  "operador",
+] as const satisfies readonly Exclude<Role, "admin">[];
+
 export const ALL_SCREENS: readonly string[] = [
   ...MENU_SCREENS,
   ...LEGACY,
@@ -71,10 +86,32 @@ export const ALL_SCREENS: readonly string[] = [
 
 const ADMIN_ONLY_SET = new Set<string>(ADMIN_ONLY);
 const CENTRAL_ONLY_SET = new Set<string>(CENTRAL_ONLY);
+const INBOX_ROLE_SET = new Set<string>(INBOX_ROLES);
 
 /** True para telas exclusivas da Central (pastor/admin), mesmo contra matriz legada. */
 export function isCentralOnlyScreen(screenId: string): boolean {
   return CENTRAL_ONLY_SET.has(screenId);
+}
+
+/** True quando o papel pertence aos papéis fixos elegíveis à Inbox (B3). */
+export function isInboxEligibleRole(role: Role): boolean {
+  return INBOX_ROLE_SET.has(role);
+}
+
+/** Remove concessões legadas de `inbox` em papéis não elegíveis na matriz. */
+export function sanitizeInboxPermissions(
+  matrix: PermissionMatrix,
+): PermissionMatrix {
+  const sanitized: PermissionMatrix = {};
+  for (const [role, screens] of Object.entries(matrix) as Array<
+    [Exclude<Role, "admin">, readonly string[] | undefined]
+  >) {
+    if (!screens) continue;
+    sanitized[role] = isInboxEligibleRole(role)
+      ? [...screens]
+      : screens.filter((screen) => screen !== INBOX_SCREEN);
+  }
+  return sanitized;
 }
 
 /**
@@ -187,6 +224,8 @@ export function allowedScreens(
     const isCentral = role === CENTRAL_ROLE;
 
     for (const screen of perms[role] ?? []) {
+      // B3: Conversas (inbox) só pode ser concedida por papel fixo elegível.
+      if (screen === INBOX_SCREEN && !isInboxEligibleRole(role)) continue;
       // Só o papel `pastor` pode contribuir com uma tela Central-only.
       if (!isCentral && CENTRAL_ONLY_SET.has(screen)) continue;
       if (["universidade-vida", "capacitacao"].includes(screen) && !["pastor", "lider_consol"].includes(role)) continue;
