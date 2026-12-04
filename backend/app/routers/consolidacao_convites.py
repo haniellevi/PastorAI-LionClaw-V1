@@ -20,7 +20,7 @@ from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel
-from sqlalchemy import and_, or_, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -50,7 +50,7 @@ from app.services.consolidacao_convites import (
 PAGE_SIZE = 50
 _PG_UNIQUE_VIOLATION = "23505"
 # Leitura: coordenação (CONSOLIDATION_ROLES, admin implícito) + líderes com
-# escopo de pipeline. lider_g12 é amplo; lider_celula é restrito.
+# escopo de pipeline, limitados às próprias responsabilidades e convites válidos.
 _READ_ROLES = [*CONSOLIDATION_ROLES, "lider_g12", "lider_celula"]
 
 InvitationStatus = Literal[
@@ -272,6 +272,31 @@ def list_convites(
         .order_by(Consolidacao.id)
         .limit(PAGE_SIZE + 1)
     )
+    if not coordenacao:
+        # Contrato 291e457b §2.3: líder que não é coordenação lê SÓ as
+        # consolidações do próprio escopo em que já é o responsável ou em que
+        # tem convite `atribuida` efetivamente válido para si (mesmas regras da
+        # projeção: não anterior ao marco, no prazo, responsável inalterado).
+        me = uuid.UUID(current_user.app_user_id)
+        convite_valido_para_mim = (
+            select(ConsolidacaoConvite.id)
+            .where(
+                ConsolidacaoConvite.igreja_id == igreja_id,
+                ConsolidacaoConvite.consolidacao_id == Consolidacao.id,
+                ConsolidacaoConvite.responsavel_id == me,
+                ConsolidacaoConvite.status == STATUS_PENDENTE,
+                ConsolidacaoConvite.criada_em >= marco,
+                ConsolidacaoConvite.prazo_aceite > func.clock_timestamp(),
+                ConsolidacaoConvite.responsavel_anterior_id.is_not_distinct_from(
+                    Consolidacao.responsavel_id
+                ),
+            )
+            .correlate(Consolidacao)
+            .exists()
+        )
+        stmt = stmt.where(
+            or_(Consolidacao.responsavel_id == me, convite_valido_para_mim)
+        )
     if after is not None:
         stmt = stmt.where(Consolidacao.id > after)
     rows = db.execute(stmt).all()

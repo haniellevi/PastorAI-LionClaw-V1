@@ -459,8 +459,8 @@ def _ids(page) -> set[str]:
     return {item["id"] for item in page["items"]}
 
 
-def test_leitura_por_papel_escopo_paginacao_e_projecao_sem_gravar(env, monkeypatch) -> None:
-    for user in (U_PASTOR, U_CONSOL, U_G12):
+def test_coordenacao_le_a_igreja_paginacao_e_projecao_sem_gravar(env, monkeypatch) -> None:
+    for user in (U_PASTOR, U_CONSOL):
         response = _list(env, user)
         assert response.status_code == 200, response.text
         assert _ids(response.json()) == {str(K1), str(K2)}  # K3 concluída fica fora
@@ -475,8 +475,6 @@ def test_leitura_por_papel_escopo_paginacao_e_projecao_sem_gravar(env, monkeypat
         "tiposNecessarios": ["fonovisita"],
         "prazoConexao": None,
     }
-    assert _ids(_list(env, U_CEL).json()) == {str(K1)}  # só o próprio escopo
-    assert _list(env, U_CEL2).json() == {"items": [], "nextCursor": None}
     assert _list(env, U_MEMBRO).status_code == 403
     assert _ids(_list(env, U_ADMIN_B).json()) == {str(K_B)}  # igreja B isolada
     assert env.client.get(
@@ -499,17 +497,72 @@ def test_leitura_por_papel_escopo_paginacao_e_projecao_sem_gravar(env, monkeypat
     by_id = {i["id"]: i for i in _list(env, U_PASTOR).json()["items"]}
     assert by_id[str(K1)]["convite"]["status"] == "obsoleta"
     assert by_id[str(K2)]["convite"]["status"] == "expirada"
-    # destinatário só vê o próprio convite; GET nunca grava
-    cel_items = _list(env, U_CEL).json()["items"]
-    assert [i["id"] for i in cel_items] == [str(K1)]
-    assert cel_items[0]["convite"]["id"] == str(antigo)
-    assert cel_items[0]["convite"]["status"] == "obsoleta"
-    g12 = {i["id"]: i["convite"] for i in _list(env, U_G12).json()["items"]}
-    assert g12[str(K1)] is None  # convite de outra pessoa não aparece
-    assert g12[str(K2)]["id"] == str(vencido)
-    assert g12[str(K2)]["status"] == "expirada"
+    assert _row(env, antigo)[0] == "atribuida"  # GET nunca grava
+    assert _row(env, vencido)[0] == "atribuida"
+
+
+_VAZIA = {"items": [], "nextCursor": None}
+
+
+def test_lider_ve_so_responsabilidade_ou_convite_valido_dentro_do_escopo(
+    env, monkeypatch
+) -> None:
+    # Sem responsabilidade nem convite: nada, mesmo com escopo amplo (g12).
+    for user in (U_G12, U_CEL, U_CEL2):
+        response = _list(env, user)
+        assert response.status_code == 200, response.text
+        assert response.json() == _VAZIA
+
+    now = _db_now(env)
+    env.key.ativo_desde = (now - dt.timedelta(hours=72)).isoformat()
+    # Convites que não valem (anterior ao marco / vencido) não dão leitura.
+    antigo = _insert_pending(env, K1, U_CEL, now - dt.timedelta(hours=100))
+    vencido = _insert_pending(env, K2, U_G12, now - dt.timedelta(hours=30))
+    assert _list(env, U_CEL).json() == _VAZIA
+    assert _list(env, U_G12).json() == _VAZIA
     assert _row(env, antigo)[0] == "atribuida"
     assert _row(env, vencido)[0] == "atribuida"
+
+    # Convite válido: só o destinatário passa a ver aquela linha.
+    convite = _invite(env, U_PASTOR, K1, U_CEL).json()
+    cel = _list(env, U_CEL).json()
+    assert [i["id"] for i in cel["items"]] == [str(K1)]
+    assert cel["items"][0]["convite"]["id"] == convite["id"]
+    assert cel["items"][0]["convite"]["status"] == "atribuida"
+    assert cel["items"][0]["responsavelId"] is None
+    assert _list(env, U_G12).json() == _VAZIA
+    assert _list(env, U_CEL2).json() == _VAZIA
+    # Recusado: a leitura acaba.
+    assert _answer(env, U_CEL, K1, convite["id"], False).json()["status"] == "recusada"
+    assert _list(env, U_CEL).json() == _VAZIA
+
+    # Responsável vê a própria linha, e só ela.
+    env.sql("update consolidacoes set responsavel_id = :u where id = :k", {"u": U_G12, "k": K2})
+    g12 = _list(env, U_G12).json()
+    assert [i["id"] for i in g12["items"]] == [str(K2)]
+    assert g12["items"][0]["responsavelId"] == str(U_G12)
+
+    # Responsável fora do próprio escopo continua sem leitura.
+    env.sql("update consolidacoes set responsavel_id = :u where id = :k", {"u": U_CEL2, "k": K1})
+    assert _list(env, U_CEL2).json() == _VAZIA
+
+    # Convite superado (responsável mudou depois do convite) não dá leitura.
+    superado = _invite(env, U_PASTOR, K1, U_CEL).json()
+    assert [i["id"] for i in _list(env, U_CEL).json()["items"]] == [str(K1)]
+    env.sql("update consolidacoes set responsavel_id = :u where id = :k", {"u": U_CONSOL, "k": K1})
+    assert _list(env, U_CEL).json() == _VAZIA
+    assert _row(env, superado["id"])[0] == "atribuida"  # GET nunca grava
+
+    # Paginação estável também para o líder.
+    env.sql("update consolidacoes set responsavel_id = :u where id = :k", {"u": U_G12, "k": K1})
+    monkeypatch.setattr(convites_router, "PAGE_SIZE", 1)
+    first = _list(env, U_G12).json()
+    assert [i["id"] for i in first["items"]] == [str(K1)]
+    assert first["nextCursor"] == str(K1)
+    second = _list(env, U_G12, after=first["nextCursor"]).json()
+    assert [i["id"] for i in second["items"]] == [str(K2)]
+    assert second["nextCursor"] is None
+    assert _list(env, U_CEL).json() == _VAZIA
 
 
 def test_convite_idempotente_substituicao_aceite_e_advance_stage(env) -> None:
