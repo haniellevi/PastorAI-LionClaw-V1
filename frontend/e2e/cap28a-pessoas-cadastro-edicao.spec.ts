@@ -45,7 +45,8 @@ async function json(route: Route, status: number, body: unknown) {
  * Semântica do PATCH para campo opcional enviado como null explícito:
  *  - "publicado": base publicada (5d1c8ba0/6686fafc) — `if payload.email is not None`,
  *    ou seja, null é IGNORADO e o valor antigo permanece;
- *  - "candidato-8504e4d6": backend candidato em revisão, NÃO publicado — campo
+ *  - "candidato-8504e4d6": backend candidato (8504e4d6; final 0354872d só ajusta
+ *    colisão de telefone, sem mudar esta semântica), NÃO publicado — campo
  *    presente em model_fields_set é gravado, então null LIMPA o valor.
  * Ambos são mocks; nenhum simula o backend real.
  */
@@ -304,7 +305,9 @@ for (const patchSemantics of ["publicado", "candidato-8504e4d6"] as const) {
   });
 }
 
-test("CAP28a: papel não elegível (pastor sem admin) não alcança cadastro/edição de Pessoas", async ({ page }) => {
+// Gate de UI: prova só que o painel Pessoas (admin-only no frontend) não é
+// alcançado; não afirma que o backend proíbe POST /contacts para pastor.
+test("CAP28a: papel não elegível (pastor sem admin) não alcança o painel Pessoas (gate UI)", async ({ page }) => {
   const safety = await armBrowserSafety(page);
   const contract = await contactsContract(page);
   await page.route(`${API_URL}/auth/**`, async (route) => {
