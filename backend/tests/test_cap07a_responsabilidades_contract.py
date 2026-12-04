@@ -73,6 +73,9 @@ def test_create_app_registers_the_three_routes_consumed_by_the_ui():
     assert ("GET", "/responsabilidades") in routes
     assert ("POST", "/responsabilidades") in routes
     assert ("POST", "/responsabilidades/{responsabilidade_id}/encerrar") in routes
+    assert ("GET", "/responsabilidades/capacidades") in routes
+    # Retificação ainda não existe como rota: depende de estrutura não aprovada.
+    assert not any(p.endswith("/retificar") for _, p in routes)
     # Sem rota de exclusão ou edição livre: o histórico só admite encerramento.
     assert not {
         (m, p) for m, p in routes
@@ -123,6 +126,68 @@ def test_closing_payload_is_strict(client_as, body):
 )
 def test_list_query_is_bounded(client_as, params):
     assert client_as("admin").get("/responsabilidades", params=params).status_code == 422
+
+
+def test_write_capability_is_closed_by_default():
+    from app.config import Settings
+
+    assert Settings.model_fields["responsabilidades_escrita_enabled"].default is False
+
+
+@pytest.fixture()
+def escrita(monkeypatch):
+    from app.config import get_settings
+
+    def _set(value: bool) -> None:
+        monkeypatch.setattr(get_settings(), "responsabilidades_escrita_enabled", value)
+
+    return _set
+
+
+@pytest.mark.parametrize("role", ["admin", "pastor"])
+def test_closed_writes_answer_503_without_touching_the_database(client_as, escrita, role):
+    escrita(False)
+    client = client_as(role)
+    created = client.post(
+        "/responsabilidades",
+        json={"pessoa_id": PESSOA, "setor": "agenda", "inicio": "2026-12-10", "fim": None},
+    )
+    closed = client.post(f"/responsabilidades/{uuid4()}/encerrar", json={"fim": "2026-12-20"})
+    for response in (created, closed):
+        assert response.status_code == 503
+        assert response.json()["detail"] == (
+            "O registro de responsabilidades ainda não foi habilitado. "
+            "A consulta continua disponível."
+        )
+
+
+def test_closed_writes_still_validate_and_authorize_first(client_as, escrita):
+    escrita(False)
+    # Papel fora de admin/pastor continua 403 e payload inválido continua 422.
+    assert client_as("membro").post(
+        "/responsabilidades",
+        json={"pessoa_id": PESSOA, "setor": "agenda", "inicio": "2026-12-10", "fim": None},
+    ).status_code == 403
+    assert client_as("admin").post(
+        "/responsabilidades", json={"pessoa_id": PESSOA, "setor": "qualquer", "inicio": "2026-12-10"}
+    ).status_code == 422
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_capabilities_report_the_server_state(monkeypatch, client_as, escrita, enabled):
+    from app.services import responsabilidades as service
+
+    escrita(enabled)
+    seen = []
+    monkeypatch.setattr(service, "_autor", lambda db, user: seen.append(user.roles) or (None, None))
+    response = client_as("pastor").get("/responsabilidades/capacidades")
+    assert response.status_code == 200
+    assert response.json() == {"escrita_habilitada": enabled, "retificacao_disponivel": False}
+    assert seen == [frozenset({"pastor"})]  # papel vivo conferido, como na listagem
+
+
+def test_capabilities_are_restricted_like_the_list(client_as):
+    assert client_as("lider_g12").get("/responsabilidades/capacidades").status_code == 403
 
 
 def test_ui_setores_match_the_router_literal():

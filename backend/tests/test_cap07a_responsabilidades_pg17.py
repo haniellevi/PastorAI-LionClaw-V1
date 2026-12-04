@@ -212,6 +212,17 @@ def _church_today(monkeypatch):
     monkeypatch.setattr("app.services.responsabilidades.hoje_da_igreja", lambda: HOJE)
 
 
+@pytest.fixture(autouse=True)
+def _escrita_aberta_sob_teste(monkeypatch):
+    """A escrita nasce fechada (flag OFF); estes testes exercitam o fluxo aberto.
+
+    O teste do estado fechado desliga explicitamente no corpo.
+    """
+    from app.config import get_settings
+
+    monkeypatch.setattr(get_settings(), "responsabilidades_escrita_enabled", True)
+
+
 @pytest.fixture()
 def api(lab) -> Iterator[TestClient]:
     from app.routers.responsabilidades import router
@@ -372,6 +383,39 @@ def test_admin_ordinary_flow_matches_ui_contract(api, lab):
     at = api.get("/responsabilidades", params={"em": (HOJE + timedelta(days=30)).isoformat(),
                                                "setor": "consolidacao"}, headers=_auth("admin_a")).json()
     assert [r["pessoa_id"] for r in at] == [str(PESSOA_A2)]
+
+
+def test_closed_write_keeps_real_reads_and_writes_nothing(api, lab, monkeypatch):
+    from app.config import get_settings
+
+    existing = _assign(api, fim=(HOJE + timedelta(days=30)).isoformat())
+    assert existing.status_code == 201, existing.text
+    monkeypatch.setattr(get_settings(), "responsabilidades_escrita_enabled", False)
+
+    caps = api.get("/responsabilidades/capacidades", headers=_auth("admin_a"))
+    assert caps.status_code == 200
+    assert caps.json() == {"escrita_habilitada": False, "retificacao_disponivel": False}
+    # Leitura legítima continua mostrando o dado real, sem inventar nada.
+    listed = api.get("/responsabilidades", headers=_auth("admin_a"))
+    assert [r["id"] for r in listed.json()] == [existing.json()["id"]]
+
+    assert _assign(api, setor="agenda").status_code == 503
+    assert _assign(api, user="pastor_a", setor="agenda").status_code == 503
+    closing = api.post(f"/responsabilidades/{existing.json()['id']}/encerrar",
+                       json={"fim": (HOJE + timedelta(days=1)).isoformat()}, headers=_auth("admin_a"))
+    assert closing.status_code == 503
+    with lab["engine"].connect() as conn:
+        row = conn.execute(text("select fim, encerrada_em from responsabilidades_setor")).one()
+    assert _rows(lab["engine"]) == 1
+    assert row.fim == HOJE + timedelta(days=30) and row.encerrada_em is None
+    # Outros papéis continuam 403, inclusive nas capacidades.
+    assert api.get("/responsabilidades/capacidades", headers=_auth("lider_g12_a")).status_code == 403
+
+    # Reabrir a capacidade devolve o fluxo ordinário sem perda do histórico.
+    monkeypatch.setattr(get_settings(), "responsabilidades_escrita_enabled", True)
+    assert api.get("/responsabilidades/capacidades", headers=_auth("admin_a")).json()["escrita_habilitada"] is True
+    assert _assign(api, setor="agenda").status_code == 201
+    assert _rows(lab["engine"]) == 2
 
 
 def test_pastor_has_the_same_access_as_admin(api):

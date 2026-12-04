@@ -38,6 +38,12 @@ def vigentes_em(db, *, igreja_id: UUID, em: date, setor: str | None = None):
         t=igreja_id, em=em, setor=setor)
 
 
+def capacidades(db, user, *, escrita_habilitada: bool):
+    """Papel vivo como na listagem; retificação depende de estrutura não aprovada."""
+    _autor(db, user)
+    return {'escrita_habilitada': bool(escrita_habilitada), 'retificacao_disponivel': False}
+
+
 def listar(db, user, *, em=None, setor=None, limit=50, offset=0):
     tenant, _ = _autor(db,user)
     return _rows(db, """select * from responsabilidades_setor where igreja_id=:t
