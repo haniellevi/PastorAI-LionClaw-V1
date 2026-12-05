@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { atribuirResponsabilidade, encerrarResponsabilidade, hojeSaoPaulo, listarResponsabilidades, vigencia, type Responsabilidade } from './responsabilidades-api';
+import { atribuirResponsabilidade, consultarCapacidades, encerrarResponsabilidade, hojeSaoPaulo, listarResponsabilidades, vigencia, type Responsabilidade } from './responsabilidades-api';
 import { canSee } from './permissions';
 const transport = vi.hoisted(() => vi.fn());
 vi.mock('./dashboard-api', async original => ({ ...await original<object>(), authedFetch: transport }));
@@ -31,4 +31,17 @@ it('mostra a tela a pastor com matriz existente da Central; rejeita concessão a
  expect(canSee('responsabilidades', ['pastor'], { pastor: ['dashboard'] })).toBe(false);
  expect(canSee('responsabilidades', ['membro'], { membro: ['responsabilidades'] })).toBe(false);
  expect(canSee('responsabilidades', ['admin'], {})).toBe(true);
+});
+it('consulta capacidades do servidor e recusa resposta fora do contrato', async () => {
+ transport.mockResolvedValue(new Response('{"escrita_habilitada":false,"retificacao_disponivel":false}', { status: 200 }));
+ await expect(consultarCapacidades('fake')).resolves.toEqual({ escrita_habilitada: false, retificacao_disponivel: false });
+ expect(transport).toHaveBeenCalledWith('fake', '/responsabilidades/capacidades', { signal: undefined });
+ transport.mockResolvedValue(new Response('[]', { status: 200 }));
+ await expect(consultarCapacidades('fake')).rejects.toThrow('Resposta inesperada');
+ transport.mockResolvedValue(new Response('{"detail":"Not Found"}', { status: 404 }));
+ await expect(consultarCapacidades('fake')).rejects.toMatchObject({ status: 404 });
+});
+it('preserva a mensagem do servidor quando a escrita está fechada', async () => {
+ transport.mockResolvedValue(new Response('{"detail":"O registro de responsabilidades ainda não foi habilitado. A consulta continua disponível."}', { status: 503 }));
+ await expect(atribuirResponsabilidade('fake', { pessoa_id: 'synthetic', setor: 'agenda', inicio: '2026-10-21', fim: null })).rejects.toMatchObject({ status: 503, message: expect.stringContaining('ainda não foi habilitado') });
 });

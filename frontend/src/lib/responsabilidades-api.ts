@@ -23,6 +23,17 @@ export function listarResponsabilidades(token: string, query: { setor: Setor | '
   if (query.setor) params.set('setor', query.setor);
   return request<Responsabilidade[]>(token, `?${params}`, { signal });
 }
+/** Estado declarado pelo servidor; a UI nunca deduz a capacidade de escrita. */
+export interface Capacidades { escrita_habilitada: boolean; retificacao_disponivel: boolean }
+export async function consultarCapacidades(token: string, signal?: AbortSignal): Promise<Capacidades> {
+  const data = await request<unknown>(token, '/capacidades', { signal });
+  const caps = data as Partial<Capacidades> | null;
+  if (!caps || typeof caps !== 'object' || Array.isArray(caps)
+    || typeof caps.escrita_habilitada !== 'boolean' || typeof caps.retificacao_disponivel !== 'boolean') {
+    throw new ApiError(502, 'Resposta inesperada ao consultar capacidades.');
+  }
+  return { escrita_habilitada: caps.escrita_habilitada, retificacao_disponivel: caps.retificacao_disponivel };
+}
 export const atribuirResponsabilidade = (token: string, input: Atribuicao) =>
   request<Responsabilidade>(token, '', { method: 'POST', body: JSON.stringify(input) });
 export const encerrarResponsabilidade = (token: string, id: string, fim: string) =>
