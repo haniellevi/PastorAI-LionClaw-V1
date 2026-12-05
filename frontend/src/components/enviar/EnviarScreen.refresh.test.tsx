@@ -8,7 +8,7 @@ const mocks=vi.hoisted(()=>({people:vi.fn(),expire:vi.fn()}));
 vi.mock('@/lib/auth-context',()=>({useAuth:()=>({token:'fake',user:{roles:['pastor']},expireSession:mocks.expire})}));
 vi.mock('@/lib/multiplicacoes-api',()=>({getMultiplicacoesList:async()=>({pendentes:[],registradas:[]})}));
 vi.mock('@/lib/lookup-api',()=>({fetchContactLookupPage:vi.fn()}));
-vi.mock('@/lib/enviar-api',()=>({getEnviarPessoas:mocks.people,getEnviarHistorico:async()=>({items:[],total:0,page:1,page_size:25})}));
+vi.mock('@/lib/enviar-api',()=>({getEnviarPessoas:mocks.people,getEnviarHistorico:async()=>({available:true,items:[],total:0,page:1,page_size:25})}));
 vi.mock('../lookups/PaginatedLookup',()=>({PaginatedLookup:({onSelect}:{onSelect:(person:{id:string;nome:string})=>void})=><button onClick={()=>onSelect({id:'p',nome:'Sintética'})}>Selecionar pessoa sintética</button>}));
 vi.mock('./AvaliacaoPanel',()=>({AvaliacaoPanel:({onSaved}:{onSaved:()=>void})=><button onClick={onSaved}>Salvar avaliação sintética</button>}));
 vi.mock('./AberturaForm',()=>({AberturaForm:({onCreated}:{onCreated:()=>void})=><button onClick={onCreated}>Criar abertura sintética</button>}));
@@ -22,7 +22,7 @@ it('líder de célula alcança Enviar pelos defaults, preservando matriz customi
  expect(canSee('enviar',['lider_celula'],{lider_celula:['dashboard']})).toBe(false);
 });
 it('atualiza panorama após avaliação, abertura, nomeação e botão Atualizar',async()=>{
- mocks.people.mockResolvedValue({items:[],total:0,page:1,page_size:25});
+ mocks.people.mockResolvedValue({available:true,items:[],total:0,page:1,page_size:25});
  const el=document.createElement('div');document.body.append(el);const root=createRoot(el);
  cleanup=()=>{act(()=>root.unmount());el.remove()};
  await act(async()=>root.render(<EnviarScreen/>));

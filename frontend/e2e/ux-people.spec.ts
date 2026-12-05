@@ -53,6 +53,7 @@ async function peopleFixture(page: Page) {
     const path = url.pathname;
     const method = request.method();
     if (method === "OPTIONS") { await route.fulfill({ status: 204, headers: cors }); return; }
+    // Contrato futuro de /enviar (200 e avaliação). Backend publicado sem /enviar: cap58b-enviar-indisponivel.spec.ts.
     if (method === "GET" && ["/enviar/pessoas", "/enviar/historico"].includes(path)) {
       await json(route, 200, { items: [], total: 0, page: 1, page_size: 25 }); return;
     }
@@ -366,7 +367,7 @@ for (const width of [390, 1440]) {
 }
 
 
-test("Coordenação registra avaliação motivada e consulta o histórico no cadastro", async ({ page }) => {
+test("Coordenação registra avaliação motivada e consulta o histórico no cadastro (contrato futuro)", async ({ page }) => {
   const safety = await armBrowserSafety(page);
   const fixture = await peopleFixture(page);
   await loginThroughUi(page);

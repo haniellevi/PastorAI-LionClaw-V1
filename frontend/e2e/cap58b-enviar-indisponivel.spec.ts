@@ -1,0 +1,182 @@
+import AxeBuilder from "@axe-core/playwright";
+import { expect, test, type Page, type Route } from "@playwright/test";
+
+import type { MeResult } from "../src/lib/api";
+import { API_URL, APP_URL, armBrowserSafety, expectCleanBrowser, loginThroughUi, resetHarness } from "./support/helpers";
+
+/**
+ * CAP58b: o backend publicado não tem rotas /enviar. O modo "publicado" (404) é
+ * opt-in deste spec; os demais specs continuam exercendo o contrato futuro (200).
+ * O gate global additive404 não é alterado: os 404 esperados são contados aqui.
+ */
+type Mode = "publicado404" | "contratoFuturo200";
+interface Fixture {
+  mode: Mode;
+  leader: boolean;
+  holdPessoas: Promise<void> | null;
+  enviar: Array<{ method: string; path: string; status: number }>;
+  contactLookups: number;
+  writes: Array<{ method: string; path: string }>;
+}
+
+const cors = { "Access-Control-Allow-Origin": APP_URL, "Cache-Control": "no-store" };
+const person = { id: "cap58b-pessoa", nome: "Pessoa sintética CAP58b", telefone: "5500000000000", email: null, celulaId: null, tipo: "membro" };
+const evaluation = {
+  pessoa_id: person.id, nome: person.nome, apto_lider: false, origem: null,
+  pendencias: { situacao: "apto_para_avaliacao", status_regras: "regra sintética", aviso_legado: null, pendencias: [] }, avaliacoes: [],
+};
+
+async function fulfill(route: Route, status: number, data: unknown) {
+  await route.fulfill({ status, headers: cors, contentType: "application/json", body: JSON.stringify(data) });
+}
+
+async function fixtures(page: Page, mode: Mode, leader = false): Promise<Fixture> {
+  const fixture: Fixture = { mode, leader, holdPessoas: null, enviar: [], contactLookups: 0, writes: [] };
+  await page.route(`${API_URL}/**`, async (route) => {
+    const request = route.request();
+    const url = new URL(request.url());
+    const path = url.pathname;
+    const method = request.method();
+    if (method === "OPTIONS") {
+      await route.fulfill({ status: 204, headers: { "Access-Control-Allow-Origin": APP_URL, "Access-Control-Allow-Headers": "Authorization, Content-Type", "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS" } });
+      return;
+    }
+    if (method !== "GET") fixture.writes.push({ method, path });
+    if (path === "/auth/me" && fixture.leader) {
+      await fulfill(route, 200, { appUserId: "00000000-0000-4000-8000-000000000001", churchId: "00000000-0000-4000-8000-000000000002", email: "admin.e2e@example.test", nome: "Líder de exemplo", chatNome: "Líder", roles: ["lider_celula"], isOwner: false, igrejaNome: "Igreja Laboratório", igrejaLogoUrl: null } satisfies MeResult);
+      return;
+    }
+    if (method === "GET" && path === "/roles/permissions") { await fulfill(route, 200, { matriz: { lider_celula: ["dashboard", "minha-celula", "enviar"] } }); return; }
+    if (path.startsWith("/enviar/")) {
+      const collection = method === "GET" && (path === "/enviar/pessoas" || path === "/enviar/historico");
+      if (collection && path === "/enviar/pessoas" && fixture.holdPessoas) await fixture.holdPessoas;
+      if (fixture.mode === "publicado404" || !collection && method !== "GET") {
+        fixture.enviar.push({ method, path, status: 404 });
+        await fulfill(route, 404, { detail: "Not Found" });
+        return;
+      }
+      fixture.enviar.push({ method, path, status: 200 });
+      if (collection) await fulfill(route, 200, { items: [], total: 0, page: 1, page_size: 25 });
+      else await fulfill(route, 200, evaluation);
+      return;
+    }
+    if (method === "GET" && path === "/contacts/lookup") { fixture.contactLookups += 1; await fulfill(route, 200, { items: [person], total: 1, page: 1, pageSize: 25 }); return; }
+    if (method === "GET" && path === "/cells/lookup") { await fulfill(route, 200, { items: [], total: 0, page: 1, pageSize: 25 }); return; }
+    if (method === "GET" && path === "/cell-requests") { await fulfill(route, 200, { items: [], total: 0, page: 1, pageSize: 50 }); return; }
+    if (method === "GET" && path === "/multiplicacoes") {
+      await fulfill(route, 200, { pendentes: [{ id: "cap58b-mult", celula_id: "c", solicitante_id: null, tipo: "multiplicacao", status: "aguardando", payload_proposto: { nome_nova_celula: "Nova célula sintética" }, created_at: "2026-10-18T12:00:00Z" }], registradas: [] });
+      return;
+    }
+    await route.fallback();
+  });
+  await page.reload();
+  return fixture;
+}
+
+const expected404 = /^Failed to load resource: the server responded with a status of 404\b/;
+function expectOnly404s(safety: Awaited<ReturnType<typeof armBrowserSafety>>, fixture: Fixture) {
+  const count = fixture.enviar.filter((entry) => entry.status === 404).length;
+  expect(safety.consoleErrors.filter((message) => expected404.test(message))).toHaveLength(count);
+  expectCleanBrowser({ ...safety, consoleErrors: safety.consoleErrors.filter((message) => !expected404.test(message)) });
+}
+const panorama = (page: Page) => page.getByRole("region", { name: "Pessoas e histórico de Enviar" });
+const aptidao = (page: Page) => page.getByRole("region", { name: "Avaliar aptidão", exact: true });
+
+test.beforeEach(async ({ request }) => resetHarness(request));
+
+test("pastor com backend publicado (404): indisponibilidade explícita, sem lookup, detalhe ou POST da Aptidão", async ({ page }) => {
+  const safety = await armBrowserSafety(page);
+  await loginThroughUi(page);
+  const fixture = await fixtures(page, "publicado404");
+  for (const width of [390, 1440]) {
+    await page.setViewportSize({ width, height: 1000 });
+    await page.goto("/#enviar");
+    await expect(panorama(page).getByRole("status")).toHaveText("Leitura de pessoas do Enviar indisponível nesta versão do servidor. Isso não significa que não haja pessoas aptas ou pendentes.");
+    await expect(aptidao(page).getByRole("status")).toHaveText("Avaliação de aptidão indisponível nesta versão do servidor. Nenhuma aptidão ou decisão é mostrada ou registrada aqui.");
+    await expect(panorama(page)).not.toContainText("Nenhuma pessoa neste filtro.");
+    await expect(panorama(page)).not.toContainText("Not Found");
+    await expect(panorama(page).getByRole("button", { name: "Repetir consulta" })).toHaveCount(0);
+    await expect(panorama(page).getByRole("search")).toHaveCount(0);
+    await expect(page.locator("#enviar-pessoa")).toHaveCount(0);
+    await expect(page.getByText("Nova célula sintética", { exact: true })).toBeVisible();
+    await expect(page.getByRole("region", { name: "Nomeações", exact: true })).toBeVisible();
+    const axe = await new AxeBuilder({ page }).include(".ops-v2").analyze();
+    expect(axe.violations).toEqual([]);
+  }
+  // Teclado: da aba Aptos para Histórico.
+  await panorama(page).getByRole("button", { name: "Aptos", exact: true }).focus();
+  await page.keyboard.press("Tab");
+  await expect(panorama(page).getByRole("button", { name: "Histórico", exact: true })).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(panorama(page).getByRole("status")).toHaveText("Histórico do Enviar indisponível nesta versão do servidor. Os pedidos continuam em Meus pedidos e na Central de Célula.");
+  await expect(aptidao(page).getByRole("status")).toContainText("Avaliação de aptidão indisponível");
+
+  // Só GET das coleções, todos 404, terminando no histórico; nenhum detalhe ou ação.
+  expect(fixture.enviar.length).toBeGreaterThanOrEqual(2);
+  for (const entry of fixture.enviar) expect(["/enviar/pessoas", "/enviar/historico"]).toContain(entry.path);
+  expect(fixture.enviar.every((entry) => entry.method === "GET" && entry.status === 404)).toBe(true);
+  expect(fixture.enviar.at(-1)).toEqual({ method: "GET", path: "/enviar/historico", status: 404 });
+  expect(fixture.writes).toEqual([]);
+  expectOnly404s(safety, fixture);
+});
+
+test("resposta de pessoas retida: Aptidão verifica sem lookup e, ao liberar o 404, continua sem ação", async ({ page }) => {
+  const safety = await armBrowserSafety(page);
+  await loginThroughUi(page);
+  const fixture = await fixtures(page, "publicado404");
+  let release!: () => void;
+  fixture.holdPessoas = new Promise<void>((resolve) => { release = resolve; });
+  const formLookups = fixture.contactLookups;
+  await page.goto("/#enviar");
+  await expect(aptidao(page).getByRole("status")).toHaveText("Verificando disponibilidade da avaliação…");
+  await expect(page.locator("#enviar-pessoa")).toHaveCount(0);
+  await expect(aptidao(page).getByRole("button")).toHaveCount(0);
+  // Só os dois candidatos dos formulários CAP-33 (fora do recorte) consultam pessoas.
+  await expect.poll(() => fixture.contactLookups - formLookups).toBe(2);
+  release();
+  fixture.holdPessoas = null;
+  await expect(aptidao(page).getByRole("status")).toContainText("Avaliação de aptidão indisponível");
+  expect(fixture.contactLookups - formLookups).toBe(2);
+  expect(fixture.enviar).toEqual([{ method: "GET", path: "/enviar/pessoas", status: 404 }]);
+  expect(fixture.writes).toEqual([]);
+  expectOnly404s(safety, fixture);
+});
+
+test("contrato futuro 200 → publicado 404 via Atualizar: painel desmonta, pessoa é limpa e nada é enviado", async ({ page }) => {
+  const safety = await armBrowserSafety(page);
+  await loginThroughUi(page);
+  const fixture = await fixtures(page, "contratoFuturo200");
+  const before = fixture.contactLookups;
+  await page.goto("/#enviar");
+  await expect(page.locator("#enviar-pessoa")).toBeVisible();
+  // Com capacidade confirmada a Aptidão soma um lookup aos dois dos formulários.
+  await expect.poll(() => fixture.contactLookups - before).toBe(3);
+  await aptidao(page).getByRole("button", { name: person.nome, exact: true }).click();
+  await expect(page.getByText("Decisão da coordenação", { exact: true })).toBeVisible();
+  fixture.mode = "publicado404";
+  await page.getByRole("button", { name: "Atualizar", exact: true }).click();
+  await expect(aptidao(page).getByRole("status")).toContainText("Avaliação de aptidão indisponível");
+  await expect(page.getByText("Decisão da coordenação", { exact: true })).toHaveCount(0);
+  await expect(page.locator("#enviar-pessoa")).toHaveCount(0);
+  expect(fixture.enviar.filter((entry) => entry.method !== "GET")).toEqual([]);
+  expect(fixture.enviar.filter((entry) => entry.path.endsWith("/avaliacoes"))).toEqual([{ method: "GET", path: `/enviar/pessoas/${person.id}/avaliacoes`, status: 200 }]);
+  expect(fixture.writes).toEqual([]);
+  expectOnly404s(safety, fixture);
+});
+
+test("líder de célula com backend publicado (404): panorama indisponível, sem Aptidão e sem Central", async ({ page }) => {
+  const safety = await armBrowserSafety(page);
+  await loginThroughUi(page);
+  const fixture = await fixtures(page, "publicado404", true);
+  await page.goto("/#enviar");
+  await expect(panorama(page).getByRole("status")).toHaveText("Leitura de pessoas do Enviar indisponível nesta versão do servidor. Isso não significa que não haja pessoas aptas ou pendentes.");
+  await expect(aptidao(page)).toHaveCount(0);
+  await expect(panorama(page).getByRole("link", { name: "Decidir na Central de Célula", exact: true })).toHaveCount(0);
+  await panorama(page).getByRole("button", { name: "Histórico", exact: true }).click();
+  await expect(panorama(page).getByRole("status")).toHaveText("Histórico do Enviar indisponível nesta versão do servidor. Os pedidos continuam em Meus pedidos.");
+  const axe = await new AxeBuilder({ page }).include(".ops-v2").analyze();
+  expect(axe.violations).toEqual([]);
+  expect(fixture.enviar.every((entry) => entry.method === "GET" && !entry.path.endsWith("/avaliacoes"))).toBe(true);
+  expect(fixture.writes).toEqual([]);
+  expectOnly404s(safety, fixture);
+});
