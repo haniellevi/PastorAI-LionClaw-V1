@@ -239,6 +239,8 @@ def create_app() -> FastAPI:
     # CAP55b: só responde com a chave aberta (marco válido); fechada = 404.
     app.include_router(consolidacao_convites.router)
     app.include_router(multiplicacoes.router)
+    from app.routers.responsabilidades import router as responsabilidades_router
+    app.include_router(responsabilidades_router)
     app.include_router(whatsapp.router)
     app.include_router(conversations.router)
     app.include_router(dashboard.router)
