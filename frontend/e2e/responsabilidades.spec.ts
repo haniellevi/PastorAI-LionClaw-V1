@@ -12,6 +12,7 @@ for (const width of [390, 1440]) {
     await page.route(url => url.origin === API_URL && url.pathname.startsWith('/responsabilidades'), async route => {
       const req = route.request();
       if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: cors });
+      if (new URL(req.url()).pathname === '/responsabilidades/capacidades') return route.fulfill({ status: 200, headers: cors, contentType: 'application/json', body: JSON.stringify({ escrita_habilitada: true, retificacao_disponivel: false }) });
       if (req.method() === 'POST') {
         const input = req.postDataJSON();
         if (new URL(req.url()).pathname.endsWith('/encerrar')) {
@@ -56,4 +57,31 @@ test('recusa do servidor oculta ações mesmo com papel local autorizado', async
   await page.goto('/#responsabilidades');
   await expect(page.getByRole('alert').filter({ hasText: 'Acesso restrito' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Nova atribuição' })).toHaveCount(0);
+});
+test('escrita fechada no servidor mantém histórico e bloqueia ações sem gravar', async ({ page, request }) => {
+  await resetHarness(request);
+  const safety = await armBrowserSafety(page);
+  const cors = { 'Access-Control-Allow-Origin': APP_URL, 'Access-Control-Allow-Headers': 'Authorization, Content-Type', 'Access-Control-Allow-Methods': 'GET, POST, OPTIONS' };
+  const posts: string[] = [];
+  const row = { id: '00000000-0000-4000-8000-000000000089', pessoa_id: '00000000-0000-4000-8000-000000000077', setor: 'agenda', inicio: '2026-01-01', fim: null, encerrada_em: null };
+  await page.route(url => url.origin === API_URL && url.pathname.startsWith('/responsabilidades'), async route => {
+    const req = route.request();
+    if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: cors });
+    if (req.method() === 'POST') { posts.push(req.url()); return route.fulfill({ status: 503, headers: cors, contentType: 'application/json', body: '{"detail":"O registro de responsabilidades ainda não foi habilitado. A consulta continua disponível."}' }); }
+    const body = new URL(req.url()).pathname === '/responsabilidades/capacidades' ? { escrita_habilitada: false, retificacao_disponivel: false } : [row];
+    await route.fulfill({ status: 200, headers: cors, contentType: 'application/json', body: JSON.stringify(body) });
+  });
+  await page.route(url => url.origin === API_URL && /^\/contacts(?:\/|$)/.test(url.pathname), async route => {
+    if (route.request().method() === 'OPTIONS') return route.fulfill({ status: 204, headers: cors });
+    await route.fulfill({ status: 200, headers: cors, contentType: 'application/json', body: JSON.stringify({ id: row.pessoa_id, nome: 'Pessoa sintética', arquivada: false }) });
+  });
+  await loginThroughUi(page);
+  await page.goto('/#responsabilidades');
+  await expect(page.getByRole('status').filter({ hasText: 'ainda não foi habilitado' })).toBeVisible();
+  await expect(page.getByRole('article')).toContainText('Vigente');
+  await expect(page.getByRole('button', { name: 'Nova atribuição' })).toBeDisabled();
+  await expect(page.getByRole('button', { name: 'Encerrar', exact: true })).toBeDisabled();
+  await expect(page.getByText('Retificação de lançamento errado ainda não está disponível nesta tela.')).toBeVisible();
+  expect(posts).toEqual([]);
+  await expectCleanBrowser(safety);
 });

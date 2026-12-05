@@ -9,8 +9,14 @@ import { ApiError } from '@/lib/dashboard-api';
 import { fetchContactDetail } from '@/lib/contacts-api';
 import { fetchContactLookupPage, type ContactLookup } from '@/lib/lookup-api';
 import { PaginatedLookup } from '@/components/lookups/PaginatedLookup';
-import { atribuirResponsabilidade, encerrarResponsabilidade, hojeSaoPaulo, listarResponsabilidades, PAGE_SIZE, SETORES, vigencia, type Responsabilidade, type Setor } from '@/lib/responsabilidades-api';
+import { atribuirResponsabilidade, consultarCapacidades, encerrarResponsabilidade, hojeSaoPaulo, listarResponsabilidades, PAGE_SIZE, SETORES, vigencia, type Responsabilidade, type Setor } from '@/lib/responsabilidades-api';
 
+type Escrita = 'verificando' | 'habilitada' | 'fechada' | 'nao_confirmada';
+const ESCRITA_MENSAGEM: Record<Exclude<Escrita, 'habilitada'>, string> = {
+  verificando: 'Verificando se o registro está habilitado…',
+  fechada: 'O registro de atribuições e encerramentos ainda não foi habilitado. A consulta do histórico continua disponível.',
+  nao_confirmada: 'Não foi possível confirmar se o registro está habilitado. Atribuir e encerrar ficam bloqueados até a confirmação.',
+};
 const dateLabel = (date: string) => date.split('-').reverse().join('/');
 function PessoaNome({ token, id, onExpired }: { token: string; id: string; onExpired: () => void }) {
   const [nome, setNome] = useState<string | null>(null);
@@ -29,6 +35,9 @@ export function ResponsabilidadesScreen() {
   const { token, user, expireSession } = useAuth();
   const allowed = user?.roles.some(role => role === 'admin' || role === 'pastor') ?? false;
   const [denied, setDenied] = useState(false);
+  const [escrita, setEscrita] = useState<Escrita>('verificando');
+  const [retificacao, setRetificacao] = useState(false);
+  const [recheck, setRecheck] = useState(0);
   const [setor, setSetor] = useState<Setor | ''>('');
   const [offset, setOffset] = useState(0);
   const [reload, setReload] = useState(0);
@@ -63,6 +72,21 @@ export function ResponsabilidadesScreen() {
     }).finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
   }, [token, allowed, setor, offset, reload, expireSession]);
+  useEffect(() => {
+    if (!token || !allowed) return;
+    const controller = new AbortController();
+    setEscrita('verificando');
+    void consultarCapacidades(token, controller.signal).then(caps => {
+      if (controller.signal.aborted) return;
+      setEscrita(caps.escrita_habilitada ? 'habilitada' : 'fechada'); setRetificacao(caps.retificacao_disponivel);
+    }).catch(err => {
+      if (controller.signal.aborted) return;
+      if (err instanceof SessionExpiredError) { expireSession(); return; }
+      if (err instanceof ApiError && err.status === 403) { setDenied(true); setForm(null); return; }
+      setEscrita('nao_confirmada');
+    });
+    return () => controller.abort();
+  }, [token, allowed, recheck, expireSession]);
   useEffect(() => { if (form) formHeading.current?.focus(); }, [form]);
 
   function open(value: 'atribuir' | Responsabilidade) {
@@ -72,7 +96,7 @@ export function ResponsabilidadesScreen() {
   function close() { setForm(null); newButton.current?.focus(); }
   async function submit(event: React.FormEvent) {
     event.preventDefault();
-    if (!token || !form || saving) return;
+    if (!token || !form || saving || escrita !== 'habilitada') return;
     if (form === 'atribuir' && (!pessoa || pessoa.arquivada)) { setFormError('Selecione uma Pessoa ativa.'); return; }
     setSaving(true); setFormError('');
     try {
@@ -87,15 +111,21 @@ export function ResponsabilidadesScreen() {
     } catch (err) {
       if (err instanceof SessionExpiredError) { expireSession(); return; }
       if (err instanceof ApiError && err.status === 403) { setDenied(true); setForm(null); }
+      // 503 não revela o motivo (guarda, proxy ou servidor fora): pergunta de novo ao servidor.
+      if (err instanceof ApiError && err.status === 503) { setEscrita('verificando'); setRecheck(v => v + 1); }
       setFormError(err instanceof Error ? err.message : 'Não foi possível salvar.');
     } finally { setSaving(false); }
   }
   if (!allowed || denied) return <div className="screen"><h1>Responsabilidades</h1><p role="alert">Acesso restrito a admin ou pastor.</p></div>;
   const ending = form && form !== 'atribuir' ? form : null;
+  const podeEscrever = escrita === 'habilitada';
+  const escritaAjuda = podeEscrever ? undefined : 'escrita-estado';
   const minEnd = ending ? [hoje, nextDay(ending.inicio)].sort().at(-1) : inicio ? nextDay(inicio) : undefined;
   return <div className="screen administration-ux responsabilidades">
     <div className="screen-head"><div className="titles"><h1>Responsabilidades</h1><p>Responsáveis por setor, com vigência e histórico. A atribuição não concede acesso nem altera papéis.</p></div>
-      <button ref={newButton} className="btn btn-primary" disabled={saving} onClick={() => open('atribuir')}>Nova atribuição</button></div>
+      <button ref={newButton} className="btn btn-primary" disabled={saving || !podeEscrever} aria-describedby={escritaAjuda} onClick={() => open('atribuir')}>Nova atribuição</button></div>
+    {escrita !== 'habilitada' && <p id="escrita-estado" role="status">{ESCRITA_MENSAGEM[escrita]}{escrita === 'nao_confirmada' && <> <button className="btn" onClick={() => setRecheck(v => v + 1)}>Verificar novamente</button></>}</p>}
+    {!retificacao && <p>Retificação de lançamento errado ainda não está disponível nesta tela.</p>}
     <p id="vigencia-ajuda">O fim é o primeiro dia sem responsabilidade. As datas seguem America/Sao_Paulo.</p>
     {notice && <p role="status">{notice}</p>}
     {form && <section className="card card-pad" aria-labelledby="responsabilidade-form-title">
@@ -111,7 +141,7 @@ export function ResponsabilidadesScreen() {
           {ending && <p>Confirme o fim de {dateLabel(ending.inicio)}{ending.fim ? ` até ${dateLabel(ending.fim)} (exclusivo)` : ' em diante'}. O registro será mantido no histórico.</p>}
           <div className="field"><label htmlFor={ending ? 'encerrar-fim' : 'atribuir-fim'}>Fim {ending ? '(confirmar encerramento)' : '(opcional)'}</label><input id={ending ? 'encerrar-fim' : 'atribuir-fim'} type="date" required={!!ending} min={minEnd} max={ending?.fim ?? undefined} value={fim} onChange={e => setFim(e.target.value)} aria-describedby="vigencia-ajuda responsabilidade-form-error" /></div>
           <p id="responsabilidade-form-error" role={formError ? 'alert' : undefined}>{formError}</p>
-          <div className="responsabilidades-actions"><button className="btn btn-primary" type="submit">{saving ? 'Salvando…' : ending ? 'Confirmar encerramento' : 'Atribuir'}</button><button className="btn" type="button" onClick={close}>Cancelar</button></div>
+          <div className="responsabilidades-actions"><button className="btn btn-primary" type="submit" disabled={!podeEscrever} aria-describedby={escritaAjuda}>{saving ? 'Salvando…' : ending ? 'Confirmar encerramento' : 'Atribuir'}</button><button className="btn" type="button" onClick={close}>Cancelar</button></div>
         </fieldset>
       </form>
     </section>}
@@ -125,7 +155,7 @@ export function ResponsabilidadesScreen() {
           <PessoaNome token={token!} id={row.pessoa_id} onExpired={expireSession} />
           <p>{dateLabel(row.inicio)} → {row.fim ? `${dateLabel(row.fim)} (exclusivo)` : 'Sem fim definido'} · <strong>{vigencia(row, hoje)}</strong></p>
           {row.encerrada_em && <p>Encerramento registrado.</p>}
-          {!row.encerrada_em && (!row.fim || row.fim >= hoje) && <button className="btn" disabled={saving} onClick={() => open(row)}>Encerrar</button>}
+          {!row.encerrada_em && (!row.fim || row.fim >= hoje) && <button className="btn" disabled={saving || !podeEscrever} aria-describedby={escritaAjuda} onClick={() => open(row)}>Encerrar</button>}
         </article>)}
         <nav className="responsabilidades-actions" aria-label="Paginação do histórico"><button className="btn" disabled={offset === 0 || saving} onClick={() => setOffset(v => Math.max(0, v - PAGE_SIZE))}>Anterior</button><span>Página {offset / PAGE_SIZE + 1}</span><button className="btn" disabled={rows.length <= PAGE_SIZE || saving} onClick={() => setOffset(v => v + PAGE_SIZE)}>Próxima</button></nav>
       </>}
