@@ -39,6 +39,7 @@ from app.routers import (
     cells,
     church,
     consolidacao,
+    consolidacao_convites,
     contacts,
     conversations,
     dashboard,
@@ -235,6 +236,8 @@ def create_app() -> FastAPI:
     app.include_router(pipeline.router)
     app.include_router(work_queue.router)
     app.include_router(consolidacao.router)
+    # CAP55b: só responde com a chave aberta (marco válido); fechada = 404.
+    app.include_router(consolidacao_convites.router)
     app.include_router(multiplicacoes.router)
     from app.routers.responsabilidades import router as responsabilidades_router
     app.include_router(responsabilidades_router)
