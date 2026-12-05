@@ -61,12 +61,22 @@ export interface EnviarHistorico {
 }
 export interface EnviarPage<T> { items: T[]; total: number; page: number; page_size: number }
 export interface EnviarQuery { q: string; page: number; grupo?: 'todos' | 'aptos' | 'pendentes' }
-async function getEnviarPage<T>(token: string, path: string, query: EnviarQuery): Promise<EnviarPage<T>> {
+/** Resultado explícito de uma coleção do Enviar (404 = coleção ausente no servidor). */
+export type EnviarColecao<T> = ({ available: true } & EnviarPage<T>) | { available: false };
+/**
+ * Lê `GET /enviar/pessoas` ou `GET /enviar/historico`.
+ * 404 nessas coleções significa rota ausente no backend publicado (`available: false`),
+ * nunca lista vazia. 401/403/5xx e falhas de rede seguem como erro real; o detalhe e a
+ * ação de avaliação (`getAvaliacao`/`postAvaliacao`) não usam esta regra.
+ */
+async function getEnviarPage<T>(token: string, path: 'pessoas' | 'historico', query: EnviarQuery): Promise<EnviarColecao<T>> {
   const params = new URLSearchParams({ q: query.q, page: String(query.page), page_size: '25' });
   if (query.grupo) params.set('grupo', query.grupo);
   const res = await authedFetch(token, `/enviar/${path}?${params}`);
+  if (res.status === 404) return { available: false };
   if (!res.ok) throw new ApiError(res.status, await readDetail(res) ?? 'Não foi possível consultar Enviar.');
-  return res.json();
+  const page = (await res.json()) as EnviarPage<T>;
+  return { available: true, items: page.items, total: page.total, page: page.page, page_size: page.page_size };
 }
 export const getEnviarPessoas = (token: string, query: EnviarQuery) => getEnviarPage<EnviarPessoa>(token, 'pessoas', query);
 export const getEnviarHistorico = (token: string, query: EnviarQuery) => getEnviarPage<EnviarHistorico>(token, 'historico', query);

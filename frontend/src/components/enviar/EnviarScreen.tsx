@@ -13,12 +13,18 @@ import "../cells/operations-ux-v2.css";
  *
  * GET /multiplicacoes é superfície da Central; para papéis sem esse acesso a
  * tela mostra um aviso apontando para onde a multiplicação acontece.
+ *
+ * As coleções GET /enviar/pessoas e /enviar/historico podem estar ausentes no
+ * servidor publicado (404). Nesse caso o panorama mostra indisponibilidade
+ * explícita e a seção de Aptidão só monta busca, detalhe e decisão depois que a
+ * coleção de pessoas responde 200. A capacidade só muda com uma resposta da
+ * coleção de pessoas: Atualizar na aba Histórico mantém o último valor conhecido.
  */
 import { useCallback, useEffect, useState } from "react";
 
 import { PaginatedLookup } from "../lookups/PaginatedLookup";
 import { fetchContactLookupPage, type ContactLookup } from "@/lib/lookup-api";
-import { EnviarPanorama } from "./EnviarPanorama";
+import { EnviarPanorama, type EnviarColecaoNome, type EnviarDisponibilidade } from "./EnviarPanorama";
 import { AberturaForm } from "./AberturaForm";
 import { NomeacaoForm } from "./NomeacaoForm";
 import { MyRequestsList } from "../minha-celula/MyRequestsList";
@@ -48,6 +54,8 @@ function payloadName(p: MultiplicacaoPendente): string {
   return typeof nome === "string" && nome ? nome : "Nova célula";
 }
 
+type CapacidadeAvaliacao = "verificando" | EnviarDisponibilidade;
+
 export function EnviarScreen() {
   const { token, user, expireSession } = useAuth();
   const canEvaluate = user?.roles.some(role => role === "admin" || role === "pastor") ?? false;
@@ -57,6 +65,14 @@ export function EnviarScreen() {
   const [candidate, setCandidate] = useState<ContactLookup | null>(null);
   const loadCandidates = useCallback((q: string, page: number, signal: AbortSignal) =>
     fetchContactLookupPage(token!, { q, page, pageSize: 25, signal }), [token]);
+  // Sem capacidade comprovada (200 da coleção de pessoas) nada de busca, detalhe ou decisão.
+  const [capacidade, setCapacidade] = useState<CapacidadeAvaliacao>("verificando");
+  const onDisponibilidade = useCallback((colecao: EnviarColecaoNome, estado: EnviarDisponibilidade) => {
+    if (colecao !== "pessoas") return;
+    // Erro transitório não derruba uma capacidade já confirmada (preserva o motivo em edição).
+    setCapacidade(prev => (estado === "erro" && prev === "disponivel" ? prev : estado));
+    if (estado === "indisponivel") setCandidate(null);
+  }, []);
 
   const [data, setData] = useState<MultiplicacoesListOut | null>(null);
   const [loading, setLoading] = useState(true);
@@ -114,15 +130,20 @@ export function EnviarScreen() {
         </span>
       </div>
 
-      {canRequest && token ? <EnviarPanorama token={token} onExpired={expireSession} canDecide={canEvaluate} reloadToken={requestsReload} /> : null}
+      {canRequest && token ? <EnviarPanorama token={token} onExpired={expireSession} canDecide={canEvaluate} reloadToken={requestsReload} onDisponibilidade={onDisponibilidade} /> : null}
 
       {canEvaluate && token ? <section className="card card-pad" aria-label="Avaliar aptidão">
         <h3>Aptidão à liderança</h3>
-        <p>Selecione uma pessoa para consultar pendências e registrar a decisão da coordenação.</p>
-        <PaginatedLookup label="Pessoa para avaliação" inputId="enviar-pessoa" loadPage={loadCandidates}
-          selected={candidate} onSelect={setCandidate} getLabel={person => person.nome}
-          onSessionExpired={expireSession} />
-        {candidate ? <AvaliacaoPanel key={candidate.id} pessoaId={candidate.id} token={token} onExpired={expireSession} onSaved={() => setRequestsReload(n => n + 1)} /> : null}
+        {capacidade === "verificando" ? <p role="status">Verificando disponibilidade da avaliação…</p>
+          : capacidade === "erro" ? <p role="status">Não foi possível verificar a disponibilidade da avaliação agora. Use Atualizar.</p>
+          : capacidade === "indisponivel" ? <p role="status">Avaliação de aptidão indisponível nesta versão do servidor. Nenhuma aptidão ou decisão é mostrada ou registrada aqui.</p>
+          : <>
+            <p>Selecione uma pessoa para consultar pendências e registrar a decisão da coordenação.</p>
+            <PaginatedLookup label="Pessoa para avaliação" inputId="enviar-pessoa" loadPage={loadCandidates}
+              selected={candidate} onSelect={setCandidate} getLabel={person => person.nome}
+              onSessionExpired={expireSession} />
+            {candidate ? <AvaliacaoPanel key={candidate.id} pessoaId={candidate.id} token={token} onExpired={expireSession} onSaved={() => setRequestsReload(n => n + 1)} /> : null}
+          </>}
       </section> : null}
 
       {canRequest && token ? <section id="enviar-pedidos" tabIndex={-1} className="card card-pad" aria-label="Nomeações">

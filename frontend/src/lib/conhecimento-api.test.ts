@@ -19,3 +19,11 @@ it('propaga sessão expirada e recusa sem conceder capacidades locais', async ()
   await expect(conhecimento('synthetic', 'documentos')).rejects.toBeInstanceOf(SessionExpiredError);
   await expect(conhecimento('synthetic', 'documentos')).rejects.toMatchObject({ status: 403, message: 'Sem permissão editorial' });
 });
+it('F0: só 404 classifica coleção indisponível; 401/403/5xx/rede seguem erro real', async () => {
+  const { colecaoIndisponivel } = await import('./conhecimento-api');
+  const { ApiError } = await import('./dashboard-api');
+  expect(colecaoIndisponivel(new ApiError(404, 'Not Found'))).toBe(true);
+  for (const error of [new ApiError(403, 'x'), new ApiError(500, 'x'), new ApiError(409, 'x'), new TypeError('offline'), new SessionExpiredError(), null]) {
+    expect(colecaoIndisponivel(error)).toBe(false);
+  }
+});

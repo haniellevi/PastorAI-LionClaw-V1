@@ -132,3 +132,133 @@ it('exclui documento só com capacidade do servidor e confirmação explícita',
  expect(mocks.api.mock.calls.find(c => c[1].endsWith('/excluir'))?.[2]).toMatchObject({ confirmacao: 'EXCLUIR DOCUMENTO' });
  expect(el.textContent).not.toContain(doc.titulo);
 });
+
+// CAP20/21 F0: o backend publicado ainda não tem /conhecimento. Só o 404 das
+// coleções sem id (primeira página de documentos e busca) vira indisponibilidade.
+const UNAVAILABLE = 'Conhecimento oficial não está disponível nesta versão do servidor.';
+const SEARCH_UNAVAILABLE = 'Busca indisponível nesta versão do servidor.';
+const notFound = () => new ApiError(404, 'Not Found');
+const statusText = (el: HTMLElement) => [...el.querySelectorAll('[role=status]')].map(n => n.textContent).join(' | ');
+it('F0: 404 da coleção de documentos mostra indisponibilidade sem lista vazia, sem criar e com busca desativada', async () => {
+ mocks.api.mockReset(); mocks.api.mockRejectedValueOnce(notFound());
+ const { el } = await mount();
+ expect(mocks.api).toHaveBeenCalledWith('synthetic', 'documentos', undefined, expect.any(AbortSignal));
+ expect(statusText(el)).toContain(UNAVAILABLE);
+ expect(el.querySelector('[role=alert]')).toBeNull();
+ expect(el.textContent).not.toContain('Not Found');
+ expect(el.textContent).not.toContain('Carregando documentos');
+ expect(el.textContent).not.toContain('Nenhum documento disponível');
+ expect(el.textContent).not.toContain('Documentos disponíveis');
+ expect(el.textContent).not.toContain('Criar rascunho');
+ expect(el.querySelector('h2')?.textContent).toBe('Conhecimento oficial');
+ const search = el.querySelector('#conhecimento-busca') as HTMLInputElement;
+ const submit = [...el.querySelectorAll('button')].find(b => b.textContent === 'Buscar') as HTMLButtonElement;
+ expect(search).not.toBeNull(); expect(search.disabled).toBe(true); expect(submit.disabled).toBe(true);
+ const hint = document.getElementById(search.getAttribute('aria-describedby') ?? '');
+ expect(hint?.textContent).toContain('A busca fica disponível quando os documentos oficiais estiverem disponíveis');
+ const refresh = [...el.querySelectorAll('button')].find(b => b.textContent === 'Atualizar') as HTMLButtonElement;
+ expect(refresh.disabled).toBe(false);
+ expect(el.querySelector('.conhecimento-screen')?.getAttribute('aria-busy')).toBe('false');
+ expect(mocks.api).toHaveBeenCalledTimes(1);
+});
+it('F0: Atualizar depois da indisponibilidade recebe o contrato futuro 200 e reativa busca e ações', async () => {
+ mocks.api.mockReset(); mocks.api.mockRejectedValueOnce(notFound());
+ const { el, click } = await mount();
+ expect(statusText(el)).toContain(UNAVAILABLE);
+ mocks.api.mockResolvedValueOnce(panel(true));
+ await click('Atualizar');
+ expect(statusText(el)).not.toContain(UNAVAILABLE);
+ expect(el.textContent).toContain('Orientação sintética');
+ expect(el.textContent).toContain('Criar rascunho');
+ expect((el.querySelector('#conhecimento-busca') as HTMLInputElement).disabled).toBe(false);
+ expect(el.querySelector('#conhecimento-busca')?.hasAttribute('aria-describedby')).toBe(false);
+});
+it('F0: documentos 200 e busca 404 mostram busca indisponível, nunca ausência de trecho', async () => {
+ const { el, input } = await mount();
+ mocks.api.mockRejectedValueOnce(notFound());
+ await input('#conhecimento-busca', 'acolhimento');
+ await act(async () => el.querySelector('form')!.requestSubmit());
+ expect(mocks.api).toHaveBeenLastCalledWith('synthetic', 'busca?q=acolhimento', undefined, expect.any(AbortSignal));
+ expect(statusText(el)).toContain(SEARCH_UNAVAILABLE);
+ expect(el.textContent).not.toContain('Nenhum trecho autorizado');
+ expect(el.querySelector('[role=alert]')).toBeNull();
+ expect(el.textContent).not.toContain('Not Found');
+ expect(el.textContent).toContain('Orientação sintética');
+ mocks.api.mockResolvedValueOnce([{ titulo: 'Resultado sintético', versao_id: 'r', trecho: 'Trecho autorizado', secao: '', ordem: 1 }]);
+ await act(async () => el.querySelector('form')!.requestSubmit());
+ expect(statusText(el)).not.toContain(SEARCH_UNAVAILABLE);
+ expect(el.textContent).toContain('Trecho autorizado');
+});
+it('F0: retornos 200 vazios verdadeiros continuam distintos da indisponibilidade', async () => {
+ mocks.api.mockResolvedValue({ pode_criar: false, responsavel_id: null, documentos: [] });
+ const { el, input } = await mount();
+ expect(el.textContent).toContain('Nenhum documento disponível para seu acesso.');
+ expect(statusText(el)).not.toContain(UNAVAILABLE);
+ mocks.api.mockResolvedValueOnce([]);
+ await input('#conhecimento-busca', 'nada');
+ await act(async () => el.querySelector('form')!.requestSubmit());
+ expect(el.textContent).toContain('Nenhum trecho autorizado encontrado.');
+ expect(statusText(el)).not.toContain(SEARCH_UNAVAILABLE);
+});
+it.each([
+ ['403', () => new ApiError(403, 'Acesso indisponível')],
+ ['500', () => new ApiError(500, 'Falha sintética')],
+ ['rede', () => new TypeError('offline')],
+])('F0: erro real %s na coleção de documentos continua alerta, não indisponibilidade', async (_name, error) => {
+ mocks.api.mockReset(); mocks.api.mockRejectedValueOnce(error());
+ const { el } = await mount();
+ expect(el.querySelector('[role=alert]')).not.toBeNull();
+ expect(statusText(el)).not.toContain(UNAVAILABLE);
+ expect((el.querySelector('#conhecimento-busca') as HTMLInputElement).disabled).toBe(false);
+});
+it('F0: 401 na coleção de documentos expira a sessão', async () => {
+ const { SessionExpiredError } = await import('@/lib/api');
+ mocks.api.mockReset(); mocks.api.mockRejectedValueOnce(new SessionExpiredError());
+ const onExpired = vi.fn();
+ const el = document.createElement('div'); document.body.append(el); const root = createRoot(el);
+ dispose = () => { act(() => root.unmount()); el.remove(); };
+ await act(async () => root.render(<PainelConhecimento token="synthetic" onExpired={onExpired} />));
+ expect(onExpired).toHaveBeenCalledTimes(1);
+ expect(statusText(el)).not.toContain(UNAVAILABLE);
+});
+it('F0: erros reais da busca (500) continuam alerta', async () => {
+ const { el, input } = await mount();
+ mocks.api.mockRejectedValueOnce(new ApiError(500, 'Falha sintética da busca'));
+ await input('#conhecimento-busca', 'acolhimento');
+ await act(async () => el.querySelector('form')!.requestSubmit());
+ expect(el.querySelector('[role=alert]')?.textContent).toContain('Falha sintética da busca');
+ expect(statusText(el)).not.toContain(SEARCH_UNAVAILABLE);
+});
+it('F0: 404 na paginação, no detalhe e em ação continua erro específico', async () => {
+ mocks.api.mockResolvedValue({ ...panel(), pagina: 1, tem_mais: true });
+ const { el, click } = await mount();
+ mocks.api.mockRejectedValueOnce(new ApiError(404, 'Página não encontrada'));
+ await click('Carregar mais documentos e versões');
+ expect(el.querySelector('[role=alert]')?.textContent).toContain('Página não encontrada');
+ expect(statusText(el)).not.toContain(UNAVAILABLE);
+ expect(el.textContent).toContain('Orientação sintética');
+ mocks.api.mockRejectedValueOnce(new ApiError(404, 'Versão não encontrada'));
+ await click('Ler versão 2');
+ expect(el.querySelector('[role=alert]')?.textContent).toContain('Versão não encontrada');
+ expect(statusText(el)).not.toContain(UNAVAILABLE);
+});
+it('F0: 404 de ação editorial continua alerta e recarrega o painel', async () => {
+ const editable = panel(true); editable.documentos = [{ ...doc, versoes: [{ ...doc.versoes[0]!, acoes: ['revogar'] }] }];
+ mocks.api.mockResolvedValue(editable); const { el, click } = await mount(); await click('Revogar versão');
+ mocks.api.mockRejectedValueOnce(new ApiError(404, 'Documento não encontrado')).mockResolvedValueOnce(editable);
+ await click('Confirmar revogar versão');
+ expect(el.querySelector('[role=alert]')?.textContent).toContain('Documento não encontrado');
+ expect(statusText(el)).not.toContain(UNAVAILABLE);
+ expect(el.textContent).toContain('Orientação sintética');
+});
+it('F0: resposta antiga da coleção não sobrescreve desmontagem', async () => {
+ mocks.api.mockReset();
+ let reject: (e: unknown) => void = () => {};
+ mocks.api.mockReturnValueOnce(new Promise((_r, j) => { reject = j; }));
+ const { el } = await mount();
+ dispose();
+ dispose = () => {};
+ await act(async () => reject(notFound()));
+ expect(el.isConnected).toBe(false);
+ expect(statusText(el)).not.toContain(UNAVAILABLE);
+});
