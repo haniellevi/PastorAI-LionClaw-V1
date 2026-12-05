@@ -10,28 +10,19 @@ export interface Avaliacao {
   versao_regras: string;
   evidencias: Record<string, { estado: string; referencia: string | null }>;
 }
-export interface AvaliacaoPessoa {
-  pessoa_id: string;
-  nome: string;
-  apto_lider: boolean;
-  revisao_pastoral_pendente?: boolean;
-  origem: string | null;
-  pendencias: {
-    situacao: string;
-    status_regras: string;
-    aviso_legado: string | null;
-    motivo: string | null;
-    pendencias: { criterio: string; descricao: string }[];
-  };
-  avaliacoes: Avaliacao[];
-}
 export interface DecisaoInput {
   id: string;
   decisao: 'apto' | 'nao_apto';
   origem: 'avaliacao' | 'legado';
   motivo: string;
+  /** CAP58c [C2]: só para retificar a decisão vigente (D4-R1), quando o servidor oferecer. */
+  retifica_avaliacao_id?: string;
 }
-export async function getAvaliacao(token: string, pessoaId: string): Promise<AvaliacaoPessoa> {
+/**
+ * Detalhe de avaliação em JSON bruto. CAP58c E2: quem exibe discrimina pelo
+ * contrato (`lerDetalheAvaliacao` em `enviar-detalhe.ts`); 404 continua `ApiError`.
+ */
+export async function getAvaliacao(token: string, pessoaId: string): Promise<unknown> {
   const res = await authedFetch(token, `/enviar/pessoas/${encodeURIComponent(pessoaId)}/avaliacoes`);
   if (!res.ok) throw new ApiError(res.status, await readDetail(res) ?? 'Não foi possível carregar a avaliação.');
   return res.json();

@@ -21,9 +21,15 @@ interface Fixture {
 
 const cors = { "Access-Control-Allow-Origin": APP_URL, "Cache-Control": "no-store" };
 const person = { id: "cap58b-pessoa", nome: "Pessoa sintética CAP58b", telefone: "5500000000000", email: null, celulaId: null, tipo: "membro" };
+// CAP58c E2: detalhe no contrato v1 FUTURO (sintético, escrita habilitada); o formato antigo não mostra formulário.
 const evaluation = {
-  pessoa_id: person.id, nome: person.nome, apto_lider: false, origem: null,
-  pendencias: { situacao: "apto_para_avaliacao", status_regras: "regra sintética", aviso_legado: null, pendencias: [] }, avaliacoes: [],
+  contrato: "enviar-detalhe-v1",
+  pessoa: { id: person.id, nome: person.nome, arquivada: false, csim: false },
+  regras: { versao: "enviar-sem-criterios-v0", status: "criterios_indisponiveis" },
+  criterios: [{ criterio: "uv", estado: "nao_informada" }, { criterio: "cd", estado: "nao_informada" }, { criterio: "reencontro", estado: "nao_informada" }],
+  indicacao_administrativa: { apto_lider: false, prova_formacao: false, quem_altera: "admin" },
+  efeito_operacional: "nenhum", decisoes: [], decisao_vigente: null,
+  escrita: { estado: "habilitada", motivo: null, opcoes: ["nao_apto"] },
 };
 
 async function fulfill(route: Route, status: number, data: unknown) {
