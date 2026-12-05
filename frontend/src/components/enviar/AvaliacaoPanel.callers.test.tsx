@@ -156,6 +156,25 @@ describe.each(Object.keys(callers) as (keyof typeof callers)[])('caller %s', (ca
     expect(m.save).toHaveBeenCalledWith('fake', 'synthetic', { id: expect.any(String), decisao: 'nao_apto', origem: 'avaliacao', motivo: 'Motivo sintético' });
   });
 
+  it('v1 habilitada: POST simulado ok e releitura com falha mostram registro, erro de consulta e Repetir só com GET', async () => {
+    m.read.mockResolvedValueOnce(detalheV1Sintetico({ escrita: { estado: 'habilitada', motivo: null, opcoes: ['nao_apto'] } }))
+      .mockRejectedValueOnce(new ApiError(500, 'Falha sintética de consulta'))
+      .mockResolvedValue(detalheV1Sintetico());
+    m.save.mockResolvedValue({});
+    const el = await open();
+    const reason = panel(el).querySelector('textarea')!;
+    act(() => { Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(reason, 'Motivo sintético'); reason.dispatchEvent(new Event('input', { bubbles: true })); });
+    await act(async () => panel(el).querySelector('form')!.requestSubmit()); await flush();
+    expect(text(el)).toContain('Decisão registrada. A liderança atual foi preservada.');
+    expect(panel(el).querySelector('[role="alert"]')?.textContent).toContain('Falha sintética de consulta');
+    expect(panel(el).querySelector('form')).toBeNull();
+    const reads = m.read.mock.calls.length;
+    await click(panel(el), b => b.textContent === 'Repetir consulta'); await flush();
+    expect(m.read.mock.calls.length).toBe(reads + 1);
+    expect(m.save).toHaveBeenCalledTimes(1);
+    expect(text(el)).toContain('Registro de decisões ainda não liberado.');
+  });
+
   afterEach((ctx) => {
     // Só o caso com escrita habilitada pelo servidor pode enviar (POST simulado).
     if (!ctx.task.name.includes('habilitada')) expect(m.save).not.toHaveBeenCalled();

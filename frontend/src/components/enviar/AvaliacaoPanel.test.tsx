@@ -115,7 +115,8 @@ describe('contrato v1', () => {
   it('sem decisões: nenhuma decisão, critérios não informados e sem indicação; apto_lider=false nunca vira não apto', async () => {
     api.read.mockResolvedValue(detalheV1Sintetico());
     const el = await render();
-    expect(text(el)).toContain('Decisão pastoral registrada (sem verificação de formação)');
+    expect(el.querySelector('h4')?.textContent).toBe('Decisões pastorais (sem verificação de formação)');
+    expect(text(el)).not.toContain('Decisão pastoral registrada');
     expect(text(el)).toContain('Nenhuma decisão pastoral registrada.');
     for (const c of ['UV: não informada', 'CD: não informada', 'Reencontro: não informada']) expect(text(el)).toContain(c);
     expect(text(el)).toContain('Sem indicação administrativa');
@@ -197,6 +198,43 @@ describe('registro (só com escrita habilitada pelo servidor; POST simulado)', (
     expect(body).toEqual({ id: expect.any(String), motivo: 'Motivo sintético', ...corpo });
     expect(api.read).toHaveBeenCalledTimes(2);
     expect(text(el)).toContain('Decisão registrada. A liderança atual foi preservada.');
+  });
+
+  it.each([
+    ['5xx', () => new ApiError(503, 'Falha sintética 503')],
+    ['rede', () => new TypeError('Failed to fetch')],
+  ])('POST bem-sucedido e releitura com falha (%s): registro confirmado, erro de consulta e Repetir só refaz o GET', async (_n, error) => {
+    api.read.mockResolvedValueOnce(detalheV1Sintetico({ escrita: habilitada(['nao_apto']) }))
+      .mockRejectedValueOnce(error())
+      .mockResolvedValueOnce(detalheV1Sintetico({ decisoes: [naoApto], decisao_vigente: vigenteDe(naoApto) }));
+    api.save.mockResolvedValue({});
+    const el = await render();
+    setReason(el, 'Motivo sintético');
+    await act(async () => el.querySelector('form')!.requestSubmit());
+    expect(api.save).toHaveBeenCalledTimes(1);
+    expect(el.querySelector('[role="status"]')?.textContent).toBe('Decisão registrada. A liderança atual foi preservada.');
+    expect(el.querySelector('[role="alert"]')?.textContent).toContain('A decisão foi registrada, mas não foi possível atualizar a consulta das decisões');
+    expect(el.querySelector('form')).toBeNull();
+    const retry = [...el.querySelectorAll('button')].find(b => b.textContent === 'Repetir consulta')!;
+    expect(retry).toBeDefined();
+    await act(async () => retry.click());
+    expect(api.read).toHaveBeenCalledTimes(3);
+    expect(api.save).toHaveBeenCalledTimes(1);
+    expect(el.querySelector('[role="alert"]')).toBeNull();
+    expect(text(el)).toContain('Última decisão pastoral: Não apto neste momento (decisão pastoral)');
+  });
+
+  it('falha do POST continua erro de registro, sem Repetir consulta nem releitura', async () => {
+    api.read.mockResolvedValue(detalheV1Sintetico({ escrita: habilitada(['nao_apto']) }));
+    api.save.mockRejectedValue(new ApiError(422, 'Recusa sintética 422'));
+    const el = await render();
+    setReason(el, 'Motivo sintético');
+    await act(async () => el.querySelector('form')!.requestSubmit());
+    expect(el.querySelector('[role="alert"]')?.textContent).toBe('Recusa sintética 422');
+    expect(text(el)).not.toContain('Decisão registrada');
+    expect(text(el)).not.toContain('Repetir consulta');
+    expect(api.read).toHaveBeenCalledTimes(1);
+    expect(el.querySelector('form')).not.toBeNull();
   });
 
   it('motivo é obrigatório, limitado a 300 e orientado contra dado sensível', async () => {

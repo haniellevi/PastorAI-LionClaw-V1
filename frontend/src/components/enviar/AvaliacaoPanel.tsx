@@ -62,12 +62,26 @@ export function AvaliacaoPanel({ pessoaId, token, onExpired, onSaved }: {
     setBusy(true); setError(null); setSuccess(false);
     try {
       await postAvaliacao(token, pessoaId, pending.current!);
-      pending.current = null; setMotivo(''); setOpcao(null); setSuccess(true);
-      setData(await load());
-      await onSaved?.();
     } catch (err) {
       if (err instanceof SessionExpiredError) onExpired();
       else setError({ message: err instanceof Error ? err.message : 'Não foi possível registrar a avaliação.', retry: false });
+      setBusy(false);
+      return;
+    }
+    pending.current = null; setMotivo(''); setOpcao(null); setSuccess(true);
+    // Registro confirmado; falha da releitura é erro de consulta (Repetir só refaz o GET).
+    try {
+      setData(await load());
+    } catch (err) {
+      if (err instanceof SessionExpiredError) { onExpired(); setBusy(false); return; }
+      setData(null);
+      setError({ message: `A decisão foi registrada, mas não foi possível atualizar a consulta das decisões: ${err instanceof Error ? err.message : 'erro desconhecido'}.`, retry: true });
+    }
+    try {
+      await onSaved?.();
+    } catch (err) {
+      if (err instanceof SessionExpiredError) onExpired();
+      else setError(prev => prev ?? { message: err instanceof Error ? err.message : 'Não foi possível atualizar o cadastro.', retry: false });
     } finally { setBusy(false); }
   }
 
@@ -81,7 +95,7 @@ export function AvaliacaoPanel({ pessoaId, token, onExpired, onSaved }: {
     {!data && !error ? <p role="status">Carregando decisões…</p> : null}
     {data?.formato === 'nao_reconhecido' ? <p role="note">Formato de avaliação não reconhecido nesta versão; nada é mostrado como aptidão.</p> : null}
     {detalhe ? <>
-      <p>Decisão pastoral registrada (sem verificação de formação).</p>
+      <h4>Decisões pastorais (sem verificação de formação)</h4>
       <ul aria-label="Critérios de formação">{detalhe.criterios.map(c => <li key={c.criterio}>{ROTULO_CRITERIO[c.criterio]}: não informada</li>)}</ul>
       <p>{detalhe.indicacao_administrativa.apto_lider ? 'Indicação administrativa: sim (não comprova formação)' : 'Sem indicação administrativa'}</p>
       <p>{ultima ? `Última decisão pastoral: ${ROTULO_TIPO[ultima.tipo]}` : 'Nenhuma decisão pastoral registrada.'}</p>
