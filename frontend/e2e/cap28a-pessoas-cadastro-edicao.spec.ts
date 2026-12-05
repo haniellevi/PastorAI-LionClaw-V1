@@ -65,6 +65,7 @@ async function contactsContract(page: Page, patchSemantics: PatchSemantics = "pu
     const path = url.pathname;
     const method = request.method();
     if (method === "OPTIONS") { await route.fulfill({ status: 204, headers: cors }); return; }
+    // Contrato futuro de /enviar e do detalhe de avaliação; fora do recorte CAP58b (Contatos não muda).
     if (method === "GET" && ["/enviar/pessoas", "/enviar/historico"].includes(path)) {
       await json(route, 200, { items: [], total: 0, page: 1, page_size: 25 }); return;
     }
