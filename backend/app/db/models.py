@@ -1281,6 +1281,131 @@ class ConsolidacaoEtapa(Base):
     )
 
 
+CONSOLIDACAO_CONVITE_STATUSES: tuple[str, ...] = (
+    "atribuida",
+    "aceita",
+    "recusada",
+    "expirada",
+    "substituida",
+    "obsoleta",
+)
+
+
+class ConsolidacaoConvite(Base):
+    """Convite de fonovisita com aceite em 24h (CAP55b).
+
+    Espelha a migration ``20261204_210000_consolidacao_convites.sql``.
+    A FK física composta ``(igreja_id, consolidacao_id) -> consolidacoes
+    (igreja_id, id)`` existe SÓ na migration: declarar aqui exigiria declarar a
+    chave ``consolidacoes_igreja_id_id_key`` no ORM, e ``metadata.create_all``
+    passaria a fabricá-la nos testes (proibido pelo R-06 do CAP55b). As FKs
+    compostas para ``app_users`` usam a chave já declarada em ``AppUser``.
+    """
+
+    __tablename__ = "consolidacao_convites"
+    __table_args__ = (
+        UniqueConstraint(
+            "igreja_id", "id", name="consolidacao_convites_igreja_id_id_key"
+        ),
+        ForeignKeyConstraint(
+            ("igreja_id", "responsavel_id"),
+            ("app_users.igreja_id", "app_users.id"),
+            name="consolidacao_convites_tenant_responsavel_fkey",
+        ),
+        ForeignKeyConstraint(
+            ("igreja_id", "responsavel_anterior_id"),
+            ("app_users.igreja_id", "app_users.id"),
+            name="consolidacao_convites_tenant_responsavel_anterior_fkey",
+        ),
+        ForeignKeyConstraint(
+            ("igreja_id", "atribuida_por"),
+            ("app_users.igreja_id", "app_users.id"),
+            name="consolidacao_convites_tenant_atribuida_por_fkey",
+        ),
+        CheckConstraint(
+            "status in ('atribuida', 'aceita', 'recusada', 'expirada', "
+            "'substituida', 'obsoleta')",
+            name="consolidacao_convites_status_chk",
+        ),
+        CheckConstraint(
+            "prazo_aceite = criada_em + interval '24 hours'",
+            name="consolidacao_convites_prazo_chk",
+        ),
+        CheckConstraint(
+            "(status = 'atribuida') = (encerrado_em is null)",
+            name="consolidacao_convites_encerramento_chk",
+        ),
+        CheckConstraint(
+            "encerrado_em is null or encerrado_em >= criada_em",
+            name="consolidacao_convites_encerrado_em_chk",
+        ),
+        CheckConstraint(
+            "not autoatribuicao or "
+            "(status = 'aceita' and responsavel_id = atribuida_por)",
+            name="consolidacao_convites_autoatribuicao_chk",
+        ),
+        Index(
+            "consolidacao_convites_pendente_uidx",
+            "igreja_id",
+            "consolidacao_id",
+            unique=True,
+            postgresql_where=text("status = 'atribuida'"),
+        ),
+        Index(
+            "consolidacao_convites_consolidacao_criada_idx",
+            "igreja_id",
+            "consolidacao_id",
+            "criada_em",
+        ),
+        Index(
+            "consolidacao_convites_responsavel_idx", "igreja_id", "responsavel_id"
+        ),
+        Index(
+            "consolidacao_convites_responsavel_anterior_idx",
+            "igreja_id",
+            "responsavel_anterior_id",
+            postgresql_where=text("responsavel_anterior_id is not null"),
+        ),
+        Index(
+            "consolidacao_convites_atribuida_por_idx", "igreja_id", "atribuida_por"
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    igreja_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("igrejas.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    consolidacao_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), nullable=False
+    )
+    responsavel_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), nullable=False
+    )
+    responsavel_anterior_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), nullable=True
+    )
+    atribuida_por: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), nullable=False
+    )
+    status: Mapped[str] = mapped_column(
+        Text, nullable=False, server_default=text("'atribuida'")
+    )
+    autoatribuicao: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default=text("false")
+    )
+    criada_em: Mapped[dt.datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=text("now()")
+    )
+    prazo_aceite: Mapped[dt.datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+    encerrado_em: Mapped[dt.datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
+
 class Multiplicacao(Base):
     """Cell multiplication (enviar — delta-027). Approval gated by supervisao_ok.
 
