@@ -2,6 +2,7 @@
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';
+import { detalheV1Sintetico } from '@/lib/enviar-detalhe.test-fixtures';
 import { canSee } from '@/lib/permissions';
 import { EnviarScreen } from './EnviarScreen';
 const mocks=vi.hoisted(()=>({lookup:vi.fn(),read:vi.fn(),expire:vi.fn()}));
@@ -17,7 +18,8 @@ it('pastor sem admin acessa Enviar e seleciona pessoa para avaliação',async()=
  expect(canSee('contatos',['pastor'])).toBe(false);
  expect(canSee('enviar',['pastor'])).toBe(true);
  mocks.lookup.mockResolvedValue({items:[{id:'synthetic',nome:'Pessoa sintética'}],page:1,pageSize:25,total:1});
- mocks.read.mockResolvedValue({pessoa_id:'synthetic',nome:'Pessoa sintética',apto_lider:false,origem:null,pendencias:{situacao:'pendente',status_regras:'aguarda confirmação pastoral',pendencias:[]},avaliacoes:[]});
+ // CAP58c E2: detalhe v1 FUTURO e sintético com escrita habilitada.
+ mocks.read.mockResolvedValue(detalheV1Sintetico({escrita:{estado:'habilitada',motivo:null,opcoes:['nao_apto']}}));
  const el=document.createElement('div');document.body.append(el);const root=createRoot(el);cleanup=()=>{act(()=>root.unmount());el.remove()};
  await act(async()=>root.render(<EnviarScreen/>));
  const candidate=[...el.querySelectorAll('button')].find(b=>b.textContent==='Pessoa sintética');

@@ -57,26 +57,31 @@ async function peopleFixture(page: Page) {
     if (method === "GET" && ["/enviar/pessoas", "/enviar/historico"].includes(path)) {
       await json(route, 200, { items: [], total: 0, page: 1, page_size: 25 }); return;
     }
+    // CAP58c E2: detalhe no contrato v1 FUTURO (`enviar-detalhe-v1`), sintético; POST simulado, sem backend real.
     const evaluationMatch = /^\/enviar\/pessoas\/(ux-person-\d+)\/avaliacoes$/.exec(path);
     if (evaluationMatch && (method === "GET" || method === "POST")) {
       const id = evaluationMatch[1]!;
       const candidate = people.find(person => person.id === id)!;
       const history = avaliacoes.get(id) ?? [];
-      const evidencias = { uv: { estado: "indisponivel_nesta_base", referencia: null }, cd: { estado: "indisponivel_nesta_base", referencia: null }, reencontro: { estado: "pendente", referencia: null } };
       if (method === "POST") {
         const input = request.postDataJSON();
         writes.push({ path, body: input });
-        const row = { ...input, pessoa_id: id, autor_id: ACTOR_ID, criada_em: "2026-10-18T12:00:00Z", versao_regras: "enviar-v1-provisoria", evidencias };
+        const row = { ...input, ordem: history.length + 1, tipo: input.decisao === "apto" ? "confirma_indicacao_administrativa" : "nao_apto_no_momento",
+          autor: { id: ACTOR_ID, nome: "Coordenação Laboratório" }, criada_em: "2026-10-18T12:00:00Z", versao_regras: "enviar-sem-criterios-v0", retifica_avaliacao_id: input.retifica_avaliacao_id ?? null };
         history.unshift(row); avaliacoes.set(id, history);
-        candidate.aptoLider = input.decisao === "apto";
         await json(route, 201, row); return;
       }
+      const vigente = history[0] as Record<string, unknown> | undefined;
       await json(route, 200, {
-        pessoa_id: id, nome: candidate.nome, apto_lider: candidate.aptoLider,
-        origem: history[0]?.origem ?? (candidate.aptoLider ? "legado" : null),
-        pendencias: { situacao: "pendente", status_regras: "aguarda confirmação pastoral", aviso_legado: candidate.aptoLider ? "origem legada, comprovação pendente" : null,
-          pendencias: [{ criterio: "uv", descricao: "UV: indisponível nesta base" }, { criterio: "cd", descricao: "CD certificado: indisponível nesta base" }, { criterio: "reencontro", descricao: "Reencontro confirmado: comprovação pendente" }] },
-        avaliacoes: history,
+        contrato: "enviar-detalhe-v1",
+        pessoa: { id, nome: candidate.nome, arquivada: false, csim: false },
+        regras: { versao: "enviar-sem-criterios-v0", status: "criterios_indisponiveis" },
+        criterios: [{ criterio: "uv", estado: "nao_informada" }, { criterio: "cd", estado: "nao_informada" }, { criterio: "reencontro", estado: "nao_informada" }],
+        indicacao_administrativa: { apto_lider: candidate.aptoLider, prova_formacao: false, quem_altera: "admin" },
+        efeito_operacional: "nenhum",
+        decisoes: history,
+        decisao_vigente: vigente ? { id: vigente.id, decisao: vigente.decisao, origem: vigente.origem, tipo: vigente.tipo, criada_em: vigente.criada_em } : null,
+        escrita: { estado: "habilitada", motivo: null, opcoes: ["nao_apto"] },
       }); return;
     }
     if (path === "/contacts" && method === "GET") {
@@ -367,14 +372,14 @@ for (const width of [390, 1440]) {
 }
 
 
-test("Coordenação registra avaliação motivada e consulta o histórico no cadastro (contrato futuro)", async ({ page }) => {
+test("Coordenação registra decisão pastoral motivada e consulta o histórico no cadastro (contrato v1 futuro)", async ({ page }) => {
   const safety = await armBrowserSafety(page);
   const fixture = await peopleFixture(page);
   await loginThroughUi(page);
   await page.goto("/gestao#contatos");
   await page.getByRole("button", { name: "Abrir pessoa: Marina Laboratório", exact: true }).click();
   const panel = page.getByRole("region", { name: "Avaliação de aptidão à liderança", exact: true });
-  await expect(panel.getByText("UV: indisponível nesta base", { exact: true })).toBeVisible();
+  await expect(panel.getByText("UV: não informada", { exact: true })).toBeVisible();
   await expect(panel.getByLabel("Decisão", { exact: true })).toHaveValue("nao_apto");
   await panel.getByLabel("Motivo obrigatório").fill("Revisão sintética: formação ainda pendente");
   expect(fixture.writes).toEqual([]);
