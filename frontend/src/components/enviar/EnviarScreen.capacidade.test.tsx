@@ -2,6 +2,7 @@
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { detalheV1Sintetico } from '@/lib/enviar-detalhe.test-fixtures';
 import { ApiError } from '@/lib/dashboard-api';
 import { EnviarScreen } from './EnviarScreen';
 
@@ -18,7 +19,8 @@ globalThis.IS_REACT_ACT_ENVIRONMENT=true;
 
 const unavailable={available:false as const};
 const page=<T,>(items:T[])=>({available:true as const,items,total:items.length,page:1,page_size:25});
-const evaluation={pessoa_id:'synthetic',nome:'Pessoa sintética',apto_lider:false,origem:null,pendencias:{situacao:'apto_para_avaliacao',status_regras:'regra sintética',aviso_legado:null,pendencias:[]},avaliacoes:[]};
+// CAP58c E2: detalhe v1 FUTURO e sintético com escrita habilitada (o formato antigo não mostra formulário).
+const evaluation=detalheV1Sintetico({escrita:{estado:'habilitada',motivo:null,opcoes:['nao_apto']}});
 function deferred<T>(){let resolve!:(value:T)=>void;const promise=new Promise<T>(r=>{resolve=r});return {promise,resolve};}
 let cleanup=()=>{};
 beforeEach(()=>{
