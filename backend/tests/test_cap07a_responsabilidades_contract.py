@@ -74,8 +74,7 @@ def test_create_app_registers_the_three_routes_consumed_by_the_ui():
     assert ("POST", "/responsabilidades") in routes
     assert ("POST", "/responsabilidades/{responsabilidade_id}/encerrar") in routes
     assert ("GET", "/responsabilidades/capacidades") in routes
-    # Retificação ainda não existe como rota: depende de estrutura não aprovada.
-    assert not any(p.endswith("/retificar") for _, p in routes)
+    assert ("POST", "/responsabilidades/{responsabilidade_id}/retificar") in routes
     # Sem rota de exclusão ou edição livre: o histórico só admite encerramento.
     assert not {
         (m, p) for m, p in routes
@@ -153,7 +152,9 @@ def test_closed_writes_answer_503_without_touching_the_database(client_as, escri
         json={"pessoa_id": PESSOA, "setor": "agenda", "inicio": "2026-12-10", "fim": None},
     )
     closed = client.post(f"/responsabilidades/{uuid4()}/encerrar", json={"fim": "2026-12-20"})
-    for response in (created, closed):
+    rectified = client.post(f"/responsabilidades/{uuid4()}/retificar",
+                            json={"motivo": "Lançamento na Pessoa errada"})
+    for response in (created, closed, rectified):
         assert response.status_code == 503
         assert response.json()["detail"] == (
             "O registro de responsabilidades ainda não foi habilitado. "
@@ -182,12 +183,38 @@ def test_capabilities_report_the_server_state(monkeypatch, client_as, escrita, e
     monkeypatch.setattr(service, "_autor", lambda db, user: seen.append(user.roles) or (None, None))
     response = client_as("pastor").get("/responsabilidades/capacidades")
     assert response.status_code == 200
-    assert response.json() == {"escrita_habilitada": enabled, "retificacao_disponivel": False}
+    assert response.json() == {"escrita_habilitada": enabled, "retificacao_disponivel": enabled}
     assert seen == [frozenset({"pastor"})]  # papel vivo conferido, como na listagem
 
 
 def test_capabilities_are_restricted_like_the_list(client_as):
     assert client_as("lider_g12").get("/responsabilidades/capacidades").status_code == 403
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {},
+        {"motivo": "curto"},
+        {"motivo": "          espaços  "},
+        {"motivo": "x" * 501},
+        {"motivo": "Motivo válido de teste", "anulada_por": PESSOA},
+        {"motivo": "Motivo válido de teste", "anulada_em": "2026-12-04T00:00:00Z"},
+        {"motivo": "Motivo válido de teste", "correcao": {"pessoa_id": PESSOA, "setor": "agenda"}},
+        {"motivo": "Motivo válido de teste",
+         "correcao": {"pessoa_id": PESSOA, "setor": "agenda", "inicio": "2026-12-10", "retifica_id": PESSOA}},
+    ],
+)
+def test_rectification_payload_is_strict(client_as, body):
+    response = client_as("admin").post(f"/responsabilidades/{uuid4()}/retificar", json=body)
+    assert response.status_code == 422
+
+
+@pytest.mark.parametrize("role", ["lider_g12", "membro", "operador"])
+def test_rectification_is_restricted_to_admin_and_pastor(client_as, role):
+    response = client_as(role).post(f"/responsabilidades/{uuid4()}/retificar",
+                                    json={"motivo": "Lançamento na Pessoa errada"})
+    assert response.status_code == 403
 
 
 def test_ui_setores_match_the_router_literal():
