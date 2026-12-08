@@ -50,6 +50,53 @@ test("Hoje apresenta ação principal e permite descobrir as demais por teclado"
   expectCleanBrowser(safety);
 });
 
+for (const action of ["Assumir", "Atribuir responsável"]) {
+  test(`Hoje recupera foco após conflito de ${action} que realoca a linha`, async ({ page }) => {
+    const safety = await armBrowserSafety(page);
+    await loginThroughUi(page);
+    const item = page.locator(".dh-item").first();
+    await item.locator("summary").focus();
+    await page.keyboard.press("Enter");
+    const opener = item.getByRole("button", { name: new RegExp(`^${action}:`) });
+    let releaseResponse!: () => void;
+    const responseGate = new Promise<void>((resolve) => { releaseResponse = resolve; });
+    await page.route(`${API_URL}/work-queue/*/action`, async (route) => {
+      await responseGate;
+      await route.fulfill({
+        status: 409,
+        json: { detail: { status: "assumido", responsavelId: "00000000-0000-4000-8000-000000000099" } },
+        headers: { "access-control-allow-origin": "*" },
+      });
+    });
+    await opener.focus();
+    await page.keyboard.press("Enter");
+    const dialog = page.getByRole("dialog", { name: "Atribuir responsável" });
+    if (action === "Atribuir responsável") {
+      await expect(dialog).toBeVisible();
+      await dialog.locator(".dh-picker-row").first().click();
+      await dialog.getByRole("button", { name: "Fechar" }).focus();
+      await expect(dialog.locator(".dh-picker-row").first()).toBeDisabled();
+    } else {
+      await expect(opener).toBeDisabled();
+    }
+    releaseResponse();
+    await expect(page.getByRole("list", { name: "Responsável não identificado" }).getByRole("listitem")).toHaveCount(1);
+    await expect(page.locator(".dh-item")).toHaveCount(1);
+    await expect(item.getByRole("alert")).toContainText("Já tratado por outro usuário");
+    if (action === "Atribuir responsável") {
+      await expect(dialog).toBeVisible();
+      await expect(dialog.getByRole("button", { name: "Fechar" })).toBeFocused();
+      await page.keyboard.press("Escape");
+      await expect(dialog).toBeHidden();
+    }
+    await expect(page.locator("#dashboard-queue-title")).toBeFocused();
+    // A resposta 409 é proposital; nenhum erro inesperado ou origem externa.
+    expect(safety.consoleErrors.every((error) => error.includes("409"))).toBeTruthy();
+    expect(safety.pageErrors).toEqual([]);
+    expect(safety.externalRequests).toEqual([]);
+  });
+}
+
 test("no celular o atendimento preserva busca e rascunho ao voltar à lista", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   const safety = await armBrowserSafety(page);

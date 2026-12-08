@@ -3,7 +3,7 @@ import { act, createElement as h } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { WorkItem } from "@/lib/dashboard-api";
+import { StaleItemError, type WorkItem } from "@/lib/dashboard-api";
 
 const authState = vi.hoisted(() => ({
   roles: ["admin"] as string[],
@@ -785,6 +785,82 @@ describe("DashboardScreen — composição por responsabilidades", () => {
     expect(container.querySelectorAll('[data-q="q1"]')).toHaveLength(1);
     expect(container.querySelector('[data-q="q1"]')?.closest('[role="list"]')?.getAttribute("aria-label")).toBe("Responsável não identificado");
     expect(document.activeElement).toBe(container.querySelector("#dashboard-queue-title"));
+  });
+
+  describe("foco em conflito que realoca a fila", () => {
+    function expectRelocatedConflict() {
+      const rows = container.querySelectorAll('[data-q="q1"]');
+      expect(rows).toHaveLength(1);
+      expect(rows[0]?.closest('[role="list"]')?.getAttribute("aria-label")).toBe("Responsável não identificado");
+      expect(rows[0]?.querySelector('[role="alert"]')?.textContent).toContain("Já tratado por outro usuário");
+    }
+
+    function openAction(label: string) {
+      const button = container.querySelector<HTMLButtonElement>(`[data-q="q1"] button[aria-label^="${label}:"]`)!;
+      act(() => {
+        button.closest("details")!.open = true;
+        button.focus();
+        button.click();
+      });
+      return button;
+    }
+
+    it.each(["linha", "botão desabilitado", "outra linha", "filtro"])("mantém foco adequado no conflito de assumir: %s", async (target) => {
+      const pending = deferred<never>();
+      apiMock.fetchWorkQueuePage.mockResolvedValue({
+        items: [workItem, { ...workItem, id: "q2", titulo: "Outra ação" }],
+        page: 1, pageSize: 25, total: 2,
+      });
+      apiMock.queueAction.mockReturnValue(pending.promise);
+      await renderScreen();
+      const opener = openAction("Assumir");
+      const other = target === "outra linha"
+        ? container.querySelector<HTMLElement>('[data-q="q2"] summary')
+        : buttonWithText("Todos");
+      if (target === "botão desabilitado") act(() => {
+        expect(opener.disabled).toBe(true);
+        document.body.tabIndex = -1;
+        document.body.focus();
+        document.body.removeAttribute("tabindex");
+        expect(document.activeElement).toBe(document.body);
+      });
+      else if (target !== "linha") act(() => other!.focus());
+      pending.reject(new StaleItemError("Conflito", "assumido", "u2"));
+      await flush();
+      expectRelocatedConflict();
+      expect(opener.isConnected).toBe(false);
+      expect(document.activeElement).toBe(target === "linha" || target === "botão desabilitado"
+        ? container.querySelector("#dashboard-queue-title")
+        : other);
+    });
+
+    it.each([true, false])("preserva modal e restaura foco ao fechar (realocação: %s)", async (moves) => {
+      const pending = deferred<never>();
+      apiMock.fetchTeamLookup.mockResolvedValue({
+        items: [{ usuarioId: "u3", nome: "Pessoa Destino", papeis: ["pastor"], tiposFila: ["visitante"] }],
+        page: 1, pageSize: 100, total: 1,
+      });
+      apiMock.queueAction.mockReturnValue(pending.promise);
+      await renderScreen();
+      const opener = openAction("Atribuir responsável");
+      const dialog = container.querySelector('[role="dialog"]')!;
+      const choice = dialog.querySelector<HTMLButtonElement>(".dh-picker-row")!;
+      act(() => choice.click());
+      const close = dialog.querySelector<HTMLButtonElement>(".ds-dialog-close")!;
+      act(() => close.focus());
+      pending.reject(new StaleItemError("Conflito", "assumido", moves ? "u2" : null));
+      await flush();
+      expect(container.querySelector('[role="dialog"]')).toBe(dialog);
+      expect(document.activeElement).toBe(close);
+      expect(opener.isConnected).toBe(!moves);
+      if (moves) expectRelocatedConflict();
+      else expect(container.querySelector('[data-q="q1"] [role="alert"]')?.textContent).toContain("Já tratado por outro usuário");
+      act(() => close.click());
+      expect(container.querySelector('[role="dialog"]')).toBeNull();
+      expect(document.activeElement).toBe(moves
+        ? container.querySelector("#dashboard-queue-title")
+        : opener);
+    });
   });
 
   it("mantém três ações na primeira visão e permite expandir a fila", async () => {

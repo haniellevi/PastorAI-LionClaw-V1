@@ -276,6 +276,7 @@ export function DashboardScreen() {
   const locallyRemovedItemIds = useRef<Set<string>>(new Set());
   const modalRef = useRef<ModalState | null>(modal);
   modalRef.current = modal;
+  const relocatedAssignmentModal = useRef<ModalState | null>(null);
 
   useEffect(() => {
     if (canUseCellLink) return;
@@ -649,6 +650,16 @@ export function DashboardScreen() {
     document.getElementById("dashboard-queue-title")?.focus();
   }, [queueFocusRequest]);
 
+  // DsDialog restaura o invocador ao desmontar. Se a linha mudou de grupo
+  // durante um conflito, esse elemento pode não existir mais.
+  useEffect(() => {
+    if (!relocatedAssignmentModal.current || modal === relocatedAssignmentModal.current) return;
+    relocatedAssignmentModal.current = null;
+    if (!modal && document.activeElement === document.body) {
+      document.getElementById("dashboard-queue-title")?.focus();
+    }
+  }, [modal]);
+
   // ---- hero: saudação + data + nº de ações pendentes ----------------------
   const firstName = dashboardGreetingName(user?.chatNome, user?.nome);
   const greeting = useMemo(() => {
@@ -754,14 +765,30 @@ export function DashboardScreen() {
   }, []);
 
   const handleStale = useCallback(
-    (item: WorkItem, err: StaleItemError) => {
+    (item: WorkItem, err: StaleItemError, focusedBefore: Element | null = null) => {
       const name =
         (err.responsavelId && memberById.get(err.responsavelId)?.nome) ||
         "outro usuário";
       setConflicts((prev) => ({ ...prev, [item.id]: `Já tratado por ${name}` }));
+      const responsibleId = err.responsavelId ?? item.responsavelId;
+      if (responsibleId !== item.responsavelId) {
+        const currentModal = modalRef.current;
+        if (currentModal?.kind === "assign" && currentModal.item.id === item.id) {
+          relocatedAssignmentModal.current = currentModal;
+        } else if (!currentModal && (
+          document.activeElement?.closest("[data-q]")?.getAttribute("data-q") === item.id ||
+          // Chromium desfoca um botão quando ele fica disabled durante a ação.
+          (document.activeElement === document.body &&
+            focusedBefore?.matches(":disabled") &&
+            focusedBefore.closest("[data-q]")?.getAttribute("data-q") === item.id &&
+            focusedBefore.isConnected)
+        )) {
+          setQueueFocusRequest((request) => request + 1);
+        }
+      }
       patchItem(item.id, {
         status: err.itemStatus ?? "assumido",
-        responsavelId: err.responsavelId ?? item.responsavelId,
+        responsavelId: responsibleId,
       });
     },
     [memberById, patchItem],
@@ -771,6 +798,7 @@ export function DashboardScreen() {
   const handleAssume = useCallback(
     async (item: WorkItem) => {
       if (!token || !user) return;
+      const focusedBefore = document.activeElement;
       setBusyItemId(item.id);
       clearConflict(item.id);
       try {
@@ -784,7 +812,7 @@ export function DashboardScreen() {
       } catch (err) {
         if (handleSessionError(err)) return;
         if (err instanceof StaleItemError) {
-          handleStale(item, err);
+          handleStale(item, err, focusedBefore);
           return;
         }
         flashToast({
