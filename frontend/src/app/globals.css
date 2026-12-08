@@ -9031,3 +9031,13 @@ table.data-table {
   .screen-chat.ib { height: auto; min-height: 0; }
   .ib .inbox { min-height: 0; }
 }
+
+.dh-queue-group-title {
+  margin: var(--s3) 0 var(--s1);
+  font: 650 14px/1.5 var(--font);
+  overflow-wrap: anywhere;
+}
+.dh-queue-group-title span {
+  color: var(--text-secondary);
+  font-weight: 400;
+}

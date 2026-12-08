@@ -504,6 +504,9 @@ describe("DashboardScreen — autorização para atribuir fila", () => {
     expect(document.activeElement).toBe(
       container.querySelector("#dashboard-queue-title"),
     );
+    act(() => buttonWithText("Todos")?.click());
+    expect(container.querySelectorAll('[data-q="q1"]')).toHaveLength(1);
+    expect(container.querySelector('[data-q="q1"]')?.closest('[role="list"]')?.getAttribute("aria-label")).toBe("Pastor Dois");
   });
 });
 
@@ -740,6 +743,50 @@ describe("DashboardScreen — composição por responsabilidades", () => {
     expect(apiMock.getMyNotices).not.toHaveBeenCalled();
   });
 
+  it("agrupa somente ações exibidas por ID, preservando a prioridade global", async () => {
+    const ids = ["u1", null, "u1", "u2", "unknown-id"];
+    apiMock.fetchWorkQueuePage.mockResolvedValue({
+      items: ids.map((responsavelId, index) => ({
+        ...workItem, id: `group-${index}`, titulo: `Teste ${index}`,
+        responsavelId, prioridade: index + 1,
+      })),
+      page: 1, pageSize: 25, total: ids.length,
+    });
+    apiMock.fetchTeamLookup.mockResolvedValue({
+      items: ["u1", "u2"].map((usuarioId) => ({
+        usuarioId, nome: "Nome igual", papeis: ["pastor"], tiposFila: ["visitante"],
+      })),
+      page: 1, pageSize: 100, total: 2,
+    });
+    await renderScreen();
+    const groups = () => [...container.querySelectorAll("#dashboard-work-queue [role=list]")];
+    const titles = () => groups().map((group) => [...group.querySelectorAll(".dh-item-title")].map((title) => title.textContent));
+    expect(titles()).toEqual([["Teste 0", "Teste 2"], ["Teste 1"]]);
+    expect(groups().map((group) => group.getAttribute("aria-label"))).toEqual(["Nome igual", "Não atribuído"]);
+    expect(container.querySelectorAll("#dashboard-work-queue .ds-btn--primary")).toHaveLength(1);
+    act(() => buttonWithText("Ver todas as 5 ações")?.click());
+    expect(titles()).toEqual([["Teste 0", "Teste 2"], ["Teste 1"], ["Teste 3"], ["Teste 4"]]);
+    expect(groups().map((group) => group.getAttribute("aria-label"))).toEqual(["Nome igual", "Não atribuído", "Nome igual", "Responsável não identificado"]);
+    expect(container.textContent).not.toContain("unknown-id");
+    act(() => buttonWithText("Meus")?.click());
+    expect(titles()).toEqual([["Teste 0", "Teste 2"]]);
+  });
+
+  it("realoca a ação assumida sem perder o foco da fila", async () => {
+    apiMock.queueAction.mockResolvedValue({ status: "assumido", responsavelId: "u1" });
+    await renderScreen();
+    const assume = container.querySelector<HTMLButtonElement>('[data-q="q1"] button[aria-label^="Assumir:"]')!;
+    act(() => {
+      assume.closest("details")!.open = true;
+      assume.focus();
+      assume.click();
+    });
+    await flush();
+    expect(container.querySelectorAll('[data-q="q1"]')).toHaveLength(1);
+    expect(container.querySelector('[data-q="q1"]')?.closest('[role="list"]')?.getAttribute("aria-label")).toBe("Responsável não identificado");
+    expect(document.activeElement).toBe(container.querySelector("#dashboard-queue-title"));
+  });
+
   it("mantém três ações na primeira visão e permite expandir a fila", async () => {
     apiMock.fetchWorkQueuePage.mockResolvedValue({
       items: Array.from({ length: 5 }, (_, index) => ({
@@ -905,6 +952,10 @@ describe("DashboardScreen — composição por responsabilidades", () => {
 
   it("preserva a fila e remove somente atribuição quando o lookup falha", async () => {
     apiMock.fetchTeamLookup.mockRejectedValueOnce(new Error("equipe offline"));
+    apiMock.fetchWorkQueuePage.mockResolvedValue({
+      items: [workItem, { ...workItem, id: "assigned", responsavelId: "u2" }],
+      page: 1, pageSize: 25, total: 2,
+    });
 
     await renderScreen();
 
@@ -912,6 +963,8 @@ describe("DashboardScreen — composição por responsabilidades", () => {
     expect(buttonWithText("Assumir")).toBeDefined();
     expect(buttonWithText("Atribuir")).toBeUndefined();
     expect(container.textContent).toContain("indisponíveis agora: equipe");
+    expect(container.querySelector('[data-q="assigned"]')?.closest('[role="list"]')?.getAttribute("aria-label")).toBe("Responsável não identificado");
+    expect(container.querySelector('[data-q="q1"]')?.closest('[role="list"]')?.getAttribute("aria-label")).toBe("Não atribuído");
   });
 
   it("preserva a fila e remove somente vínculo quando a lista de células falha", async () => {
