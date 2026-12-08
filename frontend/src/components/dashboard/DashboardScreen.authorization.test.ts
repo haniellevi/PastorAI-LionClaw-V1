@@ -3,7 +3,7 @@ import { act, createElement as h } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { WorkItem } from "@/lib/dashboard-api";
+import { StaleItemError, type WorkItem } from "@/lib/dashboard-api";
 
 const authState = vi.hoisted(() => ({
   roles: ["admin"] as string[],
@@ -504,6 +504,9 @@ describe("DashboardScreen — autorização para atribuir fila", () => {
     expect(document.activeElement).toBe(
       container.querySelector("#dashboard-queue-title"),
     );
+    act(() => buttonWithText("Todos")?.click());
+    expect(container.querySelectorAll('[data-q="q1"]')).toHaveLength(1);
+    expect(container.querySelector('[data-q="q1"]')?.closest('[role="list"]')?.getAttribute("aria-label")).toBe("Pastor Dois");
   });
 });
 
@@ -740,6 +743,126 @@ describe("DashboardScreen — composição por responsabilidades", () => {
     expect(apiMock.getMyNotices).not.toHaveBeenCalled();
   });
 
+  it("agrupa somente ações exibidas por ID, preservando a prioridade global", async () => {
+    const ids = ["u1", null, "u1", "u2", "unknown-id"];
+    apiMock.fetchWorkQueuePage.mockResolvedValue({
+      items: ids.map((responsavelId, index) => ({
+        ...workItem, id: `group-${index}`, titulo: `Teste ${index}`,
+        responsavelId, prioridade: index + 1,
+      })),
+      page: 1, pageSize: 25, total: ids.length,
+    });
+    apiMock.fetchTeamLookup.mockResolvedValue({
+      items: ["u1", "u2"].map((usuarioId) => ({
+        usuarioId, nome: "Nome igual", papeis: ["pastor"], tiposFila: ["visitante"],
+      })),
+      page: 1, pageSize: 100, total: 2,
+    });
+    await renderScreen();
+    const groups = () => [...container.querySelectorAll("#dashboard-work-queue [role=list]")];
+    const titles = () => groups().map((group) => [...group.querySelectorAll(".dh-item-title")].map((title) => title.textContent));
+    expect(titles()).toEqual([["Teste 0", "Teste 2"], ["Teste 1"]]);
+    expect(groups().map((group) => group.getAttribute("aria-label"))).toEqual(["Nome igual", "Não atribuído"]);
+    expect(container.querySelectorAll("#dashboard-work-queue .ds-btn--primary")).toHaveLength(1);
+    act(() => buttonWithText("Ver todas as 5 ações")?.click());
+    expect(titles()).toEqual([["Teste 0", "Teste 2"], ["Teste 1"], ["Teste 3"], ["Teste 4"]]);
+    expect(groups().map((group) => group.getAttribute("aria-label"))).toEqual(["Nome igual", "Não atribuído", "Nome igual", "Responsável não identificado"]);
+    expect(container.textContent).not.toContain("unknown-id");
+    act(() => buttonWithText("Meus")?.click());
+    expect(titles()).toEqual([["Teste 0", "Teste 2"]]);
+  });
+
+  it("realoca a ação assumida sem perder o foco da fila", async () => {
+    apiMock.queueAction.mockResolvedValue({ status: "assumido", responsavelId: "u1" });
+    await renderScreen();
+    const assume = container.querySelector<HTMLButtonElement>('[data-q="q1"] button[aria-label^="Assumir:"]')!;
+    act(() => {
+      assume.closest("details")!.open = true;
+      assume.focus();
+      assume.click();
+    });
+    await flush();
+    expect(container.querySelectorAll('[data-q="q1"]')).toHaveLength(1);
+    expect(container.querySelector('[data-q="q1"]')?.closest('[role="list"]')?.getAttribute("aria-label")).toBe("Responsável não identificado");
+    expect(document.activeElement).toBe(container.querySelector("#dashboard-queue-title"));
+  });
+
+  describe("foco em conflito que realoca a fila", () => {
+    function expectRelocatedConflict() {
+      const rows = container.querySelectorAll('[data-q="q1"]');
+      expect(rows).toHaveLength(1);
+      expect(rows[0]?.closest('[role="list"]')?.getAttribute("aria-label")).toBe("Responsável não identificado");
+      expect(rows[0]?.querySelector('[role="alert"]')?.textContent).toContain("Já tratado por outro usuário");
+    }
+
+    function openAction(label: string) {
+      const button = container.querySelector<HTMLButtonElement>(`[data-q="q1"] button[aria-label^="${label}:"]`)!;
+      act(() => {
+        button.closest("details")!.open = true;
+        button.focus();
+        button.click();
+      });
+      return button;
+    }
+
+    it.each(["linha", "botão desabilitado", "outra linha", "filtro"])("mantém foco adequado no conflito de assumir: %s", async (target) => {
+      const pending = deferred<never>();
+      apiMock.fetchWorkQueuePage.mockResolvedValue({
+        items: [workItem, { ...workItem, id: "q2", titulo: "Outra ação" }],
+        page: 1, pageSize: 25, total: 2,
+      });
+      apiMock.queueAction.mockReturnValue(pending.promise);
+      await renderScreen();
+      const opener = openAction("Assumir");
+      const other = target === "outra linha"
+        ? container.querySelector<HTMLElement>('[data-q="q2"] summary')
+        : buttonWithText("Todos");
+      if (target === "botão desabilitado") act(() => {
+        expect(opener.disabled).toBe(true);
+        document.body.tabIndex = -1;
+        document.body.focus();
+        document.body.removeAttribute("tabindex");
+        expect(document.activeElement).toBe(document.body);
+      });
+      else if (target !== "linha") act(() => other!.focus());
+      pending.reject(new StaleItemError("Conflito", "assumido", "u2"));
+      await flush();
+      expectRelocatedConflict();
+      expect(opener.isConnected).toBe(false);
+      expect(document.activeElement).toBe(target === "linha" || target === "botão desabilitado"
+        ? container.querySelector("#dashboard-queue-title")
+        : other);
+    });
+
+    it.each([true, false])("preserva modal e restaura foco ao fechar (realocação: %s)", async (moves) => {
+      const pending = deferred<never>();
+      apiMock.fetchTeamLookup.mockResolvedValue({
+        items: [{ usuarioId: "u3", nome: "Pessoa Destino", papeis: ["pastor"], tiposFila: ["visitante"] }],
+        page: 1, pageSize: 100, total: 1,
+      });
+      apiMock.queueAction.mockReturnValue(pending.promise);
+      await renderScreen();
+      const opener = openAction("Atribuir responsável");
+      const dialog = container.querySelector('[role="dialog"]')!;
+      const choice = dialog.querySelector<HTMLButtonElement>(".dh-picker-row")!;
+      act(() => choice.click());
+      const close = dialog.querySelector<HTMLButtonElement>(".ds-dialog-close")!;
+      act(() => close.focus());
+      pending.reject(new StaleItemError("Conflito", "assumido", moves ? "u2" : null));
+      await flush();
+      expect(container.querySelector('[role="dialog"]')).toBe(dialog);
+      expect(document.activeElement).toBe(close);
+      expect(opener.isConnected).toBe(!moves);
+      if (moves) expectRelocatedConflict();
+      else expect(container.querySelector('[data-q="q1"] [role="alert"]')?.textContent).toContain("Já tratado por outro usuário");
+      act(() => close.click());
+      expect(container.querySelector('[role="dialog"]')).toBeNull();
+      expect(document.activeElement).toBe(moves
+        ? container.querySelector("#dashboard-queue-title")
+        : opener);
+    });
+  });
+
   it("mantém três ações na primeira visão e permite expandir a fila", async () => {
     apiMock.fetchWorkQueuePage.mockResolvedValue({
       items: Array.from({ length: 5 }, (_, index) => ({
@@ -905,6 +1028,10 @@ describe("DashboardScreen — composição por responsabilidades", () => {
 
   it("preserva a fila e remove somente atribuição quando o lookup falha", async () => {
     apiMock.fetchTeamLookup.mockRejectedValueOnce(new Error("equipe offline"));
+    apiMock.fetchWorkQueuePage.mockResolvedValue({
+      items: [workItem, { ...workItem, id: "assigned", responsavelId: "u2" }],
+      page: 1, pageSize: 25, total: 2,
+    });
 
     await renderScreen();
 
@@ -912,6 +1039,8 @@ describe("DashboardScreen — composição por responsabilidades", () => {
     expect(buttonWithText("Assumir")).toBeDefined();
     expect(buttonWithText("Atribuir")).toBeUndefined();
     expect(container.textContent).toContain("indisponíveis agora: equipe");
+    expect(container.querySelector('[data-q="assigned"]')?.closest('[role="list"]')?.getAttribute("aria-label")).toBe("Responsável não identificado");
+    expect(container.querySelector('[data-q="q1"]')?.closest('[role="list"]')?.getAttribute("aria-label")).toBe("Não atribuído");
   });
 
   it("preserva a fila e remove somente vínculo quando a lista de células falha", async () => {
