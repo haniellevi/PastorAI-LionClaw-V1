@@ -9,7 +9,13 @@ create table public.enviar_avaliacoes (
     ordem bigint generated always as identity unique,
     decisao text not null,
     origem text not null,
-    motivo text not null check (char_length(btrim(motivo)) between 1 and 300 and motivo = btrim(motivo)),
+    -- Motivo canônico: comprimento após trim, com união explícita dos
+    -- caracteres de espaço do trim da UI e strip do Python.
+    motivo text not null check (
+        char_length(motivo) between 1 and 300
+        and char_length(motivo) = char_length(btrim(motivo,
+            U&'\0009\000A\000B\000C\000D\001C\001D\001E\001F\0020\0085\00A0\1680\2000\2001\2002\2003\2004\2005\2006\2007\2008\2009\200A\2028\2029\202F\205F\3000\FEFF'))
+    ),
     criada_em timestamptz not null default clock_timestamp(),
     versao_regras text not null default 'enviar-sem-criterios-v0'
         check (versao_regras = 'enviar-sem-criterios-v0'),

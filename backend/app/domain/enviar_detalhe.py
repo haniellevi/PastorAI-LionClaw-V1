@@ -17,6 +17,13 @@ VERSAO_REGRAS = "enviar-sem-criterios-v0"
 CONTRATO = "enviar-detalhe-v1"
 # O consumidor publicado usa Number.isSafeInteger para a ordem.
 MAX_ORDEM = 2**53 - 1
+# União explícita dos espaços reconhecidos pelo trim da UI e pelo strip do Python,
+# também usada pela migration E3. O leitor rejeita motivo não canônico; não o reescreve.
+MOTIVO_ESPACOS = (
+    "\u0009\u000a\u000b\u000c\u000d\u001c\u001d\u001e\u001f\u0020\u0085\u00a0\u1680"
+    "\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a"
+    "\u2028\u2029\u202f\u205f\u3000\ufeff"
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -49,7 +56,8 @@ def _projetar(registro: DecisaoRegistrada) -> dict:
         or type(registro.ordem) is not int
         or not 1 <= registro.ordem <= MAX_ORDEM
         or not isinstance(registro.motivo, str)
-        or not 1 <= len(registro.motivo.strip()) <= 300
+        or not 1 <= len(registro.motivo) <= 300
+        or registro.motivo != registro.motivo.strip(MOTIVO_ESPACOS)
         or not isinstance(registro.autor_id, UUID)
         or (
             registro.autor_nome is not None

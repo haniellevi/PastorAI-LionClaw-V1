@@ -162,6 +162,36 @@ class DetalheTest(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     montar_detalhe(PESSOA, [invalido])
 
+    def test_motivo_persistido_deve_estar_canonico_sem_espaco_nas_bordas(self):
+        for espaco in (" ", "\t", "\n", "\r", "\u00a0", "\u2003",
+                       "\u2028", "\u0085", "\x1c", "\ufeff"):
+            for motivo in (espaco, espaco + "Registro", "Registro" + espaco):
+                with self.subTest(espaco=repr(espaco), motivo=repr(motivo)):
+                    with self.assertRaises(ValueError):
+                        montar_detalhe(PESSOA, [registro(motivo=motivo)])
+
+    def test_motivo_canonico_preserva_conteudo_e_limite(self):
+        for motivo in ("x", "Registro fictício\nsegunda linha", "á" * 300):
+            with self.subTest(tamanho=len(motivo)):
+                detalhe = montar_detalhe(PESSOA, [registro(motivo=motivo)])
+                self.assertEqual(detalhe["decisoes"][0]["motivo"], motivo)
+
+    def test_confirmacao_inicial_e_indicacao_atual_seguem_independentes(self):
+        confirmacao = registro(decisao="apto", origem="legado")
+        detalhe = montar_detalhe(PESSOA, [confirmacao])
+        self.assertEqual(detalhe["decisao_vigente"]["tipo"],
+                         "confirma_indicacao_administrativa")
+        negativo = montar_detalhe(replace(PESSOA, apto_lider=True), [registro()])
+        self.assertTrue(negativo["indicacao_administrativa"]["apto_lider"])
+        self.assertEqual(negativo["decisao_vigente"]["tipo"], "nao_apto_no_momento")
+
+    def test_limite_de_ordem_valido_e_motivo_de_arquivo(self):
+        pessoa = replace(PESSOA, arquivada=True, csim=True)
+        detalhe = montar_detalhe(pessoa, [registro(2**53 - 1)])
+        self.assertEqual(detalhe["decisoes"][0]["ordem"], 2**53 - 1)
+        self.assertEqual(detalhe["escrita"]["motivo"], "pessoa_arquivada")
+        self.assertEqual(detalhe["escrita"]["opcoes"], [])
+
     def test_pessoa_invalida_nao_e_corrigida_implicitamente(self):
         with self.assertRaises(ValueError):
             montar_detalhe(replace(PESSOA, apto_lider="false"), [])
