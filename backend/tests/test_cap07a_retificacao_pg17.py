@@ -393,11 +393,36 @@ def test_readers_exclude_annulled_rows_but_history_shows_the_mark(api, lab):
                    headers=_auth("admin_a")).json() == []
     with _as_tenant(lab["engine"], CHURCH_A) as db:
         assert vigentes_em(db, igreja_id=CHURCH_A, em=HOJE - timedelta(days=20), setor="agenda") == []
-    history = {r["id"]: r for r in api.get("/responsabilidades", params={"setor": "agenda"},
+    history = {r["id"]: r for r in api.get("/responsabilidades", params={"setor": "agenda", "ciente_anulacao": "true"},
                                            headers=_auth("admin_a")).json()}
     marked = history[rid]
     assert marked["anulada_em"] is not None and marked["anulacao_motivo"] == MOTIVO
     assert marked["anulada_por"] == str(USERS["admin_a"][0])
+
+
+def test_old_tab_listing_drops_annulled_rows_before_paginating(api, lab):
+    # Três períodos encerrados e não sobrepostos; o primeiro e o segundo são anulados.
+    ids = []
+    for start in (90, 60, 30):
+        created = _assign(api, inicio=(HOJE - timedelta(days=start)).isoformat(),
+                          fim=(HOJE - timedelta(days=start - 10)).isoformat())
+        assert created.status_code == 201, created.text
+        ids.append(created.json()["id"])
+    replacement = {"pessoa_id": str(PESSOA_A2), "setor": "agenda",
+                   "inicio": (HOJE - timedelta(days=90)).isoformat(), "fim": (HOJE - timedelta(days=80)).isoformat()}
+    fixed = _retificar(api, ids[0], correcao=replacement).json()["correcao"]["id"]
+    assert _retificar(api, ids[1]).status_code == 200
+
+    def listed(**params):
+        response = api.get("/responsabilidades", params={"setor": "agenda", **params}, headers=_auth("admin_a"))
+        assert response.status_code == 200, response.text
+        return [row["id"] for row in response.json()]
+
+    assert listed() == [fixed, ids[2]]
+    # A página não encolhe nem pula linha: o filtro vem antes de limit/offset.
+    assert [listed(limit=1, offset=n) for n in range(3)] == [[fixed], [ids[2]], []]
+    assert len(listed(ciente_anulacao="true")) == 4
+    assert set(listed(ciente_anulacao="true")) == {*ids, fixed}
 
 
 def test_other_roles_and_closed_guard_cannot_rectify(api, lab, monkeypatch):
@@ -413,7 +438,7 @@ def test_other_roles_and_closed_guard_cannot_rectify(api, lab, monkeypatch):
     assert caps == {"escrita_habilitada": False, "retificacao_disponivel": False}
     assert _row(lab["engine"], rid)["anulada_em"] is None
     monkeypatch.setattr(get_settings(), "responsabilidades_escrita_enabled", True)
-    caps = api.get("/responsabilidades/capacidades", headers=_auth("admin_a")).json()
+    caps = api.get("/responsabilidades/capacidades", params={"ciente_anulacao": "true"}, headers=_auth("admin_a")).json()
     assert caps == {"escrita_habilitada": True, "retificacao_disponivel": True}
     assert _retificar(api, rid).status_code == 200
 

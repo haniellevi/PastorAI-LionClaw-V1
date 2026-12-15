@@ -47,12 +47,15 @@ def capacidades(db, user, *, escrita_habilitada: bool):
     return {'escrita_habilitada': aberta, 'retificacao_disponivel': aberta}
 
 
-def listar(db, user, *, em=None, setor=None, limit=50, offset=0):
+def listar(db, user, *, em=None, setor=None, limit=50, offset=0, ciente_anulacao=False):
+    """Histórico completo só para tela que entende anulação; sem o sinal, as linhas
+    anuladas saem antes da paginação (a tela antiga as mostraria como vigentes)."""
     tenant, _ = _autor(db,user)
     return _rows(db, """select * from responsabilidades_setor where igreja_id=:t
+        and (:ciente or anulada_em is null)
         and (:em is null or (anulada_em is null and inicio<=cast(:em as date) and (fim is null or fim>cast(:em as date))))
         and (:setor is null or setor=:setor) order by setor,inicio,id limit :limit offset :offset""",
-        t=tenant, em=em, setor=setor, limit=limit, offset=offset)
+        t=tenant, em=em, setor=setor, limit=limit, offset=offset, ciente=ciente_anulacao)
 
 
 def atribuir(db, user, payload):

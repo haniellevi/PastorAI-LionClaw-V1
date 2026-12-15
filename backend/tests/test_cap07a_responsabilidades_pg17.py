@@ -420,7 +420,8 @@ def test_closed_write_keeps_real_reads_and_writes_nothing(api, lab, monkeypatch)
 
     # Reabrir a capacidade devolve o fluxo ordinário sem perda do histórico.
     monkeypatch.setattr(get_settings(), "responsabilidades_escrita_enabled", True)
-    assert api.get("/responsabilidades/capacidades", headers=_auth("admin_a")).json()["escrita_habilitada"] is True
+    aware = api.get("/responsabilidades/capacidades", params={"ciente_anulacao": "true"}, headers=_auth("admin_a"))
+    assert aware.json()["escrita_habilitada"] is True
     assert _assign(api, setor="agenda").status_code == 201
     assert _rows(lab["engine"]) == 2
 
