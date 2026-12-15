@@ -276,6 +276,7 @@ export function DashboardScreen() {
   const locallyRemovedItemIds = useRef<Set<string>>(new Set());
   const modalRef = useRef<ModalState | null>(modal);
   modalRef.current = modal;
+  const relocatedAssignmentModal = useRef<ModalState | null>(null);
 
   useEffect(() => {
     if (canUseCellLink) return;
@@ -627,6 +628,12 @@ export function DashboardScreen() {
     return [...filtered].sort((a, b) => compareUrgency(a, b, now));
   }, [openItems, tab, user, now]);
   const displayedItems = queueExpanded ? visibleItems : visibleItems.slice(0, 3);
+  const displayedGroups = new Map<string | null, WorkItem[]>();
+  for (const item of displayedItems) {
+    const group = displayedGroups.get(item.responsavelId);
+    if (group) group.push(item);
+    else displayedGroups.set(item.responsavelId, [item]);
+  }
   const queueComplete =
     operationsReady && !queueHydrating && queueHydrationError?.key !== operationsKey;
   const showQueueToggle = queueExpanded || visibleItems.length > 3;
@@ -642,6 +649,16 @@ export function DashboardScreen() {
     if (queueFocusRequest === 0) return;
     document.getElementById("dashboard-queue-title")?.focus();
   }, [queueFocusRequest]);
+
+  // DsDialog restaura o invocador ao desmontar. Se a linha mudou de grupo
+  // durante um conflito, esse elemento pode não existir mais.
+  useEffect(() => {
+    if (!relocatedAssignmentModal.current || modal === relocatedAssignmentModal.current) return;
+    relocatedAssignmentModal.current = null;
+    if (!modal && document.activeElement === document.body) {
+      document.getElementById("dashboard-queue-title")?.focus();
+    }
+  }, [modal]);
 
   // ---- hero: saudação + data + nº de ações pendentes ----------------------
   const firstName = dashboardGreetingName(user?.chatNome, user?.nome);
@@ -748,14 +765,30 @@ export function DashboardScreen() {
   }, []);
 
   const handleStale = useCallback(
-    (item: WorkItem, err: StaleItemError) => {
+    (item: WorkItem, err: StaleItemError, focusedBefore: Element | null = null) => {
       const name =
         (err.responsavelId && memberById.get(err.responsavelId)?.nome) ||
         "outro usuário";
       setConflicts((prev) => ({ ...prev, [item.id]: `Já tratado por ${name}` }));
+      const responsibleId = err.responsavelId ?? item.responsavelId;
+      if (responsibleId !== item.responsavelId) {
+        const currentModal = modalRef.current;
+        if (currentModal?.kind === "assign" && currentModal.item.id === item.id) {
+          relocatedAssignmentModal.current = currentModal;
+        } else if (!currentModal && (
+          document.activeElement?.closest("[data-q]")?.getAttribute("data-q") === item.id ||
+          // Chromium desfoca um botão quando ele fica disabled durante a ação.
+          (document.activeElement === document.body &&
+            focusedBefore?.matches(":disabled") &&
+            focusedBefore.closest("[data-q]")?.getAttribute("data-q") === item.id &&
+            focusedBefore.isConnected)
+        )) {
+          setQueueFocusRequest((request) => request + 1);
+        }
+      }
       patchItem(item.id, {
         status: err.itemStatus ?? "assumido",
-        responsavelId: err.responsavelId ?? item.responsavelId,
+        responsavelId: responsibleId,
       });
     },
     [memberById, patchItem],
@@ -765,16 +798,21 @@ export function DashboardScreen() {
   const handleAssume = useCallback(
     async (item: WorkItem) => {
       if (!token || !user) return;
+      const focusedBefore = document.activeElement;
       setBusyItemId(item.id);
       clearConflict(item.id);
       try {
         const res = await queueAction(token, item.id, "assume");
+        const focusedItem = document.activeElement?.closest("[data-q]")?.getAttribute("data-q");
         patchItem(item.id, { status: res.status, responsavelId: res.responsavelId });
+        if (res.responsavelId !== item.responsavelId && focusedItem === item.id) {
+          setQueueFocusRequest((request) => request + 1);
+        }
         flashToast({ kind: "ok", text: "Item assumido." });
       } catch (err) {
         if (handleSessionError(err)) return;
         if (err instanceof StaleItemError) {
-          handleStale(item, err);
+          handleStale(item, err, focusedBefore);
           return;
         }
         flashToast({
@@ -807,7 +845,10 @@ export function DashboardScreen() {
         setModal((current) =>
           current?.kind === "assign" && current.item.id === item.id ? null : current,
         );
-        if (leavesPersonalFilter && ownsOrClosedModal) {
+        const relocatedWithFocus = res.responsavelId !== item.responsavelId &&
+          (currentModal?.kind === "assign" && currentModal.item.id === item.id ||
+            document.activeElement?.closest("[data-q]")?.getAttribute("data-q") === item.id);
+        if ((leavesPersonalFilter || relocatedWithFocus) && ownsOrClosedModal) {
           setQueueFocusRequest((request) => request + 1);
         }
       } catch (err) {
@@ -1161,36 +1202,48 @@ export function DashboardScreen() {
             />
           ) : (
             <>
-              <div className="dh-queue" id="dashboard-work-queue" role="list">
-                {displayedItems.map((item, index) => (
-                  <WorkQueueItem
-                  key={item.id}
-                  item={item}
-                  priority={index === 0}
-                  now={now}
-                  responsibleName={
-                    item.responsavelId
-                      ? memberById.get(item.responsavelId)?.nome ?? null
-                      : null
-                  }
-                  canLinkCell={canUseCellLink}
-                  canAssignQueue={canUseAssignment}
-                  busy={busyItemId !== null}
-                  resolving={resolvingIds.has(item.id)}
-                  conflict={conflicts[item.id] ?? null}
-                  onAssume={handleAssume}
-                  onAssign={(it) => {
-                    if (canUseAssignment) setModal({ kind: "assign", item: it });
-                  }}
-                  onMessage={(it) => {
-                    if (it.canMessage) setModal({ kind: "message", item: it });
-                  }}
-                  onLinkCell={(it) => {
-                    if (canUseCellLink) setModal({ kind: "linkCell", item: it });
-                  }}
-                  onFonovisita={handleFonovisita}
-                  />
-                ))}
+              <div className="dh-queue" id="dashboard-work-queue">
+                {[...displayedGroups].map(([responsavelId, group]) => {
+                  const label = responsavelId === null
+                    ? "Não atribuído"
+                    : memberById.get(responsavelId)?.nome?.trim() || "Responsável não identificado";
+                  return (
+                    <section className="dh-queue-group" key={responsavelId === null ? "unassigned" : `assigned:${responsavelId}`}>
+                      <h4 className="dh-queue-group-title">{label} <span>({group.length} em exibição)</span></h4>
+                      <div role="list" aria-label={label}>
+                        {group.map((item) => (
+                          <WorkQueueItem
+                            key={item.id}
+                            item={item}
+                            priority={item === displayedItems[0]}
+                            now={now}
+                            responsibleName={
+                              item.responsavelId
+                                ? memberById.get(item.responsavelId)?.nome ?? null
+                                : null
+                            }
+                            canLinkCell={canUseCellLink}
+                            canAssignQueue={canUseAssignment}
+                            busy={busyItemId !== null}
+                            resolving={resolvingIds.has(item.id)}
+                            conflict={conflicts[item.id] ?? null}
+                            onAssume={handleAssume}
+                            onAssign={(it) => {
+                              if (canUseAssignment) setModal({ kind: "assign", item: it });
+                            }}
+                            onMessage={(it) => {
+                              if (it.canMessage) setModal({ kind: "message", item: it });
+                            }}
+                            onLinkCell={(it) => {
+                              if (canUseCellLink) setModal({ kind: "linkCell", item: it });
+                            }}
+                            onFonovisita={handleFonovisita}
+                          />
+                        ))}
+                      </div>
+                    </section>
+                  );
+                })}
               </div>
               {showQueueToggle ? (
                 <button
