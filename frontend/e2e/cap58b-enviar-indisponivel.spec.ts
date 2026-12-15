@@ -160,8 +160,15 @@ test("contrato futuro 200 → publicado 404 via Atualizar: painel desmonta, pess
   await aptidao(page).getByRole("button", { name: person.nome, exact: true }).click();
   await expect(page.getByText("Decisão da coordenação", { exact: true })).toBeVisible();
   fixture.mode = "publicado404";
+  // Retém o 404 para exercitar a transição: até a resposta, o painel já confirmado segue montado, com dois status.
+  let release!: () => void;
+  fixture.holdPessoas = new Promise<void>((resolve) => { release = resolve; });
   await page.getByRole("button", { name: "Atualizar", exact: true }).click();
-  await expect(aptidao(page).getByRole("status")).toContainText("Avaliação de aptidão indisponível");
+  await expect(panorama(page).getByRole("status")).toHaveText("Carregando Enviar…");
+  await expect(aptidao(page).getByRole("status")).toHaveText([`Selecionada: ${person.nome}`, "1 resultados · Página 1 de 1"]);
+  release();
+  // Lista exata: espera o painel ficar com um único status, o de indisponibilidade, por inteiro.
+  await expect(aptidao(page).getByRole("status")).toHaveText(["Avaliação de aptidão indisponível nesta versão do servidor. Nenhuma aptidão ou decisão é mostrada ou registrada aqui."]);
   await expect(page.getByText("Decisão da coordenação", { exact: true })).toHaveCount(0);
   await expect(page.locator("#enviar-pessoa")).toHaveCount(0);
   expect(fixture.enviar.filter((entry) => entry.method !== "GET")).toEqual([]);
