@@ -7,7 +7,7 @@ afterEach(() => vi.clearAllMocks());
 it('envia filtro/paginação e mutações autenticadas sem excluir histórico', async () => {
  transport.mockResolvedValue(new Response('[]', { status: 200 }));
  await listarResponsabilidades('fake', { setor: 'agenda', offset: 25 });
- expect(transport).toHaveBeenCalledWith('fake', '/responsabilidades?limit=26&offset=25&setor=agenda', { signal: undefined });
+ expect(transport).toHaveBeenCalledWith('fake', '/responsabilidades?limit=26&offset=25&ciente_anulacao=true&setor=agenda', { signal: undefined });
  transport.mockImplementation(async () => new Response('{}', { status: 200 }));
  await atribuirResponsabilidade('fake', { pessoa_id: 'synthetic', setor: 'agenda', inicio: '2026-10-21', fim: null });
  expect(transport).toHaveBeenLastCalledWith('fake', '/responsabilidades', expect.objectContaining({ method: 'POST' }));
@@ -35,7 +35,8 @@ it('mostra a tela a pastor com matriz existente da Central; rejeita concessão a
 it('consulta capacidades do servidor e recusa resposta fora do contrato', async () => {
  transport.mockResolvedValue(new Response('{"escrita_habilitada":false,"retificacao_disponivel":false}', { status: 200 }));
  await expect(consultarCapacidades('fake')).resolves.toEqual({ escrita_habilitada: false, retificacao_disponivel: false });
- expect(transport).toHaveBeenCalledWith('fake', '/responsabilidades/capacidades', { signal: undefined });
+ // Sinal de versão: sem ele o servidor omite anuladas e não oferece escrita.
+ expect(transport).toHaveBeenCalledWith('fake', '/responsabilidades/capacidades?ciente_anulacao=true', { signal: undefined });
  transport.mockResolvedValue(new Response('[]', { status: 200 }));
  await expect(consultarCapacidades('fake')).rejects.toThrow('Resposta inesperada');
  transport.mockResolvedValue(new Response('{"detail":"Not Found"}', { status: 404 }));

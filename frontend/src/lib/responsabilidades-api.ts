@@ -19,16 +19,19 @@ async function request<T>(token: string, path: string, options?: RequestInit): P
   if (!res.ok) throw new ApiError(res.status, await readDetail(res) ?? 'Não foi possível consultar responsabilidades.');
   return res.json();
 }
+/** Sinal de versão: esta tela entende linha anulada. Sem ele o servidor omite as anuladas e
+ * não oferece escrita, para proteger abas antigas. Não é autorização. */
+const CIENTE = 'ciente_anulacao';
 export function listarResponsabilidades(token: string, query: { setor: Setor | ''; offset: number }, signal?: AbortSignal) {
   // One extra row tells the UI whether there is another page without a total endpoint.
-  const params = new URLSearchParams({ limit: String(PAGE_SIZE + 1), offset: String(query.offset) });
+  const params = new URLSearchParams({ limit: String(PAGE_SIZE + 1), offset: String(query.offset), [CIENTE]: 'true' });
   if (query.setor) params.set('setor', query.setor);
   return request<Responsabilidade[]>(token, `?${params}`, { signal });
 }
 /** Estado declarado pelo servidor; a UI nunca deduz a capacidade de escrita. */
 export interface Capacidades { escrita_habilitada: boolean; retificacao_disponivel: boolean }
 export async function consultarCapacidades(token: string, signal?: AbortSignal): Promise<Capacidades> {
-  const data = await request<unknown>(token, '/capacidades', { signal });
+  const data = await request<unknown>(token, `/capacidades?${CIENTE}=true`, { signal });
   const caps = data as Partial<Capacidades> | null;
   if (!caps || typeof caps !== 'object' || Array.isArray(caps)
     || typeof caps.escrita_habilitada !== 'boolean' || typeof caps.retificacao_disponivel !== 'boolean') {
