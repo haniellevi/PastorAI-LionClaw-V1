@@ -51,6 +51,10 @@ from app.domain.pipeline import (
     validate_transition,
 )
 from app.routers._common import Page, PaginationParams
+from app.services.consolidacao_convites import (
+    current_convites_marco,
+    obsolete_pending_for_consolidacao,
+)
 from app.routers.contacts import (
     ContactOut,
     _active_leader_ids,
@@ -519,12 +523,18 @@ def assign_consolidador(
         )
 
     igreja_id = uuid.UUID(current_user.igreja_id)
-    consolidacao = db.execute(
-        select(Consolidacao).where(
-            Consolidacao.id == uuid.UUID(payload.consolidacaoId),
-            Consolidacao.igreja_id == igreja_id,
-        )
-    ).scalar_one_or_none()
+    # CAP55b R-05(b): com a chave de convites FECHADA a rota é a legada, sem
+    # trava nova e sem tocar a tabela de convites. ABERTA: trava a consolidação
+    # e encerra o convite pendente dela como `obsoleta` na mesma transação,
+    # mesmo que o responsável não mude. Resposta, papéis e destino iguais.
+    convites_abertos = current_convites_marco() is not None
+    consolidacao_stmt = select(Consolidacao).where(
+        Consolidacao.id == uuid.UUID(payload.consolidacaoId),
+        Consolidacao.igreja_id == igreja_id,
+    )
+    if convites_abertos:
+        consolidacao_stmt = consolidacao_stmt.with_for_update()
+    consolidacao = db.execute(consolidacao_stmt).scalar_one_or_none()
     if consolidacao is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -545,6 +555,10 @@ def assign_consolidador(
         )
 
     consolidacao.responsavel_id = responsavel.id
+    if convites_abertos:
+        obsolete_pending_for_consolidacao(
+            db, igreja_id=igreja_id, consolidacao_id=consolidacao.id
+        )
     db.flush()
     db.refresh(consolidacao)
     db.commit()
