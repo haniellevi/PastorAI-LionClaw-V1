@@ -50,19 +50,24 @@ def _exigir_escrita_habilitada() -> None:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, ESCRITA_FECHADA)
 
 
+# ``ciente_anulacao`` é sinal de versão da tela, não autorização: quem não o envia
+# (aba aberta antes da retificação) não sabe marcar linha anulada, então não a recebe
+# na listagem nem tem escrita oferecida. Papel e tenant continuam valendo iguais.
 @router.get('/capacidades')
-def capacidades(db: Session = Depends(get_db),
+def capacidades(ciente_anulacao: bool = False, db: Session = Depends(get_db),
                 user: CurrentUser = Depends(require_role(['pastor']))):
     """Estado explícito para a UI; não depende de haver linhas na listagem."""
-    return service.capacidades(db, user,
-                               escrita_habilitada=get_settings().responsabilidades_escrita_enabled)
+    aberta = get_settings().responsabilidades_escrita_enabled and ciente_anulacao
+    return service.capacidades(db, user, escrita_habilitada=aberta)
 
 
 @router.get('')
 def listar(em: date | None = None, setor: Setor | None = None,
            limit: int = Query(50,ge=1,le=100), offset: int = Query(0,ge=0),
+           ciente_anulacao: bool = False,
            db: Session = Depends(get_db), user: CurrentUser = Depends(require_role(['pastor']))):
-    return service.listar(db,user,em=em,setor=setor,limit=limit,offset=offset)
+    return service.listar(db,user,em=em,setor=setor,limit=limit,offset=offset,
+                          ciente_anulacao=ciente_anulacao)
 
 
 @router.post('', status_code=201)

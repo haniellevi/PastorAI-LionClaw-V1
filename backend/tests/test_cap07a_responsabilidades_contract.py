@@ -121,7 +121,7 @@ def test_closing_payload_is_strict(client_as, body):
 
 @pytest.mark.parametrize(
     "params",
-    [{"limit": 0}, {"limit": 101}, {"offset": -1}, {"setor": "qualquer"}, {"em": "ontem"}],
+    [{"limit": 0}, {"limit": 101}, {"offset": -1}, {"setor": "qualquer"}, {"em": "ontem"}, {"ciente_anulacao": "talvez"}],
 )
 def test_list_query_is_bounded(client_as, params):
     assert client_as("admin").get("/responsabilidades", params=params).status_code == 422
@@ -181,10 +181,36 @@ def test_capabilities_report_the_server_state(monkeypatch, client_as, escrita, e
     escrita(enabled)
     seen = []
     monkeypatch.setattr(service, "_autor", lambda db, user: seen.append(user.roles) or (None, None))
-    response = client_as("pastor").get("/responsabilidades/capacidades")
+    response = client_as("pastor").get("/responsabilidades/capacidades", params={"ciente_anulacao": "true"})
     assert response.status_code == 200
     assert response.json() == {"escrita_habilitada": enabled, "retificacao_disponivel": enabled}
     assert seen == [frozenset({"pastor"})]  # papel vivo conferido, como na listagem
+
+
+@pytest.mark.parametrize("params", [{}, {"ciente_anulacao": "false"}])
+def test_tab_that_does_not_understand_annulment_is_offered_no_writes(monkeypatch, client_as, escrita, params):
+    from app.services import responsabilidades as service
+
+    escrita(True)
+    monkeypatch.setattr(service, "_autor", lambda db, user: (None, None))
+    response = client_as("pastor").get("/responsabilidades/capacidades", params=params)
+    assert response.json() == {"escrita_habilitada": False, "retificacao_disponivel": False}
+
+
+@pytest.mark.parametrize("params,aware", [({}, False), ({"ciente_anulacao": "true"}, True)])
+def test_list_passes_the_compatibility_signal_to_the_query(monkeypatch, client_as, params, aware):
+    from app.services import responsabilidades as service
+
+    seen = {}
+    monkeypatch.setattr(service, "listar", lambda db, user, **kwargs: seen.update(kwargs) or [])
+    assert client_as("pastor").get("/responsabilidades", params=params).status_code == 200
+    assert seen["ciente_anulacao"] is aware
+
+
+def test_compatibility_signal_grants_nothing(client_as):
+    client = client_as("lider_g12")
+    for path in ("/responsabilidades", "/responsabilidades/capacidades"):
+        assert client.get(path, params={"ciente_anulacao": "true"}).status_code == 403
 
 
 def test_capabilities_are_restricted_like_the_list(client_as):
