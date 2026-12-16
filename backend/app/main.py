@@ -43,6 +43,7 @@ from app.routers import (
     contacts,
     conversations,
     dashboard,
+    enviar,
     events,
     multiplicacoes,
     pipeline,
@@ -243,6 +244,7 @@ def create_app() -> FastAPI:
     app.include_router(responsabilidades_router)
     from app.routers.conhecimento import router as conhecimento_router
     app.include_router(conhecimento_router)
+    app.include_router(enviar.router)
     app.include_router(whatsapp.router)
     app.include_router(conversations.router)
     app.include_router(dashboard.router)
