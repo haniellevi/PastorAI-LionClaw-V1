@@ -114,6 +114,11 @@ revoke all on public.enviar_avaliacoes, public.enviar_eventos from public, anon,
 grant select on public.enviar_avaliacoes, public.enviar_eventos to authenticated;
 grant insert (id, igreja_id, pessoa_id, autor_id, decisao, origem, motivo, retifica_avaliacao_id)
     on public.enviar_avaliacoes to authenticated;
+-- As sequências identity de ordem herdam os default privileges do esquema.
+-- O INSERT gera a ordem sem checar privilégio na sequência; ninguém da
+-- aplicação precisa de USAGE, SELECT ou UPDATE (setval reordenaria a história).
+revoke all on sequence public.enviar_avaliacoes_ordem_seq, public.enviar_eventos_ordem_seq
+    from public, anon, authenticated, service_role;
 
 -- Retorno: restaurar callers anteriores, manter ambas as tabelas e toda a
 -- história. Sem DROP ou DML de reversão.
