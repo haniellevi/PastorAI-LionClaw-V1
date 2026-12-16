@@ -141,7 +141,7 @@ def _disposable_database(rls_url: str, label: str) -> Iterator[tuple[Engine, str
         with engine.begin() as conn:
             conn.exec_driver_sql(_PREAMBLE)
         for file_name in migrate.migration_files():
-            if file_name not in (TARGET, COMPLEMENT):
+            if file_name < TARGET:
                 _apply(libpq, file_name)
         yield engine, libpq
     finally:
@@ -290,7 +290,7 @@ def test_migration_ledger_catalog_and_preserved_data(lab):
         names = conn.execute(text("select name from schema_migrations")).scalars().all()
         assert names.count(TARGET) == 1
         assert names.count(COMPLEMENT) == 1
-        assert sorted(names) == sorted(migrate.migration_files())
+        assert sorted(names) == sorted(f for f in migrate.migration_files() if f <= COMPLEMENT)
         owner, rls, force = conn.execute(text(
             "select pg_get_userbyid(relowner), relrowsecurity, relforcerowsecurity "
             "from pg_class where oid='public.responsabilidades_setor'::regclass"

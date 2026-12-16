@@ -168,7 +168,7 @@ def test_chain_ledger_catalog_and_preserved_rows(lab):
     with engine.connect() as conn:
         names = conn.execute(text("select name from schema_migrations")).scalars().all()
         assert names.count(TARGET) == 1 and names.count(COMPLEMENT) == 1
-        assert sorted(names) == sorted(migrate.migration_files())
+        assert sorted(names) == sorted(f for f in migrate.migration_files() if f <= COMPLEMENT)
         assert conn.scalar(text("show server_version_num")) >= "150000"
         cons = dict(conn.execute(text(
             "select conname, pg_get_constraintdef(oid) from pg_constraint "
