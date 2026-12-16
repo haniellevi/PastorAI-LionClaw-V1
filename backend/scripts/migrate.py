@@ -27,6 +27,15 @@ LEDGER = "public.schema_migrations"
 # marcador no cabeçalho: ficam fora de `status` e `apply` até a Fase 5.
 PAUSED_MARKER = "OPERATIONAL_AUTHORIZATION=BLOCKED"
 _TX_LINE = re.compile(r"^\s*(begin|commit|rollback|start\s+transaction)\s*;\s*$", re.I)
+# P0: travas extras SÓ para esta migration (valores provisórios, não ratificados).
+GUARDED_MIGRATION = "20261204_210000_consolidacao_convites.sql"
+GUARDED_SETTINGS = (
+    ("lock_timeout", "2s"),
+    ("statement_timeout", "30s"),
+    ("idle_in_transaction_session_timeout", "30s"),
+    ("application_name", "pastorai-migrate-cap55b"),
+)
+GUARDED_LOCKS = ("public.igrejas", "public.consolidacoes", "public.app_users")
 
 
 def is_paused(path: pathlib.Path) -> bool:
@@ -102,7 +111,91 @@ def cmd_status(conn) -> int:
     return 0
 
 
+def _say(msg: str) -> None:
+    print(msg, file=sys.stderr, flush=True)
+
+
+class _XidDivergente(RuntimeError):
+    """O xid no fim não é o do recibo: o destino da transação original é incerto."""
+
+
+def _apply_guarded(conn, name: str, sql: str) -> int:
+    """Uma transação: limites curtos, recibo pid/xid, locks NOWAIT, DDL, ledger.
+
+    Sem retry. Falha antes do COMMIT: rollback; se o rollback não confirmar, não
+    se presume aborto. Falha no COMMIT: resultado incerto, sem rollback.
+    """
+    if conn.autocommit:
+        sys.exit(f"{name}: autocommit ligado; recusado")
+    xid = None
+    try:
+        with conn.cursor() as cur:
+            for key, value in GUARDED_SETTINGS:
+                cur.execute(f"SET LOCAL {key} = '{value}'")
+            cur.execute(
+                "SELECT " + ", ".join("current_setting(%s)" for _ in GUARDED_SETTINGS),
+                tuple(key for key, _ in GUARDED_SETTINGS),
+            )
+            if tuple(cur.fetchone()) != tuple(value for _, value in GUARDED_SETTINGS):
+                raise RuntimeError("limites da transação não conferem")
+            cur.execute("SELECT pg_backend_pid(), pg_current_xact_id()::text")
+            pid, xid = cur.fetchone()
+            if not (
+                type(pid) is int
+                and pid > 0
+                and isinstance(xid, str)
+                and re.fullmatch(r"[1-9][0-9]*", xid)
+            ):
+                xid = None
+                raise RuntimeError("pid/xid inválidos")
+            _say(f"recibo: migration={name} pid={pid} xid={xid}")
+            for table in GUARDED_LOCKS:
+                cur.execute(f"LOCK TABLE {table} IN SHARE ROW EXCLUSIVE MODE NOWAIT")
+            cur.execute(sql)
+            cur.execute(f"INSERT INTO {LEDGER} (name) VALUES (%s)", (name,))
+            cur.execute("SELECT pg_current_xact_id()::text")
+            xid_final = cur.fetchone()[0]
+            if xid_final != xid:
+                raise _XidDivergente(f"xid original={xid} xid final={xid_final}")
+    except BaseException as exc:
+        why = f"{type(exc).__name__} {getattr(exc, 'pgcode', None) or ''}".strip()
+        if isinstance(exc, _XidDivergente):
+            try:
+                conn.rollback()
+                rb_txt = "confirmado"
+            except BaseException as rb:
+                rb_txt = f"NÃO confirmado ({type(rb).__name__})"
+            _say(
+                f"RESULTADO INCERTO: {name} xid original={xid} ({exc}); rollback da "
+                f"transação atual {rb_txt}: não presuma aborto nem aplicação, "
+                "não reexecute; exige verificação humana"
+            )
+            raise exc
+        try:
+            conn.rollback()
+        except BaseException as rb:
+            _say(
+                f"FALHA antes do COMMIT ({why}); rollback NÃO confirmado "
+                f"({type(rb).__name__}): não presuma aborto, não reexecute; xid={xid}"
+            )
+            raise exc
+        _say(f"não aplicada: {name} ({why}); rollback confirmado; sem retry")
+        raise
+    try:
+        conn.commit()
+    except BaseException as exc:
+        _say(
+            f"COMMIT INCERTO: {name} ({type(exc).__name__}) xid={xid}: não presuma "
+            "aborto, não reexecute; exige verificação humana"
+        )
+        raise
+    print(f"aplicada: {name}")
+    return 0
+
+
 def cmd_apply(conn, name: str, *, transactional: bool) -> int:
+    if name == GUARDED_MIGRATION and not transactional:
+        sys.exit(f"{name}: --no-transaction é proibido para esta migration")
     path = MIGRATIONS_DIR / name
     if path.name != name or not path.is_file() or path.suffix != ".sql":
         sys.exit(f"arquivo inválido: {name}")
@@ -116,6 +209,8 @@ def cmd_apply(conn, name: str, *, transactional: bool) -> int:
         if name in _applied(cur):
             sys.exit(f"{name} já está registrada em {LEDGER}")
     conn.commit()
+    if name == GUARDED_MIGRATION:
+        return _apply_guarded(conn, name, sql)
     if not transactional:
         conn.autocommit = True
     try:
@@ -147,6 +242,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.cmd == "apply" and not args.yes:
         parser.error("apply exige --yes")
+    if args.cmd == "apply" and args.no_transaction and args.name == GUARDED_MIGRATION:
+        parser.error(f"{args.name}: --no-transaction é proibido para esta migration")
     conn = _connect()
     try:
         if args.cmd == "status":
