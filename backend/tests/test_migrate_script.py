@@ -428,7 +428,113 @@ def test_guarda_sem_retry_uma_unica_tentativa() -> None:
     assert sum(s.startswith("LOCK TABLE public.igrejas") for s in conn.executed) == 1
 
 
-def test_guarda_nao_importa_driver_real() -> None:
+# Processo curto e isolado: a suíte já carrega `app` (conftest) e `psycopg2`
+# (testes de migration) na coleta, então `sys.modules` do pytest não prova nada.
+# O filho bloqueia import de app/psycopg2 (e submódulos) e qualquer conexão de
+# socket ANTES do syscall, carrega o runner e roda cmd_apply com dublê.
+_ISOLADO = r"""
+import json, socket, sys
+sys.path.insert(0, sys.argv[1])
+PROIBIDOS = ("app", "psycopg2", "psycopg")
+proibido = lambda n: any(n == p or n.startswith(p + ".") for p in PROIBIDOS)
+imports, conexoes = [], []
+pre = sorted(n for n in sys.modules if proibido(n))
+
+class _Bloqueio:
+    def find_spec(self, name, path=None, target=None):
+        if proibido(name):
+            imports.append(name)
+            raise ImportError("bloqueado: " + name)
+        return None
+
+sys.meta_path.insert(0, _Bloqueio())
+
+def _sem_rede(destino):
+    conexoes.append(repr(tuple(destino)))
+    raise PermissionError("conexão bloqueada no teste")
+
+socket.socket.connect = socket.socket.connect_ex = lambda s, d: _sem_rede(d)
+socket.create_connection = lambda d, *a, **k: _sem_rede(d)
+
+class Cur:
+    def __init__(s, c): s.c, s.rows = c, []
+    def __enter__(s): return s
+    def __exit__(s, *e): pass
+    def execute(s, sql, params=None):
+        s.c.sql.append(sql)
+        if sql.startswith("SELECT to_regclass"): s.rows = [("x",)]
+        elif sql.startswith("SELECT name FROM"): s.rows = []
+        elif sql.startswith("SELECT current_setting"):
+            s.rows = [("2s", "30s", "30s", "pastorai-migrate-cap55b")]
+        elif sql.startswith("SELECT pg_backend_pid"): s.rows = [(7, "11")]
+        elif sql.startswith("SELECT pg_current_xact_id"): s.rows = [("11",)]
+    def fetchone(s): return s.rows[0]
+    def fetchall(s): return list(s.rows)
+
+class Conn:
+    autocommit = False
+    def __init__(s): s.sql, s.commits = [], 0
+    def cursor(s): return Cur(s)
+    def commit(s): s.commits += 1
+    def rollback(s): pass
+
+erro = None
+try:
+    from scripts import migrate
+    for sonda in sys.argv[2:]:
+        if sonda == "import":
+            __import__("psycopg2.extensions")
+        elif sonda == "import-app":
+            __import__("app.db")
+        elif sonda == "conexao":
+            socket.create_connection(("192.0.2.1", 5432), timeout=0.01)
+        elif sonda == "connect-env":
+            migrate._connect()
+    conn = Conn()
+    migrate.cmd_apply(conn, migrate.GUARDED_MIGRATION, transactional=True)
+    assert conn.commits >= 1 and any("NOWAIT" in q for q in conn.sql)
+except BaseException as exc:
+    erro = type(exc).__name__
+print(json.dumps({"pre": pre, "imports": imports, "conexoes": conexoes,
+                  "carregados": sorted(n for n in sys.modules if proibido(n)),
+                  "erro": erro}))
+"""
+
+
+def _rodar_isolado(*sondas: str, env_extra: dict | None = None) -> dict:
+    import json
+    import pathlib
+    import subprocess
     import sys
 
-    assert "psycopg2" not in sys.modules and "app" not in sys.modules
+    backend = str(pathlib.Path(migrate.__file__).resolve().parent.parent)
+    env = {"PATH": "/usr/bin:/bin", "PYTHONDONTWRITEBYTECODE": "1", **(env_extra or {})}
+    out = subprocess.run(
+        [sys.executable, "-I", "-c", _ISOLADO, backend, *sondas],
+        capture_output=True, text=True, timeout=60, env=env, check=True,
+    )
+    return json.loads(out.stdout.strip().splitlines()[-1])
+
+
+def test_guarda_nao_importa_driver_real() -> None:
+    # Vale mesmo com app/psycopg2 já carregados no processo do pytest: o filho
+    # começa limpo ("pre" vazio) e não herda sys.modules.
+    r = _rodar_isolado()
+    assert r == {"pre": [], "imports": [], "conexoes": [], "carregados": [], "erro": None}
+
+
+@pytest.mark.parametrize(
+    ("sonda", "env_extra", "campo", "esperado"),
+    [
+        ("import", None, "imports", ["psycopg2"]),
+        ("import-app", None, "imports", ["app"]),
+        ("conexao", None, "conexoes", ["('192.0.2.1', 5432)"]),
+        ("connect-env", {"MIGRATION_DATABASE_URL": "postgresql://ficticio@192.0.2.1/x"},
+         "imports", ["psycopg2"]),
+    ],
+)
+def test_guarda_isolamento_detecta_import_e_conexao(sonda, env_extra, campo, esperado) -> None:
+    r = _rodar_isolado(sonda, env_extra=env_extra)
+    assert r[campo] == esperado
+    assert r["erro"] in {"ImportError", "ModuleNotFoundError", "PermissionError"}
+    assert r["carregados"] == [] and r["pre"] == []
