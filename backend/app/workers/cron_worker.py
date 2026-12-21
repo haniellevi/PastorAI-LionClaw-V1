@@ -225,9 +225,11 @@ class CronWorker:
             self._last_progress_at = self._progress_clock()
 
     def _progress_stale(self) -> bool:
+        # Clock and mark are read together: a mark recorded in time can never be
+        # judged by a later clock if this thread loses the CPU in between.
         with self._progress_lock:
-            last_progress_at = self._last_progress_at
-        return self._progress_clock() - last_progress_at > self._progress_timeout_seconds
+            elapsed = self._progress_clock() - self._last_progress_at
+        return elapsed > self._progress_timeout_seconds
 
     def _heartbeat_once(self) -> bool:
         """Publish health only while the main tick/sleep loop makes progress."""
