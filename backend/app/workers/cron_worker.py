@@ -24,7 +24,7 @@ import signal
 import time
 from collections.abc import Callable
 from threading import Event, Lock, Thread
-from typing import Any
+from typing import Any, Literal
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -42,6 +42,16 @@ logger = logging.getLogger("pastorai.cron_worker")
 
 WORKER_HEARTBEAT_SECONDS = 10
 WORKER_HEARTBEAT_TTL_SECONDS = 30
+
+# Etapa do ciclo exibida no aviso de falta de progresso (só diagnóstico).
+_Etapa = Literal[
+    "limpeza",
+    "verificacao_de_prazos",
+    "rotinas",
+    "cobranca",
+    "fora_de_etapa",
+    "indeterminada",
+]
 
 # Named frequencies mapped to an interval. Anything not matched is parsed as a
 # compact "<n><unit>" form (e.g. "5m", "2h", "30s", "1d").
@@ -219,6 +229,7 @@ class CronWorker:
         )
         self._progress_lock = Lock()
         self._last_progress_at = self._progress_clock()
+        self._etapa: _Etapa = "fora_de_etapa"
 
     def _record_progress(self) -> None:
         with self._progress_lock:
@@ -233,8 +244,13 @@ class CronWorker:
 
     def _heartbeat_once(self) -> bool:
         """Publish health only while the main tick/sleep loop makes progress."""
+        etapa = self._etapa
         if self._progress_stale():
-            logger.error("Cron worker stalled; heartbeat renewal stopped")
+            if etapa != self._etapa:  # o ciclo andou durante a conferência
+                etapa = "indeterminada"
+            logger.error(
+                "Cron worker stalled; heartbeat renewal stopped etapa=%s", etapa
+            )
             self._publish_health("error")
             self._running = False
             return False
@@ -312,13 +328,16 @@ class CronWorker:
         não atrasa nem impede o sweep de SLA e os crons deste mesmo tick.
         """
         now = now or _now()
+        self._etapa = "limpeza"
         oauth_flows_purged = self._purge_oauth_flows(now)
+        self._etapa = "fora_de_etapa"
         self._record_progress()
         session: Session = self._session_factory()
         try:
             # A `session` compartilhada só faz a DESCOBERTA cross-tenant do sweep
             # (e serve o run_due_crons legado). O processamento por igreja abre
             # uma nova sessão tenant-scoped via `session_factory` (D3, pinning).
+            self._etapa = "verificacao_de_prazos"
             sla_handled = run_all_igrejas(
                 session,
                 self._engine,
@@ -326,7 +345,9 @@ class CronWorker:
                 session_factory=self._session_factory,
                 progress_callback=self._record_progress,
             )
+            self._etapa = "fora_de_etapa"
             self._record_progress()
+            self._etapa = "rotinas"
             crons_run = run_due_crons(
                 session,
                 engine=self._engine,
@@ -334,11 +355,13 @@ class CronWorker:
                 last_run=self._last_run,
                 progress_callback=self._record_progress,
             )
+            self._etapa = "fora_de_etapa"
             self._record_progress()
             # Auto-upgrade de plano (billing): fronteira de erro PRÓPRIA — uma
             # falha aqui nunca impede o sweep de SLA nem os crons do tick, e
             # vice-versa. A descoberta usa a mesma sessão compartilhada; o
             # processamento abre sessões tenant-scoped próprias (D3).
+            self._etapa = "cobranca"
             try:
                 plan_changes = run_pending_plan_changes(
                     session,
@@ -348,8 +371,10 @@ class CronWorker:
             except Exception:  # noqa: BLE001 - billing não derruba o tick
                 logger.exception("Autoupgrade plan-change pass failed")
                 plan_changes = 0
+            self._etapa = "fora_de_etapa"
             self._record_progress()
         finally:
+            self._etapa = "fora_de_etapa"
             session.close()
         return {
             "sla_handled": sla_handled,
@@ -362,6 +387,7 @@ class CronWorker:
         """Block ticking on the configured interval until stopped."""
         self._running = True
         self._heartbeat_stop.clear()
+        self._etapa = "fora_de_etapa"
         self._record_progress()
         logger.info("Cron worker started (tick=%ss)", self._tick_seconds)
         heartbeat = Thread(
