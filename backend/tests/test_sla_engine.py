@@ -11,8 +11,10 @@ import datetime as dt
 import uuid
 from types import SimpleNamespace
 
+import pytest
 from sqlalchemy.exc import IntegrityError
 
+import app.services.sla_engine as sla_module
 from app.db.models import (
     AgentConversationLog,
     AppUser,
@@ -644,3 +646,91 @@ def test_run_all_igrejas_closes_session_even_when_engine_raises() -> None:
 def _pairs(engine: _RecordingEngine, igreja_id):
     """Pares (sessão, igreja) do engine para uma igreja específica."""
     return [(s, ig) for s, ig in engine.calls if ig == igreja_id]
+
+
+# ---------------------------------------------------------------------------
+# canal fechado (item 241): sem leitura de telefones, com o item de coordenação
+# ---------------------------------------------------------------------------
+class _LedgerSession(FakeSlaSession):
+    """Registra leituras de contato e o que foi gravado em cada commit."""
+
+    def __init__(self, **kw) -> None:
+        super().__init__(**kw)
+        self.contact_reads: list[str] = []
+        self.commits: list[set[str]] = []
+        self._durable: set[tuple] = set()
+
+    def execute(self, statement, params=None):
+        if statement.column_descriptions[0].get("entity") is UserRole:
+            self.contact_reads.append("UserRole")
+        return super().execute(statement, params)
+
+    def get(self, model, ident):
+        self.contact_reads.append(model.__name__)
+        return super().get(model, ident)
+
+    def commit(self) -> None:
+        self.commits.append(
+            {getattr(o, "evento", None) or type(o).__name__ for o in self._pending_all}
+        )
+        super().commit()
+        self._durable = set(self.reserved_markers)
+
+    def rollback(self) -> None:
+        super().rollback()
+        self.reserved_markers |= self._durable  # rollback não apaga o já commitado
+
+
+def _overdue(status: SlaStatus) -> tuple[_LedgerSession, SlaBreach]:
+    user, pessoa = uuid.uuid4(), uuid.uuid4()
+    session = _LedgerSession(
+        coordination_user_ids=[user],
+        users={user: AppUser(
+            igreja_id=_IGREJA, nome="Contato", email="contato.invalid", pessoa_id=pessoa
+        )},
+        pessoas={pessoa: Pessoa(
+            igreja_id=_IGREJA, nome="Contato", telefone="+5500000000001"
+        )},
+    )
+    return session, SlaBreach(
+        igreja_id=_IGREJA, source="work_queue", item_id=uuid.uuid4(),
+        kind="relatorio", status=status, titulo="x", responsavel_user_id=user,
+    )
+
+
+@pytest.mark.parametrize("status", [SlaStatus.ESCALONAMENTO, SlaStatus.COBRANCA])
+def test_closed_channel_reads_no_contacts_and_later_opening_still_sends(
+    monkeypatch, status
+) -> None:
+    allowed = [False]
+    monkeypatch.setattr(sla_module, "_sla_whatsapp_allowed", lambda _i: allowed[0])
+    session, breach = _overdue(status)
+    evo = FakeEvolution()
+    engine = SlaEngine(evolution=evo)
+
+    assert engine._dispatch(session, breach, "igreja-1") is False
+    assert engine._dispatch(session, breach, "igreja-1") is False  # reprocessa
+
+    item_marker = f"sla_coordenacao_item:work_queue:{breach.item_id}"
+    escalated = status is SlaStatus.ESCALONAMENTO
+    assert session.contact_reads == []
+    assert evo.sent == []
+    # Item e marcador permanente no MESMO commit, uma vez; envio nunca reservado.
+    assert session.commits == ([{"WorkQueueItem", item_marker}] if escalated else [])
+
+    allowed[0] = True
+    assert engine._dispatch(session, breach, "igreja-1") is True
+    assert [phone for _, phone, _ in evo.sent] == ["+5500000000001"]
+    assert session.commits[int(escalated):] == [{_dispatch_event_name(breach)}]
+    assert sum(isinstance(o, WorkQueueItem) for o in session.added) == int(escalated)
+
+
+def test_already_dispatched_returns_before_the_channel_rule(monkeypatch) -> None:
+    def _nunca(_igreja_id):
+        raise AssertionError("regra consultada sem necessidade")
+
+    monkeypatch.setattr(sla_module, "_sla_whatsapp_allowed", _nunca)
+    session, breach = _overdue(SlaStatus.ESCALONAMENTO)
+    session.existing_dispatch = True
+    assert SlaEngine(evolution=FakeEvolution())._dispatch(session, breach, "i") is False
+    assert session.contact_reads == [] and session.commits == []
