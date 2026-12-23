@@ -13,7 +13,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from dataclasses import dataclass
 from threading import BoundedSemaphore
-from typing import Any, Callable
+from typing import Any, Awaitable, Callable
 
 import httpx
 import psycopg2
@@ -304,3 +304,28 @@ async def collect_readiness(
     else:
         status = "ready"
     return ReadinessReport(status, required, optional, workers)
+
+
+_SHARED_COLLECTION: asyncio.Task[ReadinessReport] | None = None
+
+
+async def collect_shared_readiness(
+    collector: Callable[[], Awaitable[ReadinessReport]] | None = None,
+) -> ReadinessReport:
+    """Join the collection already in flight instead of competing with it.
+
+    One collection uses every probe slot while the database probe is opening
+    its connection.  A second public check arriving in that interval used to
+    find no slot and report ``busy`` (degraded or 503) for healthy
+    dependencies.  Overlapping callers now await the same collection.  A
+    finished report is never reused: the next caller starts fresh probes.
+    """
+    global _SHARED_COLLECTION
+
+    loop = asyncio.get_running_loop()
+    task = _SHARED_COLLECTION
+    if task is None or task.done() or task.get_loop() is not loop:
+        task = loop.create_task((collector or collect_readiness)())
+        _SHARED_COLLECTION = task
+    # A caller that disconnects must not cancel the report other callers await.
+    return await asyncio.shield(task)

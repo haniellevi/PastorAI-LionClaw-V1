@@ -351,9 +351,14 @@ class SlaEngine:
             reserve_agent_event,
         )
 
+        # Consultada antes de buscar telefones: com o canal fechado eles não têm
+        # uso, e a leitura por coordenador se repetiria a cada varredura.
+        whatsapp_allowed = _sla_whatsapp_allowed(breach.igreja_id)
+
         if breach.status is SlaStatus.ESCALONAMENTO:
-            recipients = _coordination_phones(session, breach.igreja_id)
-            texto = _escalation_text(breach)
+            if whatsapp_allowed:
+                recipients = _coordination_phones(session, breach.igreja_id)
+                texto = _escalation_text(breach)
             # session.add() pendente — commita JUNTO com a reserva do
             # marcador PERMANENTE abaixo (mesma transação): se essa reserva
             # perder a corrida (sequencial, num retry, ou concorrente, numa
@@ -367,14 +372,14 @@ class SlaEngine:
                 igreja_id=breach.igreja_id,
                 evento=_coordination_item_event_name(breach),
             )
-        else:
+        elif whatsapp_allowed:
             phone = _user_phone(session, breach.responsavel_user_id) or _pessoa_phone(
                 session, breach.pessoa_id
             )
             recipients = [phone] if phone else []
             texto = _charge_text(breach)
 
-        if not _sla_whatsapp_allowed(breach.igreja_id):
+        if not whatsapp_allowed:
             # MVP: sem SLA por WhatsApp para esta igreja. Nada é reservado: a
             # cobrança fica pendente e sai quando a flag/piloto for ligado. O
             # item de coordenação (escalação) acima já é criado normalmente.

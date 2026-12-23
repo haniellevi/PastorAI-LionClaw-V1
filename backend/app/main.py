@@ -65,7 +65,7 @@ from app.services.clerk import ClerkClient
 from app.services.google_calendar import GoogleCalendarClient
 from app.services.google_oauth import GoogleOAuthClient
 from app.services.rate_limit import RateLimitExceeded
-from app.services.readiness import collect_readiness
+from app.services.readiness import collect_readiness, collect_shared_readiness
 
 logging.basicConfig(
     level=logging.INFO,
@@ -271,7 +271,7 @@ def create_app() -> FastAPI:
     @app.get("/ready", tags=["health"])
     async def readiness(request: Request) -> JSONResponse:
         """Dependency readiness, sanitized for public operational checks."""
-        report = await collect_readiness()
+        report = await collect_shared_readiness(collect_readiness)
         logger.info(
             "readiness_check request_id=%s status=%s "
             "required_failures=%d optional_failures=%d",
