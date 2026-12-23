@@ -24,7 +24,7 @@
     "@fontsource/jetbrains-mono": "^5.2.8",
     "@fontsource/plus-jakarta-sans": "^5.2.8",
     "@fontsource/sora": "^5.2.8",
-    "next": "15.5.28",
+    "next": "15.5.29",
     "react": "19.2.7",
     "react-dom": "19.2.7"
   },
@@ -37,7 +37,7 @@
     "@types/react-dom": "19.2.3",
     "cf": "1.0.0-rc.2",
     "eslint": "8.57.0",
-    "eslint-config-next": "15.5.28",
+    "eslint-config-next": "15.5.29",
     "jsdom": "^29.1.1",
     "typescript": "5.5.4",
     "vitest": "^4.1.10",
