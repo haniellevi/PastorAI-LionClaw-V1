@@ -275,6 +275,40 @@ it("aguarda o snapshot inicial e silencia histórico após retry", () => {
   expect(status()).toBe("1 nova mensagem recebida.");
 });
 
+describe("ConversationThread — anotação interna da fila", () => {
+  // Formato gravado pelo servidor em POST /work-queue/{id}/message, que não envia nada.
+  const anotacao: ChatMessage = {
+    id: "nota", direcao: "out", autor: "humano", autorNome: null, tipo: "texto",
+    texto: "Ana Lima [Pastor]: Ligar na sexta", mediaUrl: null, mediaMime: null, mediaNome: null,
+    criadoEm: "2026-12-14T12:00:00Z",
+  };
+  const balao = (over: Partial<ChatMessage> = {}) => {
+    render(conv({}), "active", [{ ...anotacao, ...over }]);
+    return container.querySelector(".msg")!.textContent;
+  };
+
+  it.each([
+    "Admin", "Pastor", "Líder G12", "Líder de Consolidação", "Líder de Célula",
+    "Líder de Multiplicação", "Membro",
+  ])("avisa que a anotação de %s não foi enviada", (papel) => {
+    const texto = `Ana Lima [${papel}]: Ligar na sexta`;
+    expect(balao({ texto })).toContain(`Anotação interna — não enviada${texto}`);
+  });
+
+  it.each<[string, Partial<ChatMessage>]>([
+    ["resposta enviada pelo painel", { autorNome: "Ana Lima" }],
+    ["mensagem enviada pelo celular da igreja", { texto: "Oi, Bia! O culto é às 19h." }],
+    ["mensagem do celular com colchetes", { texto: "Culto [sexta]: às 19h" }],
+    ["legenda de foto do celular da igreja", { tipo: "imagem" }],
+    ["nome e papel sem dois-pontos", { texto: "Ana Lima [Pastor] liga na sexta" }],
+    ["mensagem do celular que cita a anotação", { texto: "Veja:\nAna Lima [Pastor]: Ligar na sexta" }],
+    ["mensagem recebida", { direcao: "in", autor: "contato" }],
+    ["resposta da IA", { autor: "ia" }],
+  ])("não marca %s como anotação", (_nome, over) => {
+    expect(balao(over)).not.toContain("Anotação interna");
+  });
+});
+
 describe("ConversationThread — aviso CAP-13 (envioBloqueado)", () => {
   it("exibe DsBanner warning acessível quando envioBloqueado === true", () => {
     render(conv({ envioBloqueado: true, estado: "humano", assumidoPor: "me" }));

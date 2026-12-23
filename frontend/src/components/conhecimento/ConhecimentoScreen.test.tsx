@@ -39,6 +39,32 @@ it('leitor usa ações do servidor, texto seguro e nenhum ID visível', async ()
  expect(el.querySelector('script')).toBeNull(); expect(el.textContent).toContain('<script>não executar</script>');
  expect(document.activeElement?.getAttribute('aria-label')).toBe('Documento selecionado');
 });
+it('quem só lê não recebe aviso de público que o servidor escondeu', async () => {
+ mocks.api.mockResolvedValue({ ...panel(), documentos: [{ ...doc, versoes: [{ ...doc.versoes[0]!, publicos: [] }] }] });
+ const { el, click } = await mount();
+ expect(el.textContent).toContain('Versão 2 · Publicada'); expect(el.textContent).not.toContain('Público-alvo');
+ mocks.api.mockResolvedValueOnce({ titulo: doc.titulo, conteudo: 'Texto aprovado', origem: 'Manual aprovado', estado: 'publicada', publicos: [] });
+ await click('Ler versão 2');
+ expect(el.querySelector('.conhecimento-text')?.textContent).toBe('Texto aprovado'); expect(el.textContent).not.toContain('Público-alvo');
+});
+it('quem edita continua vendo o público do documento publicado na lista e na leitura', async () => {
+ const publico = 'Público-alvo: Público institucional (inclui visitantes)';
+ mocks.api.mockResolvedValue(panel(true));
+ const { el, click } = await mount();
+ expect(el.querySelector('article')?.textContent).toContain(publico);
+ mocks.api.mockResolvedValueOnce({ titulo: doc.titulo, conteudo: 'Texto aprovado', origem: 'Manual aprovado', estado: 'publicada', publicos: ['institucional_publico'] });
+ await click('Ler versão 2');
+ expect(el.querySelector('.conhecimento-detail')?.textContent).toContain(publico);
+});
+it.each(['rascunho', 'em_revisao'])('quem edita versão sem público (%s) continua avisado do bloqueio na lista e na leitura', async estado => {
+ const aviso = 'Público-alvo: Não definido — publicação bloqueada';
+ mocks.api.mockResolvedValue({ ...panel(true), documentos: [{ ...doc, vigente_id: null, versoes: [{ ...doc.versoes[0]!, estado, publicos: [], vigente: false, acoes: ['editar'] }] }] });
+ const { el, click } = await mount();
+ expect(el.querySelector('article')?.textContent).toContain(aviso);
+ mocks.api.mockResolvedValueOnce({ titulo: doc.titulo, conteudo: 'Texto em preparo', origem: 'Manual', estado, publicos: [] });
+ await click('Ler versão 2');
+ expect(el.querySelector('.conhecimento-detail')?.textContent).toContain(aviso);
+});
 it('busca mostra trecho e revalida a leitura de resultado revogado', async () => {
  const { el, click, input } = await mount();
  mocks.api.mockResolvedValueOnce([{ titulo: 'Resultado sintético', versao_id: 'result-internal', trecho: 'Trecho autorizado' }]);

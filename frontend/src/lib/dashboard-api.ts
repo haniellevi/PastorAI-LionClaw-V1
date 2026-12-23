@@ -649,7 +649,7 @@ export async function sendInternalMessage(
   });
   if (!res.ok) {
     const detail = await readDetail(res);
-    throw new ApiError(res.status, detail ?? "Não foi possível enviar a mensagem.");
+    throw new ApiError(res.status, detail ?? "Não foi possível registrar a anotação.");
   }
   return (await res.json()) as { status: string; messageId: string };
 }

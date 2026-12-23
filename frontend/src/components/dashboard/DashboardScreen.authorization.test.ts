@@ -245,7 +245,7 @@ describe("DashboardScreen — autorização para conectar à célula", () => {
       if (keepsQueue) {
         expect(buttonWithText("Assumir")).toBeDefined();
         expect(buttonWithText("Atribuir") !== undefined).toBe(canAssignQueue);
-        expect(buttonWithText("Mensagem")).toBeDefined();
+        expect(buttonWithText("Anotação")).toBeDefined();
       }
     },
   );
@@ -507,6 +507,67 @@ describe("DashboardScreen — autorização para atribuir fila", () => {
     act(() => buttonWithText("Todos")?.click());
     expect(container.querySelectorAll('[data-q="q1"]')).toHaveLength(1);
     expect(container.querySelector('[data-q="q1"]')?.closest('[role="list"]')?.getAttribute("aria-label")).toBe("Pastor Dois");
+  });
+});
+
+describe("DashboardScreen — anotação interna da fila", () => {
+  // O servidor só guarda a anotação na conversa: ninguém recebe nada.
+  const PROMESSA_DE_ENVIO = /whatsapp|número oficial|enviar|será enviada|mensagem/i;
+
+  async function abrirAnotacao() {
+    await renderScreen();
+    act(() => buttonWithText("Anotação")?.click());
+    const dialog = container.querySelector<HTMLElement>('[role="dialog"]');
+    expect(dialog, "a janela da anotação deve abrir").not.toBeNull();
+    return { dialog: dialog!, campo: dialog!.querySelector("textarea")! };
+  }
+
+  async function registrar(texto: string) {
+    const { dialog, campo } = await abrirAnotacao();
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(campo, texto);
+      campo.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    act(() => dialog.querySelector("form")!.requestSubmit());
+    await flush();
+    return container.querySelector(".ds-toast-region")!;
+  }
+
+  it("diz antes de gravar que é interna e que ninguém recebe", async () => {
+    const { dialog, campo } = await abrirAnotacao();
+    const titulo = document.getElementById(dialog.getAttribute("aria-labelledby")!);
+    const ajuda = document.getElementById(campo.getAttribute("aria-describedby")!);
+
+    expect(titulo?.textContent).toBe("Anotação interna");
+    expect(campo.labels?.[0]?.textContent).toBe("Anotação");
+    expect(ajuda?.textContent).toContain("Ninguém recebe esta anotação");
+    // O servidor entrega o histórico da conversa, com a anotação, à IA que responde.
+    expect(ajuda?.textContent).toContain("a IA pode usá-la ao responder à pessoa");
+    expect(`${dialog.textContent} ${campo.placeholder}`).not.toMatch(PROMESSA_DE_ENVIO);
+  });
+
+  it("confirma o registro e que nada foi enviado", async () => {
+    apiMock.sendInternalMessage.mockResolvedValue({ status: "sent", messageId: "m1" });
+
+    const avisos = await registrar("  Ligar na sexta  ");
+
+    expect(apiMock.sendInternalMessage).toHaveBeenCalledWith("tok-1", "q1", "Ligar na sexta");
+    expect(avisos.querySelector('[role="status"]')?.textContent).toContain(
+      "Anotação registrada na conversa. Nada foi enviado.",
+    );
+    expect(avisos.textContent).not.toMatch(PROMESSA_DE_ENVIO);
+    expect(container.querySelector('[role="dialog"]')).toBeNull();
+  });
+
+  it("explica a falha como registro e preserva o texto escrito", async () => {
+    apiMock.sendInternalMessage.mockRejectedValue(new TypeError("resposta inválida"));
+
+    const avisos = await registrar("Ligar na sexta");
+
+    expect(avisos.querySelector('[role="alert"]')?.textContent).toContain(
+      "Não foi possível registrar a anotação.",
+    );
+    expect(container.querySelector<HTMLTextAreaElement>('[role="dialog"] textarea')?.value).toBe("Ligar na sexta");
   });
 });
 

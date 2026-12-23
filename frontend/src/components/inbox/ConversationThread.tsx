@@ -21,7 +21,7 @@ import { StatusPill } from "@/components/dashboard/StatusPill";
 import { DsBanner } from "@/components/ds/Banner";
 import { DsButton } from "@/components/ds/Button";
 import { DsIconButton } from "@/components/ds/IconButton";
-import { isPastoralProtected, PASTORAL_PROTECTED, type ChatMessage, type Conversation } from "@/lib/conversations-api";
+import { isInternalNote, isPastoralProtected, PASTORAL_PROTECTED, type ChatMessage, type Conversation } from "@/lib/conversations-api";
 import { Icon } from "@/lib/icons";
 
 import {
@@ -702,7 +702,9 @@ export function ConversationThread({
               }`}
               key={m.id}
             >
-              {m.direcao === "out" && m.autor === "humano" && m.autorNome ? (
+              {isInternalNote(m) ? (
+                <span className="msg-author">Anotação interna — não enviada</span>
+              ) : m.direcao === "out" && m.autor === "humano" && m.autorNome ? (
                 <span className="msg-author">{m.autorNome}</span>
               ) : null}
               <MessageBody m={m} />

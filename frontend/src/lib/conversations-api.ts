@@ -79,6 +79,18 @@ export const PASTORAL_PROTECTED = "Mensagem pastoral protegida";
 export const isPastoralProtected = (message: Pick<ChatMessage, "texto">): boolean =>
   message.texto === PASTORAL_PROTECTED;
 
+/**
+ * Anotação da fila de trabalho: o servidor grava "Nome [Papel]: texto" como saída
+ * humana sem nome de autor e não envia nada. Mensagem do celular da igreja chega
+ * com os mesmos campos; só o formato do texto, com estes papéis, diferencia as duas.
+ */
+const INTERNAL_NOTE =
+  /^.+ \[(?:Admin|Pastor|Líder G12|Líder de Consolidação|Líder de Célula|Líder de Multiplicação|Membro)\]: /;
+/** A lista de conversas só recebe o texto da última mensagem. */
+export const isInternalNoteText = (texto: string | null): boolean => INTERNAL_NOTE.test(texto ?? "");
+export const isInternalNote = (message: Pick<ChatMessage, "autor" | "autorNome" | "tipo" | "texto">): boolean =>
+  message.autor === "humano" && !message.autorNome && message.tipo === "texto" && isInternalNoteText(message.texto);
+
 /** Descarta também metadados antigos antes de guardar o DTO no estado. */
 export function safeInboxMessage(message: ChatMessage): ChatMessage {
   if (!isPastoralProtected(message)) return message;

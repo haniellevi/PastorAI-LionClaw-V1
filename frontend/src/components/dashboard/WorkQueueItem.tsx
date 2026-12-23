@@ -1,7 +1,7 @@
 /**
  * work-queue-item — item da fila pastoral (estados pending/resolving/resolved).
  * Renderiza por tipo (visitante/atendimento/relatorio/conectar_celula/fonovisita)
- * com ações diretas: assumir, atribuir, mensagem interna, conectar à célula e
+ * com ações diretas: assumir, atribuir, anotação interna, conectar à célula e
  * (re)agendar fonovisita. As ações são delegadas ao painel via callbacks.
  *
  * Gate 7 (Diamante Lapidado): linha contínua (não card) com avatar circular do
@@ -13,7 +13,7 @@
  *  - fonovisita               → principal: Fonovisita (mesma semântica — não
  *                                remove a pendência atual);
  *  - atendimento/relatorio    → principal: Assumir;
- *  - Assumir segue presente em todos os tipos; Mensagem só aparece quando a
+ *  - Assumir segue presente em todos os tipos; Anotação só aparece quando a
  *    capacidade por item veio confirmada pelo servidor; Atribuir depende da
  *    capacidade explícita recebida do painel.
  */
@@ -159,7 +159,7 @@ export function WorkQueueItem({
             <summary>{[
               !assumeIsPrimary ? "Assumir" : "",
               canAssignQueue ? "Atribuir" : "",
-              item.canMessage ? "Enviar mensagem" : "",
+              item.canMessage ? "Registrar anotação" : "",
             ].filter(Boolean).join(" ou ")}<span className="sr-only">: {item.titulo}</span></summary>
             <div className="action-disclosure-body">
               {!assumeIsPrimary ? (
@@ -189,10 +189,10 @@ export function WorkQueueItem({
                   variant="tertiary"
                   disabled={busy}
                   aria-busy={busy || undefined}
-                  aria-label={`Enviar mensagem: ${item.titulo}`}
+                  aria-label={`Registrar anotação interna: ${item.titulo}`}
                   onClick={() => onMessage(item)}
                 >
-                  Mensagem
+                  Anotação
                 </DsButton>
               ) : null}
             </div>

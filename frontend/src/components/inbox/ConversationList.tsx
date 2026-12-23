@@ -13,7 +13,7 @@ import { useEffect, useId, useRef } from "react";
 import { StatusPill } from "@/components/dashboard/StatusPill";
 import { DsButton } from "@/components/ds/Button";
 import { DsEmptyState } from "@/components/ds/EmptyState";
-import { PASTORAL_PROTECTED, type Conversation } from "@/lib/conversations-api";
+import { isInternalNoteText, PASTORAL_PROTECTED, type Conversation } from "@/lib/conversations-api";
 import { Icon } from "@/lib/icons";
 
 import {
@@ -170,6 +170,7 @@ export function ConversationList({
                 </div>
                 <div className="conv-sub">
                   <span className="snippet" aria-label={c.ultimaMensagem === PASTORAL_PROTECTED ? PASTORAL_PROTECTED : undefined}>
+                    {isInternalNoteText(c.ultimaMensagem) ? "Anotação interna: " : null}
                     {c.ultimaMensagem ?? "Sem mensagens ainda"}
                   </span>
                   {c.naoLidas > 0 ? (

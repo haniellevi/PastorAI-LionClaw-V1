@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import { useAuth } from '@/lib/auth-context';
 import { SessionExpiredError } from '@/lib/api';
 import { ApiError } from '@/lib/dashboard-api';
-import { conhecimento, appendPainel, colecaoIndisponivel, ESTADOS, PUBLICOS, publicoTexto, type Documento, type Leitura, type Painel, type Recibo, type Trecho, type Versao } from '@/lib/conhecimento-api';
+import { conhecimento, appendPainel, colecaoIndisponivel, ESTADOS, PUBLICOS, publicoOculto, publicoTexto, type Documento, type Leitura, type Painel, type Recibo, type Trecho, type Versao } from '@/lib/conhecimento-api';
 import './conhecimento.css';
 
 type Editor = { doc?: Documento; versao?: Versao; conteudo: string; origem: string; publicos: string[] };
@@ -174,7 +174,7 @@ export function PainelConhecimento({ token, onExpired }: { token: string; onExpi
           {doc.pode_excluir && <button className="btn" onClick={() => { rememberFocus(); setEditor(null); setLeitura(null); setTituloConfirmado(''); setConfirmacao({ doc, versao: doc.versoes[0]!, acao: 'excluir' }); }}>Excluir documento</button>}
           <details><summary>Versões e histórico</summary><ol>{doc.versoes.map(v => <li key={v.id}>
             <p><strong>Versão {v.numero} · {ESTADOS[v.estado] ?? 'Estado indisponível'}{v.vigente ? ' · Vigente' : ''}</strong></p>
-            <p>Público-alvo: {publicoTexto(v.publicos)}</p><p>Criada em {date(v.criada_em)}{v.revisada_em ? ` · Revisão registrada em ${date(v.revisada_em)}` : ''}{v.publicada_em ? ` · Publicada em ${date(v.publicada_em)}` : ''}</p>
+            {!publicoOculto(v) && <p>Público-alvo: {publicoTexto(v.publicos)}</p>}<p>Criada em {date(v.criada_em)}{v.revisada_em ? ` · Revisão registrada em ${date(v.revisada_em)}` : ''}{v.publicada_em ? ` · Publicada em ${date(v.publicada_em)}` : ''}</p>
             <div className="conhecimento-actions">{v.pode_ler && <button className="btn" onClick={() => openVersion(v.id)}>Ler versão {v.numero}</button>}
               {v.acoes.map(a => <button className="btn" key={a} disabled={a === 'publicar' && !v.publicos.length} onClick={() => {
                 if (a === 'editar') {
@@ -193,7 +193,7 @@ export function PainelConhecimento({ token, onExpired }: { token: string; onExpi
       })}>Carregar mais documentos e versões</button>}
       {(leitura || editor || confirmacao) && <section ref={detailRef} tabIndex={-1} className="card card-pad conhecimento-detail" aria-label="Documento selecionado">
         <button className="btn" onClick={closeDetail}>Fechar documento</button>
-        {leitura && <><h3>{leitura.titulo}</h3><p>{ESTADOS[leitura.estado]}</p><p>Público-alvo: {publicoTexto(leitura.publicos)}</p><p>Origem: {leitura.origem}</p><div className="conhecimento-text">{leitura.conteudo}</div></>}
+        {leitura && <><h3>{leitura.titulo}</h3><p>{ESTADOS[leitura.estado]}</p>{!publicoOculto(leitura) && <p>Público-alvo: {publicoTexto(leitura.publicos)}</p>}<p>Origem: {leitura.origem}</p><div className="conhecimento-text">{leitura.conteudo}</div></>}
         {editor && <form onSubmit={save}><h3>{editor.doc ? `Nova versão de ${editor.doc.titulo}` : 'Novo documento'}</h3>
           <p>Novos documentos ficam sob sua responsabilidade. Alterar texto ou público cria uma nova versão que exige aprovação.</p>
           {editor.versao && !editor.versao.pode_ler && <p>Você pode propor uma substituição, mas não tem acesso ao texto vigente. Redija a nova versão sem copiar o conteúdo restrito.</p>}

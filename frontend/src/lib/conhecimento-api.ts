@@ -33,6 +33,8 @@ export const PUBLICOS: Record<string, string> = {
 };
 export const ESTADOS: Record<string, string> = { rascunho: 'Rascunho', em_revisao: 'Em revisão', publicada: 'Publicada', substituida: 'Substituída', revogada: 'Revogada' };
 export const publicoTexto = (values: string[]) => values.map(v => PUBLICOS[v] ?? 'Público não reconhecido').join('; ') || 'Não definido — publicação bloqueada';
+/** O banco não publica sem público: publicada com lista vazia é o servidor escondendo o público de quem só lê. */
+export const publicoOculto = ({ estado, publicos }: Pick<Versao, 'estado' | 'publicos'>): boolean => estado === 'publicada' && publicos.length === 0;
 
 
 export function appendPainel(previous: Painel | null, next: Painel): Painel {

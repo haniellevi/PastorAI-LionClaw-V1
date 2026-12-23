@@ -7,7 +7,7 @@
  * Membro, operador e liderança sem tipo de fila recebem Agenda, avisos, célula
  * e atalhos reais, sem um template pastoral indevido.
  *
- *  - work-queue-item por tipo com ações diretas (assumir/atribuir/mensagem/
+ *  - work-queue-item por tipo com ações diretas (assumir/atribuir/anotação/
  *    conectar à célula/fonovisita), consumindo api-queue-action, api-link-cell,
  *    api-pipeline e api-send-internal-message;
  *  - deadline-badge que transiciona dentro->alerta->atrasado sem reload e
@@ -885,7 +885,7 @@ export function DashboardScreen() {
       setBusyItemId(item.id);
       try {
         await sendInternalMessage(token, item.id, mensagem);
-        flashToast({ kind: "ok", text: "Mensagem enviada pelo WhatsApp." });
+        flashToast({ kind: "ok", text: "Anotação registrada na conversa. Nada foi enviado." });
         setModal((current) =>
           current?.kind === "message" && current.item.id === item.id ? null : current,
         );
@@ -893,7 +893,7 @@ export function DashboardScreen() {
         if (handleSessionError(err)) return;
         flashToast({
           kind: "err",
-          text: err instanceof ApiError ? err.message : "Não foi possível enviar.",
+          text: err instanceof ApiError ? err.message : "Não foi possível registrar a anotação.",
         });
       } finally {
         setBusyItemId((current) => (current === item.id ? null : current));
@@ -1402,7 +1402,7 @@ export function DashboardScreen() {
 }
 
 // ---------------------------------------------------------------------------
-// Modal de ações (atribuir / mensagem / conectar à célula) — DsDialog da
+// Modal de ações (atribuir / anotação / conectar à célula) — DsDialog da
 // fundação, substituição mecânica: mesmas opções, callbacks e estados; Esc,
 // trap de foco, backdrop e retorno de foco vêm do primitive.
 // ---------------------------------------------------------------------------
@@ -1436,7 +1436,7 @@ function ActionModal({
     kind === "assign"
       ? "Atribuir responsável"
       : kind === "message"
-        ? "Mensagem interna (WhatsApp)"
+        ? "Anotação interna"
         : "Conectar à célula";
 
   return (
@@ -1497,14 +1497,14 @@ function ActionModal({
           }}
         >
           <DsField
-            label="Mensagem"
+            label="Anotação"
             as="textarea"
             rows={4}
             value={text}
             disabled={busy}
             onChange={(e) => setText(e.target.value)}
-            placeholder="Escreva a mensagem que será enviada pelo número oficial…"
-            helper="Enviada pelo número oficial da igreja."
+            placeholder="Escreva a anotação sobre esta pessoa."
+            helper="Ninguém recebe esta anotação: ela fica no histórico da conversa, e a IA pode usá-la ao responder à pessoa. Não escreva dado de saúde, família ou outro dado sensível."
             // Gate 7.1: paridade com o autoFocus original — o DsDialog foca o
             // alvo marcado ao abrir (fluxo direto de escrita).
             data-autofocus=""
@@ -1514,8 +1514,7 @@ function ActionModal({
               Cancelar
             </DsButton>
             <DsButton type="submit" disabled={!text.trim()} loading={busy}>
-              <Icon name="send" />
-              <span>Enviar</span>
+              Registrar anotação
             </DsButton>
           </div>
         </form>
