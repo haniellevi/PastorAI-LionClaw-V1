@@ -543,3 +543,129 @@ def test_health_remains_live_when_readiness_is_not_ready(monkeypatch, app) -> No
     assert readiness.status_code == 503
     assert readiness.headers["x-request-id"] == "ready-test"
     assert readiness.json()["status"] == "not_ready"
+
+
+def _slow_database_counter(delay: float):
+    calls = {"database": 0}
+    lock = threading.Lock()
+
+    def database():
+        with lock:
+            calls["database"] += 1
+        time.sleep(delay)
+        return {"billing_operations": "ok"}
+
+    return calls, database
+
+
+def test_overlapping_public_checks_share_one_collection(monkeypatch) -> None:
+    """Monitor e verificador simultâneos não podem gerar Busy/503 falso."""
+    import app.services.readiness as readiness
+
+    calls, database = _slow_database_counter(0.3)
+    _install_probes(monkeypatch, database=database)
+    monkeypatch.setattr(readiness, "get_settings", _settings)
+
+    async def exercise():
+        async def staggered(index: int):
+            await asyncio.sleep(index * 0.05)
+            return await readiness.collect_shared_readiness()
+
+        return await asyncio.gather(*(staggered(index) for index in range(4)))
+
+    reports = asyncio.run(exercise())
+
+    assert [report.http_status for report in reports] == [200, 200, 200, 200]
+    assert {report.status for report in reports} == {"ready"}
+    assert calls["database"] == 1
+
+
+def test_shared_collection_never_serves_a_finished_report(monkeypatch) -> None:
+    import app.services.readiness as readiness
+
+    calls, database = _slow_database_counter(0.0)
+    _install_probes(monkeypatch, database=database)
+    monkeypatch.setattr(readiness, "get_settings", _settings)
+
+    async def exercise():
+        first = await readiness.collect_shared_readiness()
+        second = await readiness.collect_shared_readiness()
+        return first, second
+
+    first, second = asyncio.run(exercise())
+
+    assert first.status == second.status == "ready"
+    assert calls["database"] == 2
+
+
+def test_shared_collection_survives_cancelled_caller(monkeypatch) -> None:
+    import app.services.readiness as readiness
+
+    calls, database = _slow_database_counter(0.2)
+    _install_probes(monkeypatch, database=database)
+    monkeypatch.setattr(readiness, "get_settings", _settings)
+
+    async def exercise():
+        impatient = asyncio.create_task(readiness.collect_shared_readiness())
+        await asyncio.sleep(0.05)
+        patient = asyncio.create_task(readiness.collect_shared_readiness())
+        await asyncio.sleep(0.01)
+        impatient.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await impatient
+        return await patient
+
+    report = asyncio.run(exercise())
+
+    assert report.status == "ready"
+    assert calls["database"] == 1
+
+
+def test_shared_collection_still_reports_real_failures(monkeypatch) -> None:
+    import app.services.readiness as readiness
+
+    def broken_database():
+        raise RuntimeError("database down")
+
+    _install_probes(monkeypatch, database=broken_database)
+    monkeypatch.setattr(readiness, "get_settings", _settings)
+
+    async def exercise():
+        return await asyncio.gather(
+            *(readiness.collect_shared_readiness() for _ in range(3))
+        )
+
+    reports = asyncio.run(exercise())
+
+    assert {report.http_status for report in reports} == {503}
+    assert {report.required["database"] for report in reports} == {"unavailable"}
+
+
+def test_ready_endpoint_uses_shared_collection(monkeypatch, app) -> None:
+    import app.main as main
+
+    seen: list[object] = []
+
+    async def shared(collector):
+        seen.append(collector)
+        return await collector()
+
+    async def ready():
+        return ReadinessReport(
+            status="ready",
+            required={"database": "ok", "redis": "ok"},
+            optional={"evolution": "ok"},
+            workers={
+                "queue-worker": "ok",
+                "cron-worker": "ok",
+                "broadcast-worker": "ok",
+            },
+        )
+
+    monkeypatch.setattr(main, "collect_readiness", ready)
+    monkeypatch.setattr(main, "collect_shared_readiness", shared)
+
+    response = TestClient(app).get("/ready")
+
+    assert response.status_code == 200
+    assert seen == [ready]
