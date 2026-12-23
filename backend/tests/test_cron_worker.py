@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import datetime as dt
 import uuid
+from threading import Lock, Thread
 from types import SimpleNamespace
 
 from app.workers.cron_worker import (
@@ -445,3 +446,68 @@ def test_tick_threads_progress_callback_through_all_long_phases(monkeypatch) -> 
     worker.tick(now=_T0)
 
     assert callbacks == [worker._record_progress, worker._record_progress]  # noqa: SLF001
+
+
+class _LockWithHandoff:
+    """Real lock that lets another thread act right after the first release."""
+
+    def __init__(self, handoff) -> None:
+        self._lock = Lock()
+        self._handoff = handoff
+
+    def __enter__(self):
+        self._lock.acquire()
+
+    def __exit__(self, *_exc) -> None:
+        self._lock.release()
+        handoff, self._handoff = self._handoff, None
+        if handoff is not None:
+            handoff()
+
+
+def _watched_worker(now: list[float], heartbeats: list[str]) -> CronWorker:
+    worker = CronWorker(
+        session_factory=lambda: object(),
+        engine=ClosingEngine(),
+        tick_seconds=300,
+        heartbeat_publisher=lambda state, _ttl: heartbeats.append(state),
+        progress_clock=lambda: now[0],
+    )
+    worker._running = True  # noqa: SLF001
+    return worker
+
+
+def test_progress_recorded_in_time_is_not_judged_by_a_later_clock() -> None:
+    """Item 241: the watchdog loses the CPU right after reading the last mark."""
+    now, heartbeats = [0.0], []
+    worker = _watched_worker(now, heartbeats)
+
+    def main_loop_runs() -> None:
+        now[0] = 30.0  # still inside the 30 s window
+        thread = Thread(target=worker._record_progress)  # noqa: SLF001
+        thread.start()
+        thread.join(5)
+        assert not thread.is_alive()
+        now[0] = 30.1  # the watchdog only gets the CPU back here
+
+    now[0] = 29.9
+    worker._progress_lock = _LockWithHandoff(main_loop_runs)  # noqa: SLF001
+
+    assert worker._heartbeat_once() is True  # noqa: SLF001
+    assert worker._running is True  # noqa: SLF001
+    assert heartbeats == ["ready"]
+    assert now[0] == 30.1  # the handoff really ran inside the check
+
+
+def test_real_stall_is_still_detected_at_the_same_instant() -> None:
+    now, heartbeats = [0.0], []
+    worker = _watched_worker(now, heartbeats)
+    now[0] = 30.0
+    assert worker._heartbeat_once() is True  # noqa: SLF001
+
+    now[0] = 30.1
+    # Progress that arrives after the verdict is late: it must not undo the stop.
+    worker._progress_lock = _LockWithHandoff(worker._record_progress)  # noqa: SLF001
+    assert worker._heartbeat_once() is False  # noqa: SLF001
+    assert worker._running is False  # noqa: SLF001
+    assert heartbeats == ["ready", "error"]
