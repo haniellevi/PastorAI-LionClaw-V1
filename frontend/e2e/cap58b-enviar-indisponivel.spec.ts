@@ -1,5 +1,5 @@
 import AxeBuilder from "@axe-core/playwright";
-import { expect, test, type Page, type Route } from "@playwright/test";
+import { expect, test, type Locator, type Page, type Route } from "@playwright/test";
 
 import type { MeResult } from "../src/lib/api";
 import { API_URL, APP_URL, armBrowserSafety, expectCleanBrowser, loginThroughUi, resetHarness } from "./support/helpers";
@@ -87,6 +87,11 @@ function expectOnly404s(safety: Awaited<ReturnType<typeof armBrowserSafety>>, fi
 }
 const panorama = (page: Page) => page.getByRole("region", { name: "Pessoas e histórico de Enviar" });
 const aptidao = (page: Page) => page.getByRole("region", { name: "Avaliar aptidão", exact: true });
+/** Menor vão entre vizinhos do grupo: lateral na mesma linha, vertical quando um desce. */
+const menorVao = (grupo: Locator) => grupo.evaluate((el) => {
+  const caixas = [...el.children].map((filho) => filho.getBoundingClientRect());
+  return Math.min(...caixas.slice(1).map((caixa, i) => Math.max(caixa.left - caixas[i]!.right, caixa.top - caixas[i]!.bottom)));
+});
 
 test.beforeEach(async ({ request }) => resetHarness(request));
 
@@ -106,6 +111,9 @@ test("pastor com backend publicado (404): indisponibilidade explícita, sem look
     await expect(page.locator("#enviar-pessoa")).toHaveCount(0);
     await expect(page.getByText("Nova célula sintética", { exact: true })).toBeVisible();
     await expect(page.getByRole("region", { name: "Nomeações", exact: true })).toBeVisible();
+    // Links e botões vizinhos têm espaço entre si: nenhum fica colado no outro.
+    expect(await menorVao(panorama(page).getByRole("navigation", { name: "Ações de Enviar" }))).toBeGreaterThanOrEqual(8);
+    expect(await menorVao(panorama(page).getByRole("group", { name: "Visualização de Enviar" }))).toBeGreaterThanOrEqual(8);
     const axe = await new AxeBuilder({ page }).include(".ops-v2").analyze();
     expect(axe.violations).toEqual([]);
   }

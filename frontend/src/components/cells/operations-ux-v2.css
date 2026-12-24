@@ -188,6 +188,10 @@
 }
 .ops-v2.journey-screen--enviar .info-banner { padding: var(--s4); border-left: 3px solid var(--diamond-500); font-size: 14px; line-height: 1.6; }
 .ops-v2.journey-screen--enviar .qitem { padding-block: var(--s4); }
+/* Ações do Enviar: vizinhos separados e link com área de toque. */
+.ops-v2.journey-screen--enviar .actions { display: flex; flex-wrap: wrap; gap: var(--s2); }
+.ops-v2.journey-screen--enviar nav.actions { column-gap: var(--s4); }
+.ops-v2.journey-screen--enviar nav.actions a { display: inline-flex; align-items: center; min-height: 44px; }
 .ops-v2.reports-screen .list-row { padding-block: var(--s4); }
 
 /* Formulários existentes: uma coluna, rótulo junto ao valor e rodapé flexível. */

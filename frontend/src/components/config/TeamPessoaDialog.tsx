@@ -66,7 +66,8 @@ export function TeamPessoaDialog({ member, token, onClose, onSaved, onSessionErr
     </div> : null}
     <LookupPager result={lookup.result} loading={lookup.loading || saving} onPage={(page) => { setSelected(null); lookup.setPage(page); }} />
     {selected ? <p role="status">Pessoa selecionada: {selected.nome} · {selected.telefone}</p> : null}
-    {error ? <p role="alert">{error}</p> : null}
+    {/* A recusa pode trazer o e-mail da outra conta, que não tem espaço para quebrar. */}
+    {error ? <p role="alert" style={{ overflowWrap: "anywhere" }}>{error}</p> : null}
     <div className="modal-foot">
       <button type="button" className="btn" disabled={saving} onClick={onClose}>Cancelar</button>
       {member.pessoaId ? <button type="button" className="btn" disabled={saving} onClick={() => void save(null)}>Desvincular Pessoa</button> : null}

@@ -333,7 +333,7 @@ for (const width of [390, 1440]) {
 }
 
 for (const width of [1024, 1280, 1440]) {
-  test(`pessoas com acesso: cada ação ocupa uma linha só em ${width}px`, async ({ page }, testInfo) => {
+  test(`pessoas com acesso: cada ação e cada situação ocupa uma linha só em ${width}px`, async ({ page }, testInfo) => {
     const safety = await armBrowserSafety(page);
     await page.setViewportSize({ width, height: 900 });
     const team: TeamMember[] = [
@@ -343,23 +343,41 @@ for (const width of [1024, 1280, 1440]) {
         email: "lider.laboratorio@example.test", status: "ativo", papeis: ["lider_celula", "lider_consol"] },
       { usuarioId: "acesso-sintetico-3", pessoaId: null, nome: "Convidada Laboratório",
         email: "convidada@example.test", status: "convidado", papeis: ["lider_g12"] },
+      { usuarioId: "acesso-sintetico-4", pessoaId: null, nome: "Saída Laboratório",
+        email: "saida@example.test", status: "revogado", papeis: ["lider_celula"] },
     ];
     await readOnly(page, "/team", { items: team, total: team.length, page: 1, pageSize: 50 });
     await loginThroughUi(page);
     await page.goto("/gestao/#equipe");
     const cells = page.locator('td[data-label="Ações"]');
     await expect(cells).toHaveCount(team.length);
-    const labels = await cells.locator(".btn, .pill").evaluateAll((items) => items.map((item) => {
+    const lines = (items: Element[]) => items.map((item) => {
       const text = document.createRange();
       text.selectNodeContents(item);
       const tops = [...text.getClientRects()].filter((line) => line.width > 0).map((line) => Math.round(line.top));
       return `${item.textContent}: ${new Set(tops).size} linha(s)`;
-    }));
+    });
+    expect(await page.locator('td[data-label="Status"] .pill').evaluateAll(lines)).toEqual([
+      "Ativo: 1 linha(s)", "Ativo: 1 linha(s)", "Convidado: 1 linha(s)", "Revogado: 1 linha(s)",
+    ]);
+    const labels = await cells.locator(".btn, .pill").evaluateAll(lines);
     expect(labels).toEqual([
       "Vincular Pessoa: 1 linha(s)", "Editar papéis: 1 linha(s)", "Você: 1 linha(s)",
       "Vincular Pessoa: 1 linha(s)", "Editar papéis: 1 linha(s)", "Revogar: 1 linha(s)",
       "Vincular Pessoa: 1 linha(s)", "Editar papéis: 1 linha(s)", "Reenviar convite: 1 linha(s)", "Revogar: 1 linha(s)",
+      "Vincular Pessoa: 1 linha(s)", "Editar papéis: 1 linha(s)",
     ]);
+    // O nome da pessoa quebra entre palavras, nunca no meio de uma.
+    const brokenWords = await page.locator('td[data-label="Pessoa"] .nm').evaluateAll((items) => items.flatMap((item) => {
+      const text = item.firstChild as Text;
+      return [...text.data.matchAll(/\S+/g)].filter((word) => {
+        const range = document.createRange();
+        range.setStart(text, word.index);
+        range.setEnd(text, word.index + word[0].length);
+        return new Set([...range.getClientRects()].map((line) => Math.round(line.top))).size > 1;
+      }).map((word) => word[0]);
+    }));
+    expect(brokenWords).toEqual([]);
     // As ações cabem na tabela: nada fica escondido atrás de rolagem lateral.
     expect(await page.locator("table").evaluate((table) => table.scrollWidth <= table.parentElement!.clientWidth)).toBeTruthy();
     await expectReflow(page);
@@ -367,6 +385,30 @@ for (const width of [1024, 1280, 1440]) {
     expectCleanBrowser(safety);
   });
 }
+
+test("Vincular Pessoa: a recusa com e-mail comprido aparece inteira em 390px", async ({ page }, testInfo) => {
+  const safety = await armBrowserSafety(page);
+  await page.setViewportSize({ width: 390, height: 844 });
+  const conta: TeamMember = { usuarioId: "acesso-sintetico-2", pessoaId: null, nome: "Conta Laboratório",
+    email: "conta@example.test", status: "ativo", papeis: ["lider_celula"] };
+  await readOnly(page, "/team", { items: [conta], total: 1, page: 1, pageSize: 50 });
+  await readOnly(page, "/contacts/lookup", { items: [{ id: "pessoa-sintetica-9", nome: "Pessoa Laboratório",
+    telefone: "5500000000009", arquivada: false, semInteresse: false, liderDeCelula: false }], total: 1, page: 1, pageSize: 25 });
+  const recusa = "Esta Pessoa já está vinculada a outra conta (coordenacao.da.consolidacao.de.celulas@laboratorio.example.test). Desvincule essa conta primeiro.";
+  await endpoint(page, `/team/${conta.usuarioId}/pessoa`, (route) => route.fulfill({
+    status: 409, headers: cors, contentType: "application/json", body: JSON.stringify({ detail: recusa }) }));
+  await loginThroughUi(page);
+  await page.goto("/gestao/#equipe");
+  await page.getByRole("button", { name: `Vincular Pessoa a ${conta.nome}`, exact: true }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("button", { name: /^Pessoa Laboratório/ }).click();
+  await dialog.getByRole("button", { name: "Salvar vínculo", exact: true }).click();
+  await expect(dialog.getByRole("alert")).toHaveText(recusa);
+  expect(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth), "a janela não rola para o lado").toBe(true);
+  await page.screenshot({ path: testInfo.outputPath("vinculo-recusado-390.png") });
+  // O 409 de propósito é o único erro esperado no console.
+  expectCleanBrowser({ ...safety, consoleErrors: safety.consoleErrors.filter((message) => !message.includes("status of 409")) });
+});
 
 for (const isOwner of [true, false]) {
   test(`assinatura mantém autorização do dono: isOwner=${isOwner}`, async ({ page }) => {
