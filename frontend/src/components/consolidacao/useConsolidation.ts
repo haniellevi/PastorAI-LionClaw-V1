@@ -34,7 +34,9 @@ import {
   type Contact,
 } from "@/lib/contacts-api";
 import { useVisibleInterval } from "@/lib/use-visible-interval";
-import { ApiError, fetchWorkQueue, type WorkItem } from "@/lib/dashboard-api";
+import { ApiError, fetchTeamLookup, fetchWorkQueue, type TeamLookupMember, type WorkItem } from "@/lib/dashboard-api";
+
+const NO_TEAM: TeamLookupMember[] = [];
 
 export interface Toast {
   kind: "ok" | "err";
@@ -53,6 +55,8 @@ export function useConsolidation() {
   const [people, setPeople] = useState<Contact[]>([]);
   const [contacts, setContacts] = useState<Contact[]>([]);
   const [cells, setCells] = useState<CellSummary[]>([]);
+  // null enquanto a leitura da equipe não termina.
+  const [team, setTeam] = useState<TeamLookupMember[] | null>(null);
   const [deadlinesReady,setDeadlinesReady] = useState(false);
   const [workItems, setWorkItems] = useState<WorkItem[]>([]);
   const [loading, setLoading] = useState(true);
@@ -105,6 +109,7 @@ export function useConsolidation() {
         // Deadline and labels enrich the list independently; no picker catalog blocks its first page.
         void fetchWorkQueue(token).then(queue => { if (generation === loadGeneration.current) { setWorkItems(queue.items); setDeadlinesReady(true); } }).catch(err => { if (generation === loadGeneration.current && !handleSessionError(err)) setSupportError("Não foi possível confirmar os prazos da fila. Atualize para tentar novamente."); });
         void fetchCellsFull(token).then(page => { if (generation === loadGeneration.current) setCells(page.items); }).catch(err => { if (generation === loadGeneration.current && !handleSessionError(err)) setSupportError("Nomes de células indisponíveis. Atualize para tentar novamente."); });
+        void fetchTeamLookup(token).then(page => { if (generation === loadGeneration.current) setTeam(page.items); }).catch(err => { if (generation === loadGeneration.current && !handleSessionError(err)) { setTeam(current => current ?? NO_TEAM); setSupportError("Nomes da equipe indisponíveis. Atualize para tentar novamente."); } });
         const pipe = await fetchPipeline(token, "consolidar", 50);
         if (generation !== loadGeneration.current) return;
         setPeople(pipe.items);
@@ -169,12 +174,6 @@ export function useConsolidation() {
     [cells],
   );
 
-  const personName = useCallback(
-    (id: string | null) =>
-      id ? contacts.find((c) => c.id === id)?.nome ?? "Consolidador" : null,
-    [contacts],
-  );
-
   /** Prazo de conexão por pessoa: fila (conectar_celula) + sessão (24h). */
   const prazoByPessoa = useMemo(() => {
     const map = new Map<string, string>();
@@ -192,13 +191,16 @@ export function useConsolidation() {
     return map;
   }, [workItems, people, storeVersion]);
 
+  /** Nome de quem consolida: o responsável é uma conta da equipe, não uma Pessoa. */
   const consolidadorName = useCallback(
     (pessoaId: string): string | null => {
       const s = getConsolidation(pessoaId);
       void storeVersion;
-      return s?.responsavelId ? personName(s.responsavelId) : null;
+      if (!s?.responsavelId) return null;
+      if (!team) return "…";
+      return team.find((m) => m.usuarioId === s.responsavelId)?.nome || "Não identificado";
     },
-    [personName, storeVersion],
+    [team, storeVersion],
   );
 
   // ---- decision modal -----------------------------------------------------
@@ -235,7 +237,7 @@ export function useConsolidation() {
           text:
             input.vinculo === "visitante"
               ? "Decisão lançada — prazo de 24h aberto para conectar à célula."
-              : "Decisão lançada — consolidação assumida.",
+              : "Decisão registrada, sem responsável. Convide alguém em Aceite da fonovisita.",
         });
         void load("retry");
       } catch (err) {
@@ -339,6 +341,7 @@ export function useConsolidation() {
     people,
     contacts,
     cells,
+    team: team ?? NO_TEAM,
     loading,
     loaded,
     error,
@@ -346,7 +349,6 @@ export function useConsolidation() {
     storeVersion,
     // derivados
     cellName,
-    personName,
     prazoByPessoa,
     consolidadorName,
     sessionFor: (pessoaId: string) => getConsolidation(pessoaId),

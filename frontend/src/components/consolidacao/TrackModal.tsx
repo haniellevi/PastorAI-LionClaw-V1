@@ -118,7 +118,7 @@ export function TrackModal({
             <div className="sub" style={{ color: "var(--muted)" }}>
               {consolidadorName
                 ? `Consolidador: ${consolidadorName}`
-                : "Sem consolidador atribuído"}
+                : session ? "Sem responsável" : "Consolidador não informado"}
               {session?.vinculo === "visitante" ? " · visitante" : ""}
             </div>
             {session?.vinculo === "visitante" && session.prazoConexao ? (

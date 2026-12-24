@@ -44,6 +44,7 @@ export function ConsolIndividualScreen() {
       done: countMandatory(stages),
       next: nextMandatory(stages),
       consolidador: c.consolidadorName(p.id),
+      semConsolidador: session ? "Sem responsável" : "Não informado",
     };
   });
 
@@ -56,7 +57,7 @@ export function ConsolIndividualScreen() {
 
   const columns: Array<Column<(typeof rows)[number]>> = [
     { header: "Pessoa", cell: ({ contact }) => <span className="nm">{contact.nome}</span> },
-    { header: "Consolidador", cell: ({ consolidador }) => consolidador ?? <StatusPill tone="warn">Não informado</StatusPill> },
+    { header: "Consolidador", cell: ({ consolidador, semConsolidador }) => consolidador ?? <StatusPill tone="warn">{semConsolidador}</StatusPill> },
     { header: "Etapas registradas", cell: ({ done, next }) => (
       <><div className="num">{done} de {total} obrigatórias</div><div className="people-meta">{next ? `Próxima: ${etapaLabel(next)}` : "Etapas obrigatórias registradas"}</div></>
     ) },
@@ -84,7 +85,7 @@ export function ConsolIndividualScreen() {
         </div>
       </div>
 
-      <AssignmentPanel />
+      <AssignmentPanel team={c.team} />
 
       {c.error ? (
         <div className="error-banner" role="alert">

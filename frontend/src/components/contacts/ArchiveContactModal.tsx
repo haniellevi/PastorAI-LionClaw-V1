@@ -17,6 +17,25 @@ import { DsField } from "@/components/ds/Field";
 import type { Contact, OffboardingPreflight, OffboardingPreflightItem } from "@/lib/contacts-api";
 import { Icon } from "@/lib/icons";
 
+// O servidor só manda o título da pendência da fila; o da célula era gravado sem acento até 14/10/2026.
+const PENDENCIA_DE_CELULA = /^Conectar nova decis[ãa]o a uma c[ée]lula$/;
+const PENDENCIA_SEM_BOTAO = /^(Fonovisita|Escalonamento SLA)\b/;
+
+/**
+ * Nestas pendências, "resolver ou reatribuir" não funciona: diz o que de fato fecha.
+ * Quando o servidor passar a fechar a da fonovisita ao confirmar a etapa, tire-a daqui.
+ */
+function acaoRecomendada(item: OffboardingPreflightItem): string | null {
+  const titulo = item.tipo === "fila_trabalho_aberta" ? item.recurso_nome ?? "" : "";
+  if (PENDENCIA_DE_CELULA.test(titulo)) {
+    return "Esta pendência só fecha quando a pessoa é vinculada a uma célula. Use “Vincular célula” no cadastro dela. O botão só aparece para quem está sem célula.";
+  }
+  if (PENDENCIA_SEM_BOTAO.test(titulo)) {
+    return "Ainda não há botão no painel que feche esta pendência. Para arquivar, fale com o suporte.";
+  }
+  return item.acao_recomendada;
+}
+
 function PreflightItems({ items }: { items: OffboardingPreflightItem[] }) {
   return (
     <ul style={{ margin: "6px 0 0", paddingLeft: "1.1em" }}>
@@ -24,7 +43,7 @@ function PreflightItems({ items }: { items: OffboardingPreflightItem[] }) {
         <li key={`${item.tipo}-${item.recurso_id ?? i}`}>
           <strong>{item.rotulo}</strong>
           {item.recurso_nome ? <>: {item.recurso_nome}</> : null}
-          {item.acao_recomendada ? <div className="sub">{item.acao_recomendada}</div> : null}
+          {item.acao_recomendada ? <div className="sub">{acaoRecomendada(item)}</div> : null}
         </li>
       ))}
     </ul>

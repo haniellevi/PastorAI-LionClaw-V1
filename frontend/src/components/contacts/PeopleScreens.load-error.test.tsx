@@ -9,6 +9,7 @@ const auth = vi.hoisted(() => ({ token: "tok-initial", expireSession: vi.fn() })
 const api = vi.hoisted(() => ({
   fetchContactsPage: vi.fn(), fetchContactDetail: vi.fn(), fetchContacts: vi.fn(),
   fetchPipeline: vi.fn(), fetchCells: vi.fn(), fetchCellsFull: vi.fn(), fetchWorkQueue: vi.fn(),
+  fetchTeamLookup: vi.fn(),
 }));
 vi.mock("@/lib/auth-context", () => ({
   useAuth: () => ({ token: auth.token, user: { appUserId: "actor-example", roles: ["admin", "pastor"] }, expireSession: auth.expireSession }),
@@ -21,7 +22,7 @@ vi.mock("@/lib/contacts-api", async (original) => ({
 }));
 vi.mock("@/lib/dashboard-api", async (original) => ({
   ...await original<typeof import("@/lib/dashboard-api")>(),
-  fetchCells: api.fetchCells, fetchWorkQueue: api.fetchWorkQueue,
+  fetchCells: api.fetchCells, fetchWorkQueue: api.fetchWorkQueue, fetchTeamLookup: api.fetchTeamLookup,
 }));
 vi.mock("@/lib/cells-api", async (original) => ({
   ...await original<typeof import("@/lib/cells-api")>(), fetchCellsFull: api.fetchCellsFull,
@@ -82,6 +83,7 @@ beforeEach(() => {
   api.fetchCells.mockResolvedValue(page());
   api.fetchCellsFull.mockResolvedValue(page());
   api.fetchWorkQueue.mockResolvedValue(page());
+  api.fetchTeamLookup.mockResolvedValue(page());
   container = document.createElement("div");
   document.body.appendChild(container);
   root = createRoot(container);

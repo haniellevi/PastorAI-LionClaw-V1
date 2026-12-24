@@ -88,8 +88,8 @@ export class StageGateError extends ApiError {
 // ---------------------------------------------------------------------------
 /**
  * Lança uma decisão por Jesus e abre a consolidação (US-37/40).
- * Fluxo visitante define prazo de conexão de 24h; fluxo célula assume a
- * consolidação no responsável (sem prazo de 24h).
+ * Fluxo visitante define prazo de conexão de 24h; fluxo célula não tem prazo.
+ * Nenhum dos dois define responsável: isso só acontece com o convite aceito.
  */
 export async function launchDecision(
   token: string,
@@ -357,6 +357,15 @@ export async function fetchInvitations(
 }
 
 /**
+ * Recusa do servidor quando o Líder de Célula não lidera a célula em que a pessoa
+ * está vinculada. A leitura de convites não informa essa célula, então o painel não
+ * consegue filtrar antes: explica a recusa.
+ */
+const RECUSA_FORA_DO_ESCOPO = "Esta pessoa está fora do escopo do responsável";
+const CONVITE_FORA_DA_CELULA =
+  "Convite não registrado. Líder de Célula só pode ser convidado para quem está vinculado à célula dele. Escolha outra pessoa da equipe.";
+
+/**
  * Registra convite de 24h na coleção separada (`POST /consolidacao/{id}/convites`),
  * sem alterar o responsável efetivo nem chamar `/pipeline/assign-consolidador`.
  */
@@ -380,9 +389,12 @@ export async function inviteConsolidador(
     );
   }
   if (!res.ok) {
+    const detail = await readDetail(res);
     throw new ApiError(
       res.status,
-      (await readDetail(res)) ?? "Não foi possível registrar o convite.",
+      detail === RECUSA_FORA_DO_ESCOPO
+        ? CONVITE_FORA_DA_CELULA
+        : detail ?? "Não foi possível registrar o convite.",
     );
   }
   return (await res.json()) as ConsolidationInvitation;

@@ -129,6 +129,28 @@ describe("consolidacao-api (coleção separada de convites)", () => {
     });
   });
 
+  it("inviteConsolidador explica a recusa de Líder de Célula e preserva as outras", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        Response.json({ detail: "Esta pessoa está fora do escopo do responsável" }, { status: 422 }),
+      )
+      .mockResolvedValueOnce(
+        Response.json({ detail: "O cadastro de pessoa do responsável está arquivado" }, { status: 422 }),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(inviteConsolidador("tok-sintetico", "consol-01", "user-dest-01")).rejects.toMatchObject({
+      status: 422,
+      message:
+        "Convite não registrado. Líder de Célula só pode ser convidado para quem está vinculado à célula dele. Escolha outra pessoa da equipe.",
+    });
+    await expect(inviteConsolidador("tok-sintetico", "consol-01", "user-dest-01")).rejects.toMatchObject({
+      status: 422,
+      message: "O cadastro de pessoa do responsável está arquivado",
+    });
+  });
+
   it("answerInvitation usa POST /consolidacao/{id}/convites/{conviteId}/resposta e aceita estado obsoleta", async () => {
     const obsolete: ConsolidationInvitation = {
       ...syntheticInvitation,

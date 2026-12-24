@@ -4,11 +4,13 @@
  * decision-modal — modal de "Lançar decisão por Jesus" (US-37/40).
  * Usado por #consolidar e #consol-individual. Escolhe o vínculo da pessoa:
  *
- *  - célula (fluxo A): quem já participa de célula. Você lança e assume a
- *    consolidação. Exige uma célula com líder; SEM célula disponível o fluxo A
- *    fica BLOQUEADO e o modal sugere o fluxo visitante.
+ *  - célula (fluxo A): quem já participa de célula. Registra a decisão e abre a
+ *    consolidação sem responsável (convite em "Aceite da fonovisita"). Exige uma
+ *    célula com líder; SEM célula disponível o fluxo A fica BLOQUEADO e o modal
+ *    sugere o fluxo visitante.
  *  - visitante (fluxo B): sem vínculo. A consolidação abre prazo de 24h
- *    (deadline-badge) para conectar a pessoa a uma célula.
+ *    (deadline-badge) para conectar a pessoa a uma célula. Essa pendência só
+ *    fecha com o vínculo; pendência aberta impede arquivar a pessoa.
  *
  * Estados: closed · celula-flow · visitante-flow. O submit envia para
  * api-launch-decision (launchDecision) via callback do painel.
@@ -199,8 +201,7 @@ export function DecisionModal({
                   Já participa de célula
                 </span>
                 <span className="cs">
-                  Você lança e assume a consolidação. O ministério de consolidação é
-                  avisado.
+                  Registra a decisão e abre a consolidação, ainda sem responsável.
                 </span>
               </label>
               <label className={vinculo === "visitante" ? "on" : undefined}>
@@ -259,13 +260,16 @@ export function DecisionModal({
                 </>
               ) : vinculo === "celula" ? (
                 <>
-                  Fluxo de célula: a consolidação é assumida por você, sem prazo de 24h.
-                  O ministério de consolidação é notificado.
+                  Ao lançar, a decisão fica registrada e a pessoa fica sem responsável,
+                  sem prazo de 24h. Próximo passo: em <strong>Aceite da fonovisita</strong>,
+                  toque em <strong>Atualizar convites</strong> e convide alguém.
                 </>
               ) : (
                 <>
                   Ao lançar esta decisão, a consolidação começa com prazo de 24h
-                  para conectar a pessoa a uma célula. Atrasos são escalados.
+                  para conectar a pessoa a uma célula. Atrasos são escalados. Essa
+                  pendência só fecha quando a pessoa for vinculada a uma célula. Com
+                  pendência aberta, não é possível arquivar a pessoa.
                 </>
               )}
             </span>

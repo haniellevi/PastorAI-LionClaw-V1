@@ -131,10 +131,10 @@ function AssignmentPanelContent({ team, onChanged }: AssignmentPanelProps) {
     finally { setBusy(false); }
   }
   const eligibleMembers = (team ?? members).filter(member => member.pessoaId && member.tiposFila.includes("fonovisita"));
-  const candidatesFor = (row: AssignmentTrack) => eligibleMembers.filter(member => row.tiposNecessarios.every(kind => member.tiposFila.includes(kind)));
+  const candidatesFor = (row: AssignmentTrack) => eligibleMembers.filter(member => member.usuarioId !== row.responsavelId && row.tiposNecessarios.every(kind => member.tiposFila.includes(kind)));
   const name = (id: string | null) => id === user?.appUserId ? "Você" : (team ?? members).find(member => member.usuarioId === id)?.nome ?? (id ? "Responsável atual" : "Sem responsável efetivo");
   return <section className="card" aria-label="Aceite da fonovisita">
-    <div className="panel-title"><span>Aceite da fonovisita</span><button type="button" className="btn btn-sm" disabled={busy} onClick={() => void load()}>Atualizar convites</button></div>
+    <div className="panel-title"><span>Aceite da fonovisita</span><button type="button" className="btn btn-sm" disabled={busy} onClick={() => { setNotice(null); void load(); }}>Atualizar convites</button></div>
     <p className="people-meta">O convite vale por 24 horas corridas. O prazo da fonovisita continua o mesmo. Recusa ou expiração volta à coordenação.</p>
     {error ? <p role="alert">{error}</p> : null}
     {notice ? <p role="status">{notice}</p> : null}
