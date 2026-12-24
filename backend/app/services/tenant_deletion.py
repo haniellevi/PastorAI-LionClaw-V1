@@ -201,6 +201,30 @@ def _table_exists(session: Session, table: str) -> bool:
     )
 
 
+def _delete_editorial_dependencies(session: Session, igreja_id: uuid.UUID) -> None:
+    """Remove U1 records only within the existing whole-tenant transaction."""
+    present = {
+        table for table in (
+            "conhecimento_operacoes", "conhecimento_documentos", "conhecimento_versoes"
+        ) if _table_exists(session, table)
+    }
+    if not present:
+        return  # Backend may still be deployed against the pre-U1 schema.
+    if len(present) != 3:
+        raise TenantDeletionBlocked("Fundação editorial incompleta; exclusão bloqueada")
+    # Receipts reference versions without CASCADE. Documents own the version
+    # cascade; their pointers disappear in the same statement. Never detach
+    # authors/approvers individually or change the snapshot/provenance.
+    session.execute(
+        text("delete from public.conhecimento_operacoes where igreja_id = :igreja_id"),
+        {"igreja_id": igreja_id},
+    )
+    session.execute(
+        text("delete from public.conhecimento_documentos where igreja_id = :igreja_id"),
+        {"igreja_id": igreja_id},
+    )
+
+
 def _reset_protected_table_names(session: Session) -> tuple[str, ...]:
     tables = set(_reset_e4b_table_names(session))
     if _table_exists(session, _CONSENT_LEDGER_TABLE):
@@ -685,6 +709,7 @@ def delete_tenant_locally(
     # consentimento_finalidade_evento is append-only. Its pessoa FK is CASCADE,
     # so it is removed by the Pessoa delete below at trigger depth > 1 instead
     # of bypassing the ledger guard with a direct DELETE.
+    _delete_editorial_dependencies(session, igreja.id)
     for model in _PRE_DETACH_DELETE_MODELS:
         session.execute(delete(model).where(model.igreja_id == igreja.id))
 

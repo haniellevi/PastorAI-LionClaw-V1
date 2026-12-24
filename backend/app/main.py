@@ -241,6 +241,8 @@ def create_app() -> FastAPI:
     app.include_router(multiplicacoes.router)
     from app.routers.responsabilidades import router as responsabilidades_router
     app.include_router(responsabilidades_router)
+    from app.routers.conhecimento import router as conhecimento_router
+    app.include_router(conhecimento_router)
     app.include_router(whatsapp.router)
     app.include_router(conversations.router)
     app.include_router(dashboard.router)
