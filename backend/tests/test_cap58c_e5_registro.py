@@ -216,7 +216,10 @@ def test_registrar_nao_muda_a_pessoa_nem_a_indicacao(client_as, db):
     assert client_as("pastor").post(_url(), json=_pedido()).status_code == 201
     assert db.pessoas[(IGREJA_A, PESSOA)] == antes
     gravacoes = [
-        " ".join(sql.split()) for sql, _ in db.executados if not sql.lstrip().startswith("select")
+        comando
+        for sql, _ in db.executados
+        for comando in " ".join(sql.split()).split("; ")
+        if not comando.startswith(("select ", "set local lock_timeout = "))
     ]
     assert len(gravacoes) == 1 and gravacoes[0].startswith("insert into enviar_avaliacoes ")
 
@@ -289,7 +292,9 @@ def test_apto_sem_evidencia_nunca_e_aceito(client_as, db, apto_lider):
     )
 
 
-SEM_LEGADO = "Não há aptidão legada vigente para reconhecer"
+SEM_LEGADO = (
+    "Não há aptidão legada vigente para reconhecer. Atualize a página e confira o histórico."
+)
 
 
 def test_confirmar_sem_indicacao_administrativa(client_as, db):
@@ -423,21 +428,28 @@ def test_historico_e_relido_depois_da_trava_da_pessoa(client_as, db):
 
 
 def test_travas_do_registro_sao_as_da_leitura_mais_a_trava():
-    assert str(leitura._SQL_PESSOA_TRAVADA) == f"{leitura._SQL_PESSOA} for update of p"
+    assert str(leitura._SQL_PESSOA_TRAVADA) == (
+        f"set local lock_timeout = '300ms'; {leitura._SQL_PESSOA} for update of p"
+    )
     igreja = "(select i.id from igrejas i where i.id = :t for key share)"
     assert str(leitura._SQL_CENTRAL_ATIVA_TRAVADA) == (
         str(leitura._SQL_CENTRAL_ATIVA).replace("u.igreja_id = :t", f"u.igreja_id = {igreja}")
-        + " for share of u, r"
+        + " for share of u, r nowait"
     )
 
 
-class _Deadlock(Exception):
+class _TravasCruzadas(Exception):
     pgcode = "40P01"
 
 
+class _EsperouDemais(Exception):
+    pgcode = "55P03"
+
+
+@pytest.mark.parametrize("erro", [_TravasCruzadas, _EsperouDemais])
 @pytest.mark.parametrize("consulta", ["_SQL_CENTRAL_ATIVA_TRAVADA", "_SQL_PESSOA_TRAVADA"])
-def test_deadlock_pede_para_tentar_de_novo(client_as, db, consulta):
-    db.falhas[getattr(leitura, consulta)] = OperationalError("select", {}, _Deadlock())
+def test_trava_ocupada_pede_para_tentar_de_novo(client_as, db, consulta, erro):
+    db.falhas[getattr(leitura, consulta)] = OperationalError("select", {}, erro())
     _recusado(
         db, client_as("admin").post(_url(), json=_pedido()), 409,
         "Outra alteração estava em andamento. Tente de novo.",
@@ -581,6 +593,8 @@ def test_motivo_nunca_vai_para_log_no_caminho_feliz(client_as, db, caplog, capfd
     assert MOTIVO not in caplog.text + saida.out + saida.err
 
 
-def test_colisao_de_identificador_nao_vira_erro_do_banco():
+def test_nem_identificador_repetido_nem_espera_viram_erro_do_banco():
     """Um erro no ``insert`` faria o próprio PostgreSQL anotar o comando inteiro."""
-    assert "on conflict (id) do nothing" in " ".join(str(registro._SQL_GRAVAR).split())
+    comando = " ".join(str(registro._SQL_GRAVAR).split())
+    assert comando.startswith("set local lock_timeout = 0; insert into enviar_avaliacoes ")
+    assert "on conflict (id) do nothing" in comando

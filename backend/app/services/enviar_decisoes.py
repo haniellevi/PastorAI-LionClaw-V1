@@ -8,6 +8,9 @@
   vem primeiro, como na exclusão de uma igreja; o resto segue Responsabilidades.
   Duas decisões sobre a mesma pessoa se enfileiram na trava da Pessoa; quem
   esperou e encontra uma decisão nova recebe 409 em vez de gravar às cegas.
+- Com a igreja presa o registro quase não espera: conta ocupada ou ficha que demora
+  viram 409. Assim a outra tela (editar, arquivar, aprovar pedido de célula) conclui
+  e as outras fichas da igreja não ficam presas.
 - O texto do motivo não vai para log, mensagem de erro nem exceção encadeada.
 """
 from __future__ import annotations
@@ -53,7 +56,9 @@ RECUSA_FECHADA = {
 APTO_SEM_EVIDENCIA = (
     "Formação pendente: exige evidências oficiais ou reconhecimento motivado do legado"
 )
-SEM_LEGADO_VIGENTE = "Não há aptidão legada vigente para reconhecer"
+SEM_LEGADO_VIGENTE = (
+    "Não há aptidão legada vigente para reconhecer. Atualize a página e confira o histórico."
+)
 DECISAO_NAO_ENCONTRADA = "Decisão não encontrada"
 MESMO_ID_OUTRO_CONTEUDO = (
     "Esta decisão já foi registrada com outro conteúdo. Atualize a página e confira o histórico."
@@ -70,10 +75,11 @@ _SQL_VIGENTE = text(
     where a.igreja_id = :t and a.pessoa_id = :p order by a.ordem desc limit 1"""
 )
 
-# Ordem, data e versão das regras são do banco. ``on conflict`` porque um erro
-# neste comando faria o próprio PostgreSQL anotar no log dele o texto do motivo.
+# Ordem, data e versão das regras são do banco. ``on conflict``, e sem o limite de
+# espera da ficha, porque um erro neste comando faria o próprio PostgreSQL anotar no
+# log dele o texto do motivo.
 _SQL_GRAVAR = text(
-    """insert into enviar_avaliacoes
+    """set local lock_timeout = 0; insert into enviar_avaliacoes
     (id, igreja_id, pessoa_id, autor_id, decisao, origem, motivo, retifica_avaliacao_id)
     values (:id, :t, :p, :u, :decisao, :origem, :motivo, :retifica)
     on conflict (id) do nothing
@@ -109,7 +115,8 @@ def registrar_decisao(
     try:
         return _registrar(db, user, pessoa_id, pedido, motivo)
     except DBAPIError as exc:
-        if getattr(exc.orig, "pgcode", None) == "40P01":  # deadlock
+        # Travas cruzadas, ou a conta ou a ficha ocupada por outra tela.
+        if getattr(exc.orig, "pgcode", None) in ("40P01", "55P03"):
             raise _conflito(OUTRA_ALTERACAO) from None
         raise HTTPException(
             status.HTTP_503_SERVICE_UNAVAILABLE, REGISTRO_INDISPONIVEL

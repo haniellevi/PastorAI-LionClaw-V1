@@ -47,10 +47,14 @@ _CENTRAL_ATIVA = """select u.pessoa_id, ap.nome as autor_nome
     and r.papel in ('admin', 'pastor') limit 1"""
 _SQL_CENTRAL_ATIVA = text(_CENTRAL_ATIVA.format(igreja=":t"))
 # A igreja é travada antes da conta e do papel, na ordem em que a exclusão de uma
-# igreja trava: quem chega depois espera aqui, e não no meio da gravação.
+# igreja trava: quem chega depois espera aqui, sem segurar nada, e não no meio da
+# gravação. Com a igreja presa, esperar por outra tela é perigoso: toda gravação em
+# ``pessoas`` precisa da igreja (gatilho de cobrança), as duas se cruzam e, depois de
+# 1 s, o PostgreSQL derruba uma delas. Por isso a conta não espera (aprovar uma
+# multiplicação de célula segura a do novo líder) e a ficha, abaixo, espera pouco.
 _SQL_CENTRAL_ATIVA_TRAVADA = text(
     _CENTRAL_ATIVA.format(igreja="(select i.id from igrejas i where i.id = :t for key share)")
-    + " for share of u, r"
+    + " for share of u, r nowait"
 )
 
 # Solicitação de célula ainda aberta, feita por quem consulta, sobre esta pessoa.
@@ -64,7 +68,8 @@ _PESSOA = """select p.id, p.nome, p.arquivada_em is not null as arquivada,
     ) as autor_de_solicitacao
     from pessoas p where p.igreja_id = :t and p.id = :p"""
 _SQL_PESSOA = text(_PESSOA)
-_SQL_PESSOA_TRAVADA = text(_PESSOA + " for update of p")
+# Menos que o 1 s do PostgreSQL: quem desiste é o registro, e a outra tela conclui.
+_SQL_PESSOA_TRAVADA = text("set local lock_timeout = '300ms'; " + _PESSOA + " for update of p")
 
 _SQL_DECISOES = text(
     """select a.id, a.ordem, a.decisao, a.origem, a.motivo, a.autor_id,
