@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 from app.config import get_settings
 from app.db.session import get_db
 from app.deps import CurrentUser, require_role
+from app.routers._common import choque_vira_aviso
 from app.services import responsabilidades as service
 
 router = APIRouter(prefix='/responsabilidades', tags=['responsabilidades'])
@@ -71,6 +72,7 @@ def listar(em: date | None = None, setor: Setor | None = None,
 
 
 @router.post('', status_code=201)
+@choque_vira_aviso
 def atribuir(payload: AtribuicaoInput, db: Session = Depends(get_db),
              user: CurrentUser = Depends(require_role(['pastor']))):
     _exigir_escrita_habilitada()
@@ -89,6 +91,7 @@ def encerrar(responsabilidade_id: UUID, payload: EncerramentoInput,
 
 
 @router.post('/{responsabilidade_id}/retificar')
+@choque_vira_aviso
 def retificar(responsabilidade_id: UUID, payload: RetificacaoInput,
               db: Session = Depends(get_db), user: CurrentUser = Depends(require_role(['pastor']))):
     _exigir_escrita_habilitada()

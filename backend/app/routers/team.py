@@ -37,7 +37,7 @@ from app.deps import (
 )
 from app.domain.conversations import INBOX_ROLES, can_access_inbox
 from app.domain.work_queue import TIPO_RESOLVER_ROLES, resolvable_tipos
-from app.routers._common import Page, PaginationParams
+from app.routers._common import Page, PaginationParams, choque_vira_aviso
 from app.services.brevo import BrevoClient, BrevoError, get_brevo_client
 from app.services.clerk import ClerkClient, get_clerk_client
 from app.services.cell_leadership import resolve_effective_access, sync_role_after_activation
@@ -795,6 +795,7 @@ def _trocar_vinculo(
 
 
 @router.put("/{usuario_id}/roles", response_model=RolesResponse)
+@choque_vira_aviso
 def update_roles(
     usuario_id: str,
     payload: RolesRequest,
@@ -977,6 +978,7 @@ def resend_invite(
 
 
 @router.delete("/{usuario_id}", response_model=RevokeResponse)
+@choque_vira_aviso
 def revoke_member(
     usuario_id: str,
     db: Session = Depends(get_db),

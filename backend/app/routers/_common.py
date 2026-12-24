@@ -1,4 +1,4 @@
-"""Shared router helpers: pagination contract and tenant-context safety.
+"""Shared router helpers: pagination contract, tenant-context safety and deadlocks.
 
 RNF-09 requires list endpoints to paginate. `PaginationParams` provides a
 single, validated page/page_size contract reused across routers, and
@@ -13,10 +13,13 @@ chamadas foram removidas dos 26 routers.
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from functools import wraps
 from typing import Generic, TypeVar
 
-from fastapi import Query
+from fastapi import HTTPException, Query, status
 from pydantic import BaseModel
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 
 from app.db.tenant_session import TENANT_IGREJA_KEY, TenantScopeError
@@ -65,6 +68,27 @@ class Page(BaseModel, Generic[T]):
     page: int
     pageSize: int  # noqa: N815 - external contract uses camelCase
     total: int
+
+
+def choque_vira_aviso(rota: Callable[..., T]) -> Callable[..., T]:
+    """Responde 409 quando o PostgreSQL derruba a rota por travas cruzadas (40P01).
+
+    O banco já desfez tudo e repetir resolve. Envolve a rota inteira porque o choque
+    costuma vir ao travar uma linha, antes do commit. Outro erro do banco segue igual.
+    """
+
+    @wraps(rota)
+    def chamar(*args, **kwargs) -> T:
+        try:
+            return rota(*args, **kwargs)
+        except DBAPIError as exc:
+            if getattr(exc.orig, "pgcode", None) != "40P01":
+                raise
+            raise HTTPException(
+                status.HTTP_409_CONFLICT, "Outra alteração estava em andamento. Tente de novo."
+            ) from exc
+
+    return chamar
 
 
 def ensure_tenant_context(db: Session, current_user: CurrentUser) -> None:

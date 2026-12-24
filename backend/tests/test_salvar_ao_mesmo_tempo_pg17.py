@@ -26,6 +26,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import event, text
 from sqlalchemy.orm import Session, sessionmaker
 
+from app.config import get_settings
 from app.db.session import get_db
 from app.main import create_app
 from app.routers.cell_requests import _require_requests_enabled
@@ -132,6 +133,14 @@ def _tela_da_equipe(http, quem, gestao, conta) -> Callable:
     metodo, caminho, corpo, _ = ACESSO[gestao]
     return lambda: http.request(metodo, f"/team/{conta['id']}{caminho}", json=corpo,
                                 headers=quem["headers"])
+
+
+def _tela_de_responsabilidades(http, quem, pessoa, corrigir=None) -> Callable:
+    """Registra quem responde por um setor ou, com ``corrigir``, troca um registro errado."""
+    registro = {"pessoa_id": str(pessoa), "setor": "agenda", "inicio": "2026-01-01"}
+    caminho, corpo = ("", registro) if corrigir is None else (
+        f"/{corrigir}/retificar", {"motivo": "Motivo fictício", "correcao": registro})
+    return lambda: http.post(f"/responsabilidades{caminho}", json=corpo, headers=quem["headers"])
 
 
 def _celula(engine, igreja, lider) -> uuid.UUID:  # noqa: F811
@@ -459,3 +468,49 @@ def test_excluir_a_igreja_e_mudar_um_acesso_nao_se_cruzam(engine, http, gestao):
         exclusao.outcome()
     assert acesso.outcome().status_code == 409, acesso.result.text
     assert excluida(igreja)
+
+
+# --------------------------------------------------------------------------
+# Choque que nenhuma ordem de travas evita
+# --------------------------------------------------------------------------
+@pytest.mark.parametrize("gravacao", [*ACESSO, "atribuir", "retificar"])
+def test_choque_de_travas_pede_para_tentar_de_novo(engine, http, monkeypatch, gravacao):  # noqa: F811
+    """A equipe trava a ficha e depois a conta; Responsabilidades, a conta e depois a ficha.
+
+    O outro lado trava as mesmas duas linhas ao contrário. Quem o banco derruba não grava
+    nada e recebe um recado, não um erro 500.
+    """
+    monkeypatch.setattr(get_settings(), "responsabilidades_escrita_enabled", True)
+    igreja = _igreja(engine)
+    pessoa = _pessoa(engine, igreja)
+    conta = _conta(engine, igreja, "pastor", pessoa=pessoa)
+    ficha, acesso = ("pessoas", pessoa), ("app_users", conta["id"])
+    if gravacao in ACESSO:
+        do_outro = acesso, ficha
+        pedido = _tela_da_equipe(http, _administrador(engine, igreja), gravacao, conta)
+    else:
+        do_outro = ficha, acesso
+        errado = None
+        if gravacao == "retificar":
+            errado = _tela_de_responsabilidades(http, conta, _pessoa(engine, igreja))().json()["id"]
+        pedido = _tela_de_responsabilidades(http, conta, pessoa, errado)
+
+    def retrato() -> list:
+        return [_executar(engine, f"select t::text from {tabela} t order by 1")
+                for tabela in ("app_users", "user_roles", "responsabilidades_setor")]
+
+    antes = retrato()
+    chamada, outro = _Call(pedido), _Holder(engine)
+    try:
+        outro.run("set local deadlock_timeout = '60s'")  # quem desiste é a tela
+        for vez, (tabela, linha) in enumerate(do_outro):
+            if vez:
+                chamada.start()
+                _await_waiters(engine, 1, ROW)
+            outro.run(f"select id from {tabela} where id = :id for no key update", id=linha)
+        resposta = chamada.outcome()
+    finally:
+        outro.release()
+    assert (resposta.status_code, resposta.json()) == (409, {"detail": OUTRA_ALTERACAO})
+    assert retrato() == antes
+    assert pedido().status_code < 300
