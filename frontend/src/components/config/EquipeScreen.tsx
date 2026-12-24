@@ -749,7 +749,7 @@ export function EquipeScreen() {
       </div>
 
       {linking && token && isAdminUser ? <TeamPessoaDialog key={linking.usuarioId}
-        member={linking} token={token} onClose={() => setLinking(null)}
+        member={linking} token={token} onClose={() => { setLinking(null); void load("retry"); }}
         onSessionError={handleSessionError} onSaved={() => {
           setLinking(null); flashToast({ kind: "ok", text: "Vínculo de Pessoa atualizado." }); void load("retry");
         }} /> : null}

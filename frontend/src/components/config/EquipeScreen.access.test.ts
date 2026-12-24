@@ -390,3 +390,18 @@ it.each([true, false])("ação de vínculo é exclusiva de admin (%s)", async (a
     expect(container.querySelector('[role="dialog"]')?.textContent).toContain("Vincular Pessoa · Conta sintética");
   }
 });
+
+it("relê a lista ao fechar o Vincular Pessoa sem salvar", async () => {
+  const conta = { usuarioId: "u-synthetic", nome: "Conta sintética", email: "synthetic@example.test", status: "ativo", papeis: ["membro"] };
+  mocks.fetchTeam.mockResolvedValue({ items: [{ ...conta, pessoaId: null, pessoaVinculo: "sem_vinculo" }], page: 1, pageSize: 100, total: 1 });
+  act(() => root.render(h(EquipeScreen))); await flushEffects();
+  expect(container.textContent).toContain("Sem Pessoa vinculada");
+  act(() => (container.querySelector('[aria-label="Vincular Pessoa a Conta sintética"]') as HTMLButtonElement).click()); await flushEffects();
+
+  // Enquanto a janela estava aberta, outra pessoa vinculou esta conta.
+  mocks.fetchTeam.mockResolvedValue({ items: [{ ...conta, pessoaId: "p-synthetic", pessoaVinculo: "ativa" }], page: 1, pageSize: 100, total: 1 });
+  act(() => [...container.querySelectorAll("button")].find((button) => button.textContent === "Cancelar")!.click()); await flushEffects();
+
+  expect(container.querySelector('[role="dialog"]')).toBeNull();
+  expect(container.textContent).not.toContain("Sem Pessoa vinculada");
+});
