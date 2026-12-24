@@ -182,7 +182,10 @@ class FakeEvolution:
         self.sent: list[tuple[str, str, str]] = []
         self._fail = fail
 
-    def send_text(self, instance: str, telefone: str, texto: str) -> bool:
+    def send_text(
+        self, instance: str, telefone: str, texto: str, *, igreja_id: object
+    ) -> bool:
+        assert igreja_id == _IGREJA
         if self._fail:
             raise EvolutionError("simulated send failure — no WhatsApp real")
         self.sent.append((instance, telefone, texto))

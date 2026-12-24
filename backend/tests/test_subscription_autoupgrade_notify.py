@@ -192,10 +192,14 @@ class FakeSubscriptionSession:
 class FakeEvolution:
     def __init__(self, *, fail: bool = False, event_log: list[str] | None = None) -> None:
         self.sent: list[tuple[str, str, str]] = []
+        self.igrejas: list[object] = []
         self._fail = fail
         self._event_log = event_log
 
-    def send_text(self, instance: str, telefone: str, texto: str) -> bool:
+    def send_text(
+        self, instance: str, telefone: str, texto: str, *, igreja_id: object
+    ) -> bool:
+        self.igrejas.append(igreja_id)
         if self._event_log is not None:
             self._event_log.append("send_text")
         if self._fail:
@@ -243,6 +247,7 @@ def test_first_call_notifies_and_reserves_marker() -> None:
 
     assert result == "sent"
     assert len(evo.sent) == 1
+    assert evo.igrejas == [_IGREJA]
     evento = _autoupgrade_event_name("comunidade", _OPERATION_ID)
     assert (_IGREJA, evento) in session.reserved_markers
 

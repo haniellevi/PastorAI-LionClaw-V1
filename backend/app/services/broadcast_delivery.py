@@ -1084,7 +1084,10 @@ def dispatch_pending_deliveries(
                 else:
                     try:
                         outcome = evolution.send_text_classificado(
-                            claim.instance, transport_phone, claim.mensagem
+                            claim.instance,
+                            transport_phone,
+                            claim.mensagem,
+                            igreja_id=claim.igreja_id,
                         )
                     except Exception:  # noqa: BLE001 - unknown means no automatic retry
                         logger.exception(

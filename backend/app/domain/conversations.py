@@ -15,11 +15,12 @@ Three concerns, all deterministic and unit-testable:
 
 from __future__ import annotations
 
+import datetime as dt
 from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any
 
-from app.domain.phone import normalize_phone
+from app.domain.phone import exact_br_phone, normalize_phone
 
 ADMIN_ROLE = "admin"
 
@@ -123,6 +124,12 @@ class ParsedMessage:
     media_kind: str | None = None
     media_mime: str | None = None
     media_nome: str | None = None
+    # Quem escreveu, só quando o WhatsApp informou um telefone brasileiro
+    # inteiro. None = código interno (`@lid`), outro país ou formato estranho:
+    # a mensagem é guardada, mas o robô não responde.
+    sender_phone: str | None = None
+    # Hora do WhatsApp para a mensagem. None = ausente ou inválida.
+    sent_at: dt.datetime | None = None
 
 
 def _extract_text(message: dict[str, Any]) -> str | None:
@@ -189,6 +196,24 @@ def _phone_from_jid(remote_jid: str) -> str:
     return remote_jid.split("@", 1)[0]
 
 
+def _sender_phone(remote_jid: str) -> str | None:
+    """Telefone de quem escreveu; None quando o JID não é de um telefone."""
+    phone, _, domain = remote_jid.partition("@")
+    if domain != "s.whatsapp.net":
+        return None
+    return exact_br_phone(phone, require_country=True)
+
+
+def _sent_at(timestamp: object) -> dt.datetime | None:
+    """`messageTimestamp` da Evolution (segundos); None se faltar ou for inválido."""
+    if type(timestamp) not in (int, str):
+        return None
+    try:
+        return dt.datetime.fromtimestamp(int(timestamp), dt.timezone.utc)
+    except (OverflowError, OSError, ValueError):
+        return None
+
+
 def parse_message_event(payload: dict[str, Any]) -> ParsedMessage | None:
     """Parse an Evolution webhook payload into a ParsedMessage.
 
@@ -243,4 +268,6 @@ def parse_message_event(payload: dict[str, Any]) -> ParsedMessage | None:
         media_kind=media[0] if media else None,
         media_mime=media[1] if media else None,
         media_nome=media[2] if media else None,
+        sender_phone=_sender_phone(remote_jid),
+        sent_at=_sent_at(data.get("messageTimestamp")),
     )

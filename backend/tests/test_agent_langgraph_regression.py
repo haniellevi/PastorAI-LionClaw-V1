@@ -819,6 +819,8 @@ def test_process_inbound_consent_flow_presents_and_accepts_via_real_langgraph(
     assert usage_calls == []
 
     # Turno seguinte: aceite explícito persiste ConsentRecord via runtime + LangGraph.
+    # O termo do turno anterior saiu; sem isso o aceite não vale (test_whatsapp_equipe).
+    monkeypatch.setattr(agent_runtime, "_term_was_delivered", lambda *_a, **_k: True)
     probe.reset()
     audit_calls.clear()
     turn.session.current_text = "Aceito"

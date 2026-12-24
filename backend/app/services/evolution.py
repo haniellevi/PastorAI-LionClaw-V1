@@ -410,7 +410,22 @@ class EvolutionClient:
             raise EvolutionError("A Evolution não confirmou a exclusão da instância")
         return True
 
-    def send_text(self, instance: str, telefone: str, texto: str) -> bool:
+    def _team_destination(
+        self, igreja_id: object, telefone: str | None, action: str
+    ) -> str | None:
+        """Número da equipe a discar, ou ``None`` se não pode receber.
+
+        Última barreira antes da rede, igual para robô, painel, cobrança, agenda
+        e transmissão. Sem a igreja não há como conferir, então bloqueia.
+        """
+        destination = self._settings.whatsapp_destino(igreja_id, telefone)
+        if destination is None:
+            log_suppressed("WhatsApp", f"{action} fora da equipe")
+        return destination
+
+    def send_text(
+        self, instance: str, telefone: str, texto: str, *, igreja_id: object = None
+    ) -> bool:
         """Send a text message through the official number (agent single reply).
 
         Returns True on success. Failures are normalized to EvolutionError so the
@@ -419,6 +434,9 @@ class EvolutionClient:
         if not external_sends_allowed(self._settings):
             log_suppressed("WhatsApp", "send_text")
             return False
+        destination = self._team_destination(igreja_id, telefone, "send_text")
+        if destination is None:
+            return False
         base_url, api_key = self._require_config()
         headers = self._headers(api_key)
         try:
@@ -426,7 +444,7 @@ class EvolutionClient:
             resp = client.post(
                 f"/message/sendText/{instance}",
                 headers=headers,
-                json={"number": telefone, "text": texto},
+                json={"number": destination, "text": texto},
             )
             resp.raise_for_status()
         except httpx.HTTPError as exc:
@@ -436,7 +454,8 @@ class EvolutionClient:
 
     def send_agent_text(
         self, instance: str, telefone: str, texto: str,
-        *, before_send: Callable[[], None] | None = None,
+        *, igreja_id: object = None,
+        before_send: Callable[[], None] | None = None,
     ) -> BroadcastSendResult:
         """Check connectivity, then attempt one agent reply.
 
@@ -447,6 +466,10 @@ class EvolutionClient:
         if not external_sends_allowed(self._settings):
             return BroadcastSendResult(
                 status="suprimido", error_class="envio_externo_bloqueado"
+            )
+        if self._team_destination(igreja_id, telefone, "send_agent_text") is None:
+            return BroadcastSendResult(
+                status="suprimido", error_class="fora_da_equipe"
             )
         try:
             connection = self.fetch_status(instance)
@@ -471,7 +494,9 @@ class EvolutionClient:
             )
         if before_send is not None:
             before_send()
-        result = self.send_text_classificado(instance, telefone, texto)
+        result = self.send_text_classificado(
+            instance, telefone, texto, igreja_id=igreja_id
+        )
         retryable = {"read_timeout", "write_timeout", "http_408"}
         if result.status == "desconhecido" and (
             result.error_class in retryable
@@ -481,7 +506,7 @@ class EvolutionClient:
         return result
 
     def send_text_classificado(
-        self, instance: str, telefone: str, texto: str
+        self, instance: str, telefone: str, texto: str, *, igreja_id: object = None
     ) -> BroadcastSendResult:
         """Send one broadcast message and preserve retry-safety information.
 
@@ -498,6 +523,13 @@ class EvolutionClient:
             log_suppressed("WhatsApp", "broadcast_send_text")
             return BroadcastSendResult(
                 status="suprimido", error_class="envio_externo_bloqueado"
+            )
+        destination = self._team_destination(
+            igreja_id, telefone, "broadcast_send_text"
+        )
+        if destination is None:
+            return BroadcastSendResult(
+                status="suprimido", error_class="fora_da_equipe"
             )
 
         try:
@@ -517,7 +549,7 @@ class EvolutionClient:
             response = client.post(
                 f"/message/sendText/{instance}",
                 headers=headers,
-                json={"number": telefone, "text": texto},
+                json={"number": destination, "text": texto},
             )
             response.raise_for_status()
         except httpx.HTTPStatusError as exc:
@@ -575,10 +607,12 @@ class EvolutionClient:
         return BroadcastSendResult(status="aceito")
 
     def send_text_classified(
-        self, instance: str, telefone: str, texto: str
+        self, instance: str, telefone: str, texto: str, *, igreja_id: object = None
     ) -> BroadcastSendResult:
         """English alias for :meth:`send_text_classificado`."""
-        return self.send_text_classificado(instance, telefone, texto)
+        return self.send_text_classificado(
+            instance, telefone, texto, igreja_id=igreja_id
+        )
 
     def get_media_base64(
         self, instance: str, key: dict[str, object]
@@ -624,6 +658,7 @@ class EvolutionClient:
         mime: str | None = None,
         filename: str | None = None,
         caption: str | None = None,
+        igreja_id: object = None,
     ) -> bool:
         """Send an image/document/audio through the official number (Etapa 2).
 
@@ -634,10 +669,13 @@ class EvolutionClient:
         if not external_sends_allowed(self._settings):
             log_suppressed("WhatsApp", "send_media")
             return False
+        destination = self._team_destination(igreja_id, telefone, "send_media")
+        if destination is None:
+            return False
         base_url, api_key = self._require_config()
         headers = self._headers(api_key)
         body: dict[str, object] = {
-            "number": telefone,
+            "number": destination,
             "mediatype": mediatype,
             "media": media_base64,
         }

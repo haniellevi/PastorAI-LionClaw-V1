@@ -117,7 +117,10 @@ def notify_event_confirmed(
         sent = 0
         for phone in phones:
             try:
-                if client.send_text(instance, phone, texto) is not False:
+                if (
+                    client.send_text(instance, phone, texto, igreja_id=igreja_id)
+                    is not False
+                ):
                     sent += 1
             except EvolutionError:
                 logger.warning("Agenda notify: falha ao enviar aviso de evento")

@@ -234,8 +234,8 @@ def route_intent(
     Priority:
       1. handoff   — a human owns the conversation (suspend auto reply).
       2. optout    — the contact asked to stop receiving messages (US-32).
-      3. consent   — acceptance of a pending term, or a term must be presented
-                     before collecting data beyond name+telefone (delta-040).
+      3. consent   — while the current term is not accepted, the only possible
+                     reply is the term itself or its acceptance (delta-040).
       4. report    — a MINISTERIAL interlocutor sent a cell report (US-24).
       5. onboarding— default configurable data-collection / classification.
     """
@@ -250,13 +250,11 @@ def route_intent(
     if is_handoff_request(texto):
         return ROUTE_HANDOFF
 
-    needs_term = consent_rules.needs_reaccept(
+    # Vem antes do relatório: sem o aceite, nem o líder recebe outra resposta.
+    if consent_rules.needs_reaccept(
         context.legacy_term.accepted_version,
         context.legacy_term.current_version,
-    )
-
-    # An explicit acceptance is handled by the consent sub-agent.
-    if needs_term and consent_rules.is_acceptance(texto):
+    ):
         return ROUTE_CONSENT
 
     # Report capture is a ministerial action (#10b Fase 2): only a leader/pastor
@@ -266,10 +264,6 @@ def route_intent(
     # gates the call.
     if context.privilege.is_ministerial and looks_like_report(texto):
         return ROUTE_REPORT
-
-    # Collecting onboarding data beyond the baseline requires the term first.
-    if needs_term:
-        return ROUTE_CONSENT
 
     return ROUTE_ONBOARDING
 

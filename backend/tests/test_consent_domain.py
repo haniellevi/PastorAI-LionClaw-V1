@@ -26,6 +26,17 @@ def test_can_collect_beyond_baseline_requires_current_term() -> None:
     assert not consent.can_collect_beyond_baseline(accepted_version=None, current_version="v1")
 
 
+def test_is_term_text_reconhece_so_o_termo_inteiro_da_versao() -> None:
+    termo = consent.term_text("v2", "Igreja Fictícia")
+    assert consent.is_term_text(termo, "v2")
+    assert consent.is_term_text(consent.term_text("v2"), "v2")
+    assert not consent.is_term_text(termo, "v1")
+    assert not consent.is_term_text(f"Olá! {termo}", "v2")
+    assert not consent.is_term_text(f"{termo} Certo?", "v2")
+    assert not consent.is_term_text("Você vem domingo?", "v2")
+    assert not consent.is_term_text(None, "v2")
+
+
 def test_is_acceptance_detects_affirmatives() -> None:
     assert consent.is_acceptance("Aceito")
     assert consent.is_acceptance("sim, concordo")

@@ -147,3 +147,19 @@ def term_text(current_version: str, igreja_nome: str | None = None) -> str:
         f"alguns dados além do seu nome e telefone. Você autoriza? "
         f"Responda 'Aceito' para concordar. (Termo {current_version})"
     )
+
+
+def is_term_text(text: str | None, version: str) -> bool:
+    """True se `text` é o termo desta versão, para qualquer nome de igreja."""
+    before, after = term_text(version, "\0").split("\0")
+    return (
+        isinstance(text, str) and text.startswith(before) and text.endswith(after)
+    )
+
+
+def term_delivered_event(version: str) -> str:
+    """Evento de agent_conversation_logs que prova que o termo saiu.
+
+    A versão vai no nome porque o log mascara números longos do payload.
+    """
+    return f"consent_term_delivered:{version}"

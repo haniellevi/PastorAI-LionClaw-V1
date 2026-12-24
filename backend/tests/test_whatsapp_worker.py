@@ -1592,7 +1592,8 @@ def test_agent_checks_ownership_immediately_before_whatsapp(monkeypatch) -> None
         def __init__(self) -> None:
             self.calls: list[tuple[str, str, str]] = []
 
-        def send_text(self, instance, telefone, texto):
+        def send_text(self, instance, telefone, texto, *, igreja_id):
+            assert igreja_id == outcome.igreja_id
             self.calls.append((instance, telefone, texto))
             return True
 
