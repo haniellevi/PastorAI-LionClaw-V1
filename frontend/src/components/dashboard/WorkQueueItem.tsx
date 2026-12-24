@@ -134,7 +134,7 @@ export function WorkQueueItem({
             variant={priority ? "primary" : "secondary"}
             disabled={busy}
             aria-busy={busy || undefined}
-            aria-label={`Registrar fonovisita: ${item.titulo}`}
+            aria-label={`Fonovisita: ${item.titulo}`}
             onClick={() => onFonovisita(item)}
           >
             <Icon name="phone" />

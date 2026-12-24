@@ -3,7 +3,7 @@ import { act, createElement as h } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { StaleItemError, type WorkItem } from "@/lib/dashboard-api";
+import { ApiError, StaleItemError, type WorkItem } from "@/lib/dashboard-api";
 
 const authState = vi.hoisted(() => ({
   roles: ["admin"] as string[],
@@ -1234,4 +1234,39 @@ it("remove contadores imediatamente ao perder papel da Central", async () => {
   expect(container.textContent).not.toContain("Pendências da Central");
   await flush();
   expect(apiMock.getCentralDashboard).toHaveBeenCalledTimes(1);
+});
+
+describe("DashboardScreen — botão Fonovisita", () => {
+  // O servidor cria ou renova a pendência. Quem conclui é o consolidador, na trilha.
+  const COMO_CONCLUIR = "Para concluir, o consolidador confirma a etapa em Consolidar.";
+
+  async function tocar() {
+    apiMock.fetchWorkQueuePage.mockResolvedValue({
+      items: [{ ...workItem, tipo: "fonovisita", titulo: "Fonovisita de consolidação pendente", prazo: null }],
+      page: 1, pageSize: 25, total: 1,
+    });
+    await renderScreen();
+    const botao = buttonWithText("Fonovisita")!;
+    // O nome lido em voz alta também não promete que a visita fica registrada.
+    expect.soft(botao.getAttribute("aria-label")).toBe("Fonovisita: Fonovisita de consolidação pendente");
+    act(() => botao.click());
+    await flush();
+    return container.querySelector(".ds-toast-region")!;
+  }
+
+  it.each([
+    ["created", `Fonovisita colocada na fila. ${COMO_CONCLUIR}`],
+    ["updated", `Esta fonovisita já estava na fila e continua pendente. ${COMO_CONCLUIR}`],
+  ])("com a resposta %s, diz o que aconteceu e onde concluir", async (status, frase) => {
+    apiMock.queueFonovisita.mockResolvedValue({ status, itemId: "q1" });
+    const avisos = await tocar();
+    expect(apiMock.queueFonovisita).toHaveBeenCalledWith("tok-1", "p1");
+    expect(avisos.textContent).toContain(frase);
+    expect(avisos.textContent).not.toContain("registrada na trilha");
+  });
+
+  it("quando já foi confirmada, repete a explicação do servidor", async () => {
+    apiMock.queueFonovisita.mockRejectedValue(new ApiError(409, "Esta fonovisita já foi confirmada. Atualize a tela."));
+    expect((await tocar()).textContent).toContain("Esta fonovisita já foi confirmada. Atualize a tela.");
+  });
 });

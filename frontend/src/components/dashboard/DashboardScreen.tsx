@@ -941,8 +941,15 @@ export function DashboardScreen() {
       }
       setBusyItemId(item.id);
       try {
-        await queueFonovisita(token, item.pessoaId);
-        flashToast({ kind: "ok", text: "Fonovisita registrada na trilha." });
+        const { status } = await queueFonovisita(token, item.pessoaId);
+        flashToast({
+          kind: "ok",
+          text: `${
+            status === "created"
+              ? "Fonovisita colocada na fila."
+              : "Esta fonovisita já estava na fila e continua pendente."
+          } Para concluir, o consolidador confirma a etapa em Consolidar.`,
+        });
       } catch (err) {
         if (handleSessionError(err)) return;
         flashToast({
