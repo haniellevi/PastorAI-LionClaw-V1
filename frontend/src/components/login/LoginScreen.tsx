@@ -66,9 +66,13 @@ function AuthSecurityNote() {
   );
 }
 
-/** Tela pedida no endereço (ex.: `#equipe`). Só vale se for do próprio painel; quem libera é o shell. */
+/**
+ * Tela pedida no endereço (ex.: `#equipe`). Só vale se for do próprio painel; quem libera é o shell.
+ * O início não conta como pedido: o ícone instalado abre sempre `/#dashboard`, e quem reabre
+ * por ele com a sessão vencida deve voltar à tela em que estava.
+ */
 function requestedScreen(route: string): string | null {
-  return Object.keys(SCREEN_META).includes(route.split("/")[0] ?? "") ? route : null;
+  return route !== "dashboard" && Object.keys(SCREEN_META).includes(route.split("/")[0] ?? "") ? route : null;
 }
 
 export function LoginScreen() {
