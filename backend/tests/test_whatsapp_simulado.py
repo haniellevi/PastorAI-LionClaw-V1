@@ -8,6 +8,7 @@ autenticação real do backend.
 
 from __future__ import annotations
 
+import httpx
 import pytest
 from fastapi import FastAPI
 from pydantic import ValidationError
@@ -53,7 +54,24 @@ def _cliente_no_simulador(settings: Settings, sim: FastAPI) -> EvolutionClient:
     """EvolutionClient cujo pool HTTP é o próprio app do simulador."""
     client = EvolutionClient(settings)
     base_url, _ = client._require_config()
-    client._client = TestClient(sim, base_url=base_url)
+    # ``httpx.Client`` como em produção: com ``httpx2`` instalado (dependência
+    # do ``langsmith``), o ``TestClient`` passa a levantar exceções ``httpx2``.
+    app = TestClient(sim, base_url=base_url)
+
+    def entregar(request: httpx.Request) -> httpx.Response:
+        resposta = app.request(
+            request.method,
+            str(request.url),
+            headers=request.headers.multi_items(),
+            content=request.read(),
+        )
+        return httpx.Response(
+            resposta.status_code,
+            headers=resposta.headers.multi_items(),
+            content=resposta.content,
+        )
+
+    client._client = httpx.Client(base_url=base_url, transport=httpx.MockTransport(entregar))
     return client
 
 
