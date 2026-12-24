@@ -69,7 +69,7 @@ ACAO_AJUSTE_SOLICITADO = "ajuste_solicitado"
 ACAO_CANCELADA = "cancelada"
 
 # Limites textuais (SPEC §6.1 / E1).
-_ENDERECO_MAX = 255
+_ENDERECO_MAX = 400  # o mesmo do cadastro da célula; o painel deixa escrever 300
 _MOTIVO_MAX = 1000
 _NOME_CELULA_MAX = 120
 _DIA_MAX = 120

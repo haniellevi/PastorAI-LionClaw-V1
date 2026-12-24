@@ -210,11 +210,18 @@ class ReqSession:
         if ent is Pessoa:
             rows = self._filter(self.pessoas, statement)
             if name == "id":
-                return _Res(scalar=(rows[0].id if rows else None))
+                return _Res(
+                    scalar=(rows[0].id if rows else None),
+                    rows=[(p.id, p.nome) for p in rows],
+                )
             return _Res(scalar=(rows[0] if rows else None), scalars=rows)
         if ent is Celula:
             rows = self._filter(self.cells, statement)
-            return _Res(scalar=(rows[0] if rows else None), scalars=rows)
+            return _Res(
+                scalar=(rows[0] if rows else None),
+                scalars=rows,
+                rows=[(c.id, c.nome) for c in rows],
+            )
         if ent is CelulaMembro:
             rows = self._filter(self.membros, statement)
             return _Res(scalar=(rows[0] if rows else None), scalars=rows)
@@ -458,7 +465,7 @@ def test_create_request_endereco_too_long_422(app) -> None:
         "/cell-requests",
         headers=_AUTH,
         json={"celula_id": _CELL, "tipo": "alterar_endereco",
-              "payload_proposto": {"endereco": "x" * 256}},
+              "payload_proposto": {"endereco": "x" * 401}},
     )
     assert resp.status_code == 422
 
@@ -616,6 +623,28 @@ def test_get_detail_with_events_trail(app) -> None:
     body = resp.json()
     assert body["id"] == _SOLIC
     assert [e["acao"] for e in body["eventos"]] == ["criada", "aprovada"]
+
+
+def test_list_and_detail_only_name_the_own_church(app) -> None:
+    outsider = make_pessoa(_OUTSIDER, "De Fora")
+    outsider.igreja_id = _OTHER
+    solic = make_solicitacao(
+        solicitante_id=_OUTSIDER,
+        tipo="transferir_membro",
+        payload_proposto={"pessoa_id": _MEMBER, "celula_destino_id": _DEST_CELL},
+    )
+    session = _central_session(
+        solicitacoes=[solic],
+        cells=[make_cell(), make_cell(cell_id=_DEST_CELL, igreja_id=_OTHER)],
+        pessoas=[outsider, make_pessoa(_MEMBER, "Ana")],
+    )
+    client = _wire(app, session=session)
+    [listed] = client.get("/cell-requests", headers=_AUTH).json()["items"]
+    detail = client.get(f"/cell-requests/{_SOLIC}", headers=_AUTH).json()
+    for seen in (listed, detail):
+        assert seen["celula_nome"] == "Célula Central"
+        assert seen["solicitante_nome"] is None
+        assert seen["nomes_citados"] == {_MEMBER: "Ana"}
 
 
 def test_get_detail_404_other_tenant(app) -> None:
