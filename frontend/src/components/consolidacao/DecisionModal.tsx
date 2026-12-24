@@ -9,8 +9,10 @@
  *    célula com líder; SEM célula disponível o fluxo A fica BLOQUEADO e o modal
  *    sugere o fluxo visitante.
  *  - visitante (fluxo B): sem vínculo. A consolidação abre prazo de 24h
- *    (deadline-badge) para conectar a pessoa a uma célula. Essa pendência só
- *    fecha com o vínculo; pendência aberta impede arquivar a pessoa.
+ *    (deadline-badge) para conectar a pessoa a uma célula. Essa pendência
+ *    fecha com o vínculo.
+ *
+ * Nos dois fluxos a fonovisita entra na fila, com prazo de 24h.
  *
  * Estados: closed · celula-flow · visitante-flow. O submit envia para
  * api-launch-decision (launchDecision) via callback do painel.
@@ -261,15 +263,16 @@ export function DecisionModal({
               ) : vinculo === "celula" ? (
                 <>
                   Ao lançar, a decisão fica registrada e a pessoa fica sem responsável,
-                  sem prazo de 24h. Próximo passo: em <strong>Aceite da fonovisita</strong>,
+                  sem prazo para conectar à célula. A fonovisita entra na fila, com prazo
+                  de 24h. Próximo passo: em <strong>Aceite da fonovisita</strong>,
                   toque em <strong>Atualizar convites</strong> e convide alguém.
                 </>
               ) : (
                 <>
                   Ao lançar esta decisão, a consolidação começa com prazo de 24h
-                  para conectar a pessoa a uma célula. Atrasos são escalados. Essa
-                  pendência só fecha quando a pessoa for vinculada a uma célula. Com
-                  pendência aberta, não é possível arquivar a pessoa.
+                  para conectar a pessoa a uma célula. A fonovisita também entra na
+                  fila, com prazo de 24h. Atrasos são escalados. A pendência de célula
+                  fecha pelo botão <strong>Vincular célula</strong>, no cadastro da pessoa.
                 </>
               )}
             </span>

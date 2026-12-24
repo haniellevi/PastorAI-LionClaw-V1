@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 /**
  * O que a janela promete precisa ser o que o servidor faz: lançar decisão não
- * grava responsável nem avisa ninguém, a pendência de célula do visitante só
- * fecha com o vínculo, e pendência aberta impede arquivar a pessoa.
+ * grava responsável nem avisa ninguém, toda decisão põe a fonovisita na fila, e
+ * a pendência de célula do visitante fecha com o vínculo.
  */
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -43,16 +43,20 @@ it("quem já participa de célula: diz que fica sem responsável e qual é o pr�
   expect(nota()).toContain("sem responsável");
   expect(nota()).toContain("Aceite da fonovisita");
   expect(nota()).toContain("Atualizar convites");
+  // Só a conexão com a célula fica sem prazo: a fonovisita tem.
+  expect(nota()).toContain("sem prazo para conectar à célula");
+  expect(nota()).toContain("A fonovisita entra na fila, com prazo de 24h");
   // Nada disso acontece no servidor.
   expect(texto()).not.toMatch(/assum/i);
   expect(texto()).not.toMatch(/avisad|notificad/i);
 });
 
-it("visitante: avisa, antes de confirmar, que a pendência só fecha com o vínculo e impede arquivar", () => {
+it("visitante: avisa, antes de confirmar, os dois prazos e como fechar a pendência de célula", () => {
   act(() => document.querySelector<HTMLInputElement>('input[value="visitante"]')!.click());
-  expect(nota()).toContain("só fecha quando a pessoa for vinculada a uma célula");
-  expect(nota()).toContain("Com pendência aberta, não é possível arquivar a pessoa");
-  // Vincular não libera sozinho: a pendência da fonovisita continua aberta.
-  expect(nota()).not.toMatch(/até lá/i);
+  expect(nota()).toContain("prazo de 24h para conectar a pessoa a uma célula");
+  expect(nota()).toContain("A fonovisita também entra na fila, com prazo de 24h");
+  expect(nota()).toContain("A pendência de célula fecha pelo botão Vincular célula, no cadastro da pessoa");
+  // Se a pendência aberta impede arquivar depende da versão do servidor: a janela não promete.
+  expect(nota()).not.toMatch(/arquiv/i);
   expect(onSubmit).not.toHaveBeenCalled();
 });
