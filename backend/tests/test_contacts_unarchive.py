@@ -246,6 +246,44 @@ def test_unarchive_phone_conflict_is_409(app) -> None:
     assert session.committed is False
 
 
+class ActiveTwinSession(UnarchiveSession):
+    """Já há outra ficha ativa com este número, escrito de outro jeito."""
+
+    def __init__(self, *, telefone_ativo: str, **kw) -> None:
+        super().__init__(**kw)
+        self.telefone_ativo = telefone_ativo
+        self.telefone_travado = False
+
+    def execute(self, statement, params=None) -> _R:
+        if "canonical_phone_key" in (params or {}):
+            self.telefone_travado = True
+        elif "pessoas.arquivada_em IS NULL" in str(statement):
+            assert self.telefone_travado, "procurou antes de travar o telefone"
+            return _R(scalars=[SimpleNamespace(telefone=self.telefone_ativo)])
+        return super().execute(statement, params)
+
+
+def test_unarchive_same_phone_written_differently_is_409(app) -> None:
+    """O índice único compara o texto e não pega; a fila recusaria as mensagens."""
+    pessoa = make_pessoa(arquivada=True)
+    session = ActiveTwinSession(
+        app_user=make_app_user(),
+        roles=["admin"],
+        pessoa=pessoa,
+        telefone_ativo="(89) 9999-0008",
+    )
+    client = _wire(app, session=session, clerk=FakeClerk())
+    resp = _post(client)
+    assert resp.status_code == 409
+    assert resp.json()["detail"] == (
+        "Não é possível reativar: já existe uma pessoa ativa com este telefone "
+        "nesta igreja."
+    )
+    assert pessoa.arquivada_em == _ARQUIVADA_EM
+    assert session.added == []
+    assert session.committed is False
+
+
 def test_unarchive_not_archived_is_409(app) -> None:
     """Reativar pessoa NÃO arquivada → 409 (padrão de conflito do archive)."""
     pessoa = make_pessoa(arquivada=False)
