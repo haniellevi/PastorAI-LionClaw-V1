@@ -116,6 +116,7 @@ def is_optout_request(text: str | None) -> bool:
     """Detect an opt-out request in an inbound message (US-32)."""
     if not text:
         return False
+    text = " ".join(text.split())  # espaços e linhas repetidos valem um só
     return is_contextual_sair_token(text) or bool(_OPTOUT_REGEX.search(text))
 
 

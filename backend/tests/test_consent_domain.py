@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import time
+
 import pytest
 
 from app.domain import consent
@@ -137,6 +139,18 @@ def test_terminal_sair_token_is_an_explicit_optout_without_broadening_phrases() 
     assert consent.is_optout_request("sair...")
     assert not consent.is_optout_request("quero sair da célula")
     assert not consent.is_optout_request("sair das mensagens")
+
+
+@pytest.mark.parametrize("frase", ["não quero mais receber", "não me envie mais"])
+def test_espacos_repetidos_valem_como_um_so(frase: str) -> None:
+    assert consent.is_optout_request(frase.replace(" ", " \n\t ") + " \n.")
+
+
+@pytest.mark.parametrize("frase", ["não quero mais receber", "não me envie mais"])
+def test_texto_muito_longo_e_lido_rapido(frase: str) -> None:
+    inicio = time.process_time()
+    assert not consent.is_optout_request(frase + " " * 65_536 + "x")
+    assert time.process_time() - inicio < 2
 
 
 # ---- report parsing (US-24 / delta-041) -----------------------------------
