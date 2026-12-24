@@ -114,6 +114,25 @@ it("falha ao ler a equipe: avisa e não inventa nome", async () => {
 });
 
 it.each([
+  ["Consolidar", <ConsolidarScreen key="c" />, ".qitem"],
+  ["Consolidação individual", <ConsolIndividualScreen key="i" />, "tbody tr"],
+])("%s: Tentar novamente refaz a leitura que falhou, sem tirar a lista da tela", async (_, tela, seletor) => {
+  equipeFalha = true;
+  await render(tela);
+  await espera(() => expect(container.textContent).toContain("Nomes da equipe indisponíveis."));
+  const repetir = [...container.querySelectorAll("button")].filter((el) => el.textContent === "Tentar novamente");
+  expect(repetir).toHaveLength(1);
+
+  equipeFalha = false;
+  await act(async () => { repetir[0]!.click(); });
+  expect(linha(seletor, "Bia Fictícia")).not.toBe("");
+  await espera(() => {
+    expect(linha(seletor, "Ana Fictícia")).toContain("Consolidadora Fictícia");
+    expect(container.textContent).not.toContain("Nomes da equipe indisponíveis.");
+  });
+});
+
+it.each([
   ["Ana Fictícia", "Consolidador: Consolidadora Fictícia"],
   ["Bia Fictícia", "Sem responsável"],
   ["Caio Fictício", "Consolidador não informado"],

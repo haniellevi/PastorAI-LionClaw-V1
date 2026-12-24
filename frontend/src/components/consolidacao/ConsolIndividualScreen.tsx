@@ -97,7 +97,7 @@ export function ConsolIndividualScreen() {
         </div>
       ) : null}
 
-      {c.supportError ? <p role="status" className="people-meta">{c.supportError}</p> : null}
+      {c.supportError ? <div className="people-toolbar"><span role="status">{c.supportError}</span><button type="button" className="btn btn-sm" disabled={c.loading} onClick={c.reload}>Tentar novamente</button></div> : null}
       {c.hasMore ? <div className="people-toolbar"><span role="status">{c.people.length} de {c.pipelineTotal} pessoas carregadas</span><button type="button" className="btn btn-sm" disabled={c.loadingMore || c.loading} onClick={() => void c.loadMore()}>{c.loadingMore ? "Carregando…" : "Carregar mais pessoas"}</button></div> : null}
       <div className="people-work-list">
         <div className="card">
