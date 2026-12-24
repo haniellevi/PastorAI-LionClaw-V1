@@ -4,6 +4,7 @@ import "@/components/config/administration-ux-v2.css";
 
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 
+import { PublicAgentProfile } from "@/components/config/PublicAgentProfile";
 import { Button } from "@/components/ui/Button";
 import { SessionExpiredError } from "@/lib/api";
 import { useAuth } from "@/lib/auth-context";
@@ -27,7 +28,8 @@ export function CadastroIgrejaScreen() {
   currentScope.current = scope;
   const [viewScope, setViewScope] = useState<typeof scope | null>(null);
   const scoped = viewScope === scope;
-  const [supported, setSupported] = useState(false);
+  // null: ainda não se sabe (ou a consulta falhou); false: o servidor não tem a rota nova.
+  const [supported, setSupported] = useState<boolean | null>(null);
   const [facts, setFacts] = useState<ChurchCadastro>(EMPTY);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -39,7 +41,7 @@ export function CadastroIgrejaScreen() {
   useEffect(() => {
     const controller = new AbortController();
     setViewScope(scope);
-    setSupported(false);
+    setSupported(null);
     setFacts(EMPTY);
     setLoading(allowed);
     setSaving(false);
@@ -50,7 +52,10 @@ export function CadastroIgrejaScreen() {
         try {
           const capability = await fetchChurchCadastroCapability(token, controller.signal);
           if (currentScope.current !== scope || controller.signal.aborted) return;
-          if (!capability) return;
+          if (!capability) {
+            setSupported(false);
+            return;
+          }
           const data = await getChurchCadastro(token, controller.signal);
           if (currentScope.current !== scope || controller.signal.aborted) return;
           setFacts(data);
@@ -109,16 +114,20 @@ export function CadastroIgrejaScreen() {
     <div className="screen admin-screen administration-ux" key="cadastro-igreja">
       <div className="screen-head"><div className="titles">
         <h2>Cadastro da igreja</h2>
-        <p>Informe o endereço institucional e os horários dos cultos para consultas públicas.</p>
+        <p>{allowed && scoped && supported === false
+          ? "Informe o endereço, os horários dos cultos e as células por bairro. O agente usa estes dados para responder."
+          : "Informe o endereço institucional e os horários dos cultos para consultas públicas."}</p>
       </div></div>
       {!allowed ? <p role="alert">Somente administradores podem editar este cadastro.</p> : null}
       {allowed && (!scoped || loading) ? <p role="status">Carregando cadastro…</p> : null}
-      {allowed && scoped && !loading && !supported ? (
+      {allowed && scoped && !loading && supported === null ? (
         <div className="card card-pad">
-          <p role="status">Cadastro indisponível nesta versão do servidor.</p>
-          {error ? <p role="alert">{error}</p> : null}
+          <p role="alert">{error ?? "Não foi possível carregar o cadastro da igreja."}</p>
           <button type="button" className="btn" onClick={() => setReload((value) => value + 1)}>Tentar novamente</button>
         </div>
+      ) : null}
+      {allowed && token && scoped && !loading && supported === false ? (
+        <PublicAgentProfile token={token} expireSession={expireSession} />
       ) : null}
       {allowed && scoped && supported && !loading ? (
         <form className="card card-pad" onSubmit={(event) => { void submit(event); }}>

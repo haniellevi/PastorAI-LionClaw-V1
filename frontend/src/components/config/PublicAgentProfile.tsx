@@ -98,6 +98,8 @@ export function PublicAgentProfile({ token, expireSession }: { token: string; ex
       else if (reason instanceof ApiError && reason.status === 409) {
         setConfigured(false);
         setError("Aguarde a configuração do agente pela plataforma antes de salvar.");
+      } else if (reason instanceof ApiError && reason.status === 422) {
+        setError("Não foi possível salvar. Retire telefone, líder e endereço residencial, use cada bairro uma vez só e escreva o encontro com dia e hora, como terça, 19h ou terça, 19:30.");
       } else {
         setError(reason instanceof ApiError ? reason.message : "Não foi possível salvar as informações públicas.");
       }

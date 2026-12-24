@@ -138,6 +138,24 @@ it("409 bloqueia edição sem criar configuração nem ativar o agente", async (
   expect(button("Salvar informações públicas").disabled).toBe(true);
 });
 
+it("422 diz o que corrigir e mantém o que foi digitado", async () => {
+  mocks.savePublicAgentProfile.mockRejectedValue(new ApiError(422, "Não foi possível salvar as informações públicas."));
+  await act(async () => root.render(h(PublicAgentProfile, { token: "tenant", expireSession: mocks.expireSession })));
+  act(() => button("Adicionar célula").click());
+  act(() => {
+    change("publicBairro0", "Centro");
+    change("publicNome0", "Célula Modelo");
+    change("publicEncontro0", "terça 19h30");
+  });
+  await act(async () => button("Salvar informações públicas").click());
+  const alerta = container.querySelector('[role="alert"]')?.textContent ?? "";
+  expect(alerta).toContain("terça, 19:30");
+  expect(alerta).toContain("cada bairro uma vez só");
+  expect(alerta).toContain("telefone");
+  expect(container.querySelector<HTMLInputElement>("#publicEncontro0")?.value).toBe("terça 19h30");
+  expect(button("Salvar informações públicas").disabled).toBe(false);
+});
+
 it("troca de token seguida de GET rejeitado bloqueia dados antigos e oferece retry", async () => {
   mocks.fetchPublicAgentProfile.mockResolvedValueOnce({
     configured: true,
