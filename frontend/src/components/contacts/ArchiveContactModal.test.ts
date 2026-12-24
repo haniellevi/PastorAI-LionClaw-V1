@@ -178,8 +178,9 @@ describe("ArchiveContactModal — M7B-W3.2B", () => {
       "%s: diz o que fecha a pendência e onde fazer",
       (titulo) => {
         render({ preflight: itemDaFila(titulo) });
-        expect(container.textContent).toContain("só fecha quando a pessoa é vinculada a uma célula");
-        expect(container.textContent).toContain("“Vincular célula” no cadastro dela. O botão só aparece para quem está sem célula.");
+        expect(container.textContent).toContain("Esta pendência fecha pelo botão “Vincular célula”, no cadastro da pessoa.");
+        // Quem já está numa célula não vê o botão: sem o caminho, a orientação seria um beco.
+        expect(container.textContent).toContain("Se ela já está em uma célula, o botão não aparece: remova-a da célula, use o botão e depois remova de novo.");
         // A fila do Painel de Hoje também fecha, mas não mostra o nome: um toque errado vincula outra pessoa.
         expect(container.textContent).not.toContain("Painel de Hoje");
         expect(container.textContent).not.toContain("Resolva ou reatribua");

@@ -23,12 +23,14 @@ const PENDENCIA_SEM_BOTAO = /^(Fonovisita|Escalonamento SLA)\b/;
 
 /**
  * Nestas pendências, "resolver ou reatribuir" não funciona: diz o que de fato fecha.
- * Quando o servidor passar a fechar a da fonovisita ao confirmar a etapa, tire-a daqui.
+ * As que nasceram da consolidação vêm em `automaticos` quando o servidor já as encerra
+ * ao arquivar. Aqui chega o que barra: a fonovisita avulsa, o escalonamento de outra
+ * origem e, em servidor anterior a isso, todas elas.
  */
 function acaoRecomendada(item: OffboardingPreflightItem): string | null {
   const titulo = item.tipo === "fila_trabalho_aberta" ? item.recurso_nome ?? "" : "";
   if (PENDENCIA_DE_CELULA.test(titulo)) {
-    return "Esta pendência só fecha quando a pessoa é vinculada a uma célula. Use “Vincular célula” no cadastro dela. O botão só aparece para quem está sem célula.";
+    return "Esta pendência fecha pelo botão “Vincular célula”, no cadastro da pessoa. Se ela já está em uma célula, o botão não aparece: remova-a da célula, use o botão e depois remova de novo.";
   }
   if (PENDENCIA_SEM_BOTAO.test(titulo)) {
     return "Ainda não há botão no painel que feche esta pendência. Para arquivar, fale com o suporte.";
