@@ -69,15 +69,15 @@ create table if not exists whatsapp_connections (
 _CELULA_A = "0c0c0c0c-0000-0000-0000-0000000000a1"
 
 # Número conectado ao WhatsApp da igreja A (forma WhatsApp: 55 + DDD + 8 dígitos).
-_NUMERO_WA = "558994315927"
+_NUMERO_WA = "552099990000"
 # Mesma linha, cadastrada com máscara / 9º dígito na pessoa (casa por sufixo).
-_TEL_WA_MASK = "+55 (89) 99431-5927"
+_TEL_WA_MASK = "+55 (20) 99999-0000"
 _TEL_OUTRO = "11988887777"
-# DISCRIMINANTE: MESMOS 8 dígitos finais (94315927) do número WhatsApp, mas DDD
+# DISCRIMINANTE: MESMOS 8 dígitos finais (99990000) do número WhatsApp, mas DDD
 # DIFERENTE (11 vs 89). Sob o bug antigo (right(...,8)) casaria e reclassificaria
-# indevidamente; sob a chave canônica completa (11994315927 vs 89994315927) NÃO
+# indevidamente; sob a chave canônica completa (10999990000 vs 20999990000) NÃO
 # casa. Este é o caso que trava a correção F4/F5 contra regressão.
-_TEL_COLIDE = "+55 (11) 99431-5927"
+_TEL_COLIDE = "+55 (10) 99999-0000"
 
 _P_NUMERO = "e0000000-0000-0000-0000-000000000001"     # A: o número, membro sem vínculo → contato
 _P_MEMBRO_REAL = "e0000000-0000-0000-0000-000000000002"  # A: mesmo número, COM vínculo → preserva
