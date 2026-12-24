@@ -355,3 +355,43 @@ def test_pastor_review_and_r4_annulment_serialize(client, engine, order):
     else:  # anulação desfeita não pode negar por engano
         assert response.status_code == 200, response.text
         assert _reviewed_by(engine, vid) == pastor
+
+
+def test_reads_do_not_wait_for_a_writer(client, engine):
+    """Trocar papéis ou editar a ficha segura as linhas; quem só lê não espera."""
+    assignment = _pastor_responsible(engine)
+    _, vid = _in_review(client)
+    pastor = USERS["pastor_a"][0]
+    writer = _Holder(engine)
+    try:
+        writer.run("select id from app_users where id=:u for update", u=pastor)
+        writer.run("select papel from user_roles where user_id=:u for update", u=pastor)
+        writer.run("select id from pessoas where id=:p for update", p=PESSOA_A1)
+        writer.run("select id from responsabilidades_setor where id=:i for update", i=assignment)
+        for path in (f"/conhecimento/versoes/{vid}", "/conhecimento/documentos"):
+            read = _Call(lambda path=path: client.get(path, headers=_auth("pastor_a")))
+            read.start()
+            read.join(WAIT)
+            assert not read.is_alive(), f"{path} ficou esperando a gravação"
+            assert read.outcome().status_code == 200
+    finally:
+        writer.release()
+
+
+def test_lock_clash_in_a_write_asks_to_try_again(client, engine):
+    """Choque real: o pedido trava a conta e espera a ficha; o teste faz o contrário."""
+    _pastor_responsible(engine)
+    rival = _Holder(engine)
+    try:
+        rival.run("select id from pessoas where id=:p for update", p=PESSOA_A1)
+        call = _Call(lambda: _create(client, "pastor_a")[0])
+        call.start()
+        _await_waiters(engine, 1, ROW)
+        # O pedido espera há mais tempo, então é ele que o PostgreSQL desfaz.
+        rival.run("select id from app_users where id=:u for update", u=USERS["pastor_a"][0])
+    finally:
+        rival.release()
+    response = call.outcome()
+    assert (response.status_code, response.json()) == (
+        409, {"detail": "Outra alteração estava em andamento. Tente de novo."})
+    assert _create(client, "pastor_a")[0].status_code == 200

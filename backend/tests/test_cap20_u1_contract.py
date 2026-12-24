@@ -51,14 +51,26 @@ def test_pastor_denied_without_proof(monkeypatch, case):
     assert not service.editor_autorizado(db, t, uid, {"pastor"})
 
 
+ROUTES = {
+    ("GET", "/conhecimento/documentos"),
+    ("GET", "/conhecimento/versoes/{vid}"),
+    ("POST", "/conhecimento/documentos"),
+    *(("POST", "/conhecimento/documentos/{did}/" + name) for name in
+      ("rascunhos", "enviar-revisao", "revisar", "publicar", "revogar")),
+}
+
+
 def test_routes_exact_u1():
-    assert {(next(iter(r.methods)), r.path) for r in api.router.routes} == {
-        ("GET", "/conhecimento/documentos"),
-        ("GET", "/conhecimento/versoes/{vid}"),
-        ("POST", "/conhecimento/documentos"),
-        *(("POST", "/conhecimento/documentos/{did}/" + name) for name in
-          ("rascunhos", "enviar-revisao", "revisar", "publicar", "revogar")),
-    }
+    assert {(next(iter(r.methods)), r.path) for r in api.router.routes} == ROUTES
+
+
+def test_create_app_serves_the_eight_routes():
+    from app.main import create_app
+
+    served = [(method, route.path) for route in create_app().routes
+              for method in getattr(route, "methods", None) or ()
+              if route.path.startswith("/conhecimento")]
+    assert len(served) == 8 and set(served) == ROUTES
 
 
 def test_publication_conflict_before_write():
@@ -96,18 +108,18 @@ def test_operation_replay_and_conflict(monkeypatch):
     assert error.value.status_code == 409
 
 
-def test_admin_panel_does_not_grant_read_or_delete(monkeypatch):
+def test_admin_panel_lists_without_text_and_without_delete(monkeypatch):
     from datetime import datetime, timezone
     t, uid, did, vid = (uuid4() for _ in range(4))
     now = datetime.now(timezone.utc)
     monkeypatch.setattr(editorial, "contexto_leitura", lambda db, user: dict(
         t=t, uid=uid, admin=True, revisor=True, audiences=["papel:admin"]))
-    monkeypatch.setattr(editorial, "versoes_legiveis", lambda db, user, ids: set())
+    monkeypatch.setattr(editorial, "versoes_legiveis", lambda db, user, ids, context: {vid})
 
     def rows(db, sql, **params):
         if "numeradas" in sql:
-            return [dict(id=vid, documento_id=did, responsavel_id=uid, vigente_id=vid,
-                         rascunho_id=None, vigente_numero=1, numero=1, estado="publicada",
+            return [dict(id=vid, documento_id=did, autor_id=uid, vigente_id=vid,
+                         rascunho_id=None, vigente_numero=1, numero=1, total=1, estado="publicada",
                          publicos=["papel:membro"], criada_em=now, publicada_em=now, revisada_em=now)]
         return [dict(id=did, titulo="Título fictício", assunto="Assunto fictício", total_versoes=1)]
 
@@ -116,5 +128,5 @@ def test_admin_panel_does_not_grant_read_or_delete(monkeypatch):
     doc = panel["documentos"][0]
     assert panel["pode_criar"] and panel["responsavel_id"] == uid
     assert doc["pode_excluir"] is False
-    assert doc["versoes"][0]["pode_ler"] is False
+    assert doc["versoes"][0]["pode_ler"] is True
     assert "conteudo" not in doc["versoes"][0]

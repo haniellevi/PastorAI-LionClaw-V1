@@ -12,12 +12,15 @@ prova autenticação; a prova pelo caminho real fica no teste PostgreSQL.
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from datetime import date, datetime, timezone
-from uuid import uuid4
+from types import SimpleNamespace
+from uuid import UUID, uuid4
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from sqlalchemy.engine.result import IteratorResult, SimpleResultMetaData
 
 from app import datas
 from app.db.session import get_db
@@ -241,6 +244,67 @@ def test_rectification_is_restricted_to_admin_and_pastor(client_as, role):
     response = client_as(role).post(f"/responsabilidades/{uuid4()}/retificar",
                                     json={"motivo": "Lançamento na Pessoa errada"})
     assert response.status_code == 403
+
+
+class _SectorDb:
+    """Sessão falsa: papéis vivos da conta e uma linha de responsabilidade."""
+
+    def __init__(self, roles, setor):
+        self.roles, self.setor, self.writes, self.committed = roles, setor, [], False
+
+    def begin_nested(self):
+        return nullcontext()
+
+    def commit(self):
+        self.committed = True
+
+    def scalar(self, statement):
+        return SimpleNamespace(id=UUID(PESSOA), arquivada_em=None)
+
+    def execute(self, statement, params):
+        sql = str(statement)
+        if "join user_roles" in sql:
+            return IteratorResult(SimpleResultMetaData(["papel"]), iter([(r,) for r in self.roles]))
+        if not sql.startswith("select"):
+            self.writes.append(sql.split()[0])
+        row = {"id": uuid4(), "setor": params.get("setor", self.setor), "inicio": date(2026, 1, 1),
+               "fim": None, "anulada_em": None, "encerrada_em": None}
+        return IteratorResult(SimpleResultMetaData(list(row)), iter([tuple(row.values())]))
+
+
+@pytest.mark.parametrize("action, atual, novo", [
+    ("atribuir", None, "conhecimento_oficial"),
+    ("encerrar", "conhecimento_oficial", None),
+    ("retificar", "conhecimento_oficial", None),
+    ("retificar", "conhecimento_oficial", "agenda"),
+    ("retificar", "agenda", "conhecimento_oficial"),
+    ("atribuir", None, "agenda"), ("encerrar", "agenda", None), ("retificar", "agenda", "agenda"),
+])
+@pytest.mark.parametrize("roles", [("pastor",), ("admin",), ("pastor", "admin"), ("admin", "pastor")])
+def test_only_the_admin_defines_who_answers_for_official_knowledge(
+        client_as, escrita, action, atual, novo, roles):
+    escrita(True)
+    db = _SectorDb(roles, atual)
+    client = client_as("pastor")
+    client.app.dependency_overrides[get_db] = lambda: db
+    assignment = {"pessoa_id": PESSOA, "setor": novo, "inicio": "2026-12-10", "fim": None}
+    body = {
+        "atribuir": assignment,
+        "encerrar": {"fim": "2999-12-31"},
+        "retificar": {"motivo": "Lançamento na Pessoa errada",
+                      "correcao": assignment if novo else None},
+    }[action]
+    path = "/responsabilidades" + ("" if action == "atribuir" else f"/{uuid4()}/{action}")
+    response = client.post(path, json=body)
+    if "admin" in roles or "conhecimento_oficial" not in (atual, novo):
+        assert response.status_code == (201 if action == "atribuir" else 200)
+        assert db.writes and db.committed
+        return
+    # 409 e não 403: na tela publicada, um 403 ao salvar troca a página inteira.
+    assert response.status_code == 409
+    assert response.json() == {
+        "detail": "Só o administrador define o responsável por Conhecimento oficial."}
+    assert db.writes == [] and not db.committed
 
 
 def test_ui_setores_match_the_router_literal():

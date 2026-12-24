@@ -1,5 +1,7 @@
-"""Responsável operacional por setor; não concede acesso. Caller faz commit.
+"""Responsável operacional por setor. Caller faz commit.
 
+Só ``conhecimento_oficial`` concede acesso (services/conhecimento.py); por isso só o
+administrador define quem responde por ele.
 Intervalos [inicio, fim): fim é o primeiro dia sem responsabilidade. A exclusão
 GiST protege concorrência, inclusive entre atribuições de Pessoas diferentes.
 Linha anulada (retificação) fica no histórico, mas não vale como vigente.
@@ -16,13 +18,19 @@ from app.datas import hoje_da_igreja
 
 def _autor(db, user):
     tenant, uid = UUID(user.igreja_id), UUID(user.app_user_id)
-    role = db.execute(text("""select r.papel from app_users u join user_roles r
+    roles = set(db.execute(text("""select r.papel from app_users u join user_roles r
         on r.igreja_id=u.igreja_id and r.user_id=u.id
         where u.igreja_id=:t and u.id=:u and u.status='ativo'
-        and r.papel in ('admin','pastor') for share of u,r"""), dict(t=tenant,u=uid)).first()
-    if role is None:
+        and r.papel in ('admin','pastor') for share of u,r"""), dict(t=tenant,u=uid)).scalars())
+    if not roles:
         raise HTTPException(403, 'Somente admin ou pastor pode gerir responsabilidades')
-    return tenant, uid
+    return tenant, uid, roles
+
+
+def _exigir_admin_em_conhecimento(roles, *setores):
+    # 409, não 403: na tela publicada, um 403 ao salvar troca a página inteira.
+    if 'conhecimento_oficial' in setores and 'admin' not in roles:
+        raise HTTPException(409, 'Só o administrador define o responsável por Conhecimento oficial.')
 
 
 def _rows(db, sql, **params):
@@ -50,7 +58,7 @@ def capacidades(db, user, *, escrita_habilitada: bool):
 def listar(db, user, *, em=None, setor=None, limit=50, offset=0, ciente_anulacao=False):
     """Histórico completo só para tela que entende anulação; sem o sinal, as linhas
     anuladas saem antes da paginação (a tela antiga as mostraria como vigentes)."""
-    tenant, _ = _autor(db,user)
+    tenant, *_ = _autor(db,user)
     return _rows(db, """select * from responsabilidades_setor where igreja_id=:t
         and (:ciente or anulada_em is null)
         and (:em is null or (anulada_em is null and inicio<=cast(:em as date) and (fim is null or fim>cast(:em as date))))
@@ -59,7 +67,8 @@ def listar(db, user, *, em=None, setor=None, limit=50, offset=0, ciente_anulacao
 
 
 def atribuir(db, user, payload):
-    tenant, uid = _autor(db,user)
+    tenant, uid, roles = _autor(db,user)
+    _exigir_admin_em_conhecimento(roles, payload.setor)
     return _inserir(db, tenant, uid, payload)
 
 
@@ -84,12 +93,13 @@ def _inserir(db, tenant, uid, payload, retifica_id=None):
 
 
 def encerrar(db, user, responsabilidade_id, fim):
-    tenant, uid = _autor(db,user)
+    tenant, uid, roles = _autor(db,user)
     found = _rows(db, """select * from responsabilidades_setor
         where igreja_id=:t and id=:id for update""", t=tenant,id=responsabilidade_id)
     if not found:
         raise HTTPException(404, 'Responsabilidade não encontrada')
     row = found[0]
+    _exigir_admin_em_conhecimento(roles, row['setor'])
     if row['anulada_em'] is not None:
         raise HTTPException(409, 'Responsabilidade anulada não pode ser encerrada')
     if row['encerrada_em'] is not None:
@@ -109,11 +119,12 @@ def retificar(db, user, responsabilidade_id, motivo, correcao=None):
     """Anula a linha errada (autor, motivo, hora do servidor) e, opcionalmente,
     grava a correção na mesma transação. Qualquer erro desfaz as duas coisas:
     o router só faz commit no sucesso."""
-    tenant, uid = _autor(db,user)
+    tenant, uid, roles = _autor(db,user)
     found = _rows(db, """select * from responsabilidades_setor
         where igreja_id=:t and id=:id for update""", t=tenant,id=responsabilidade_id)
     if not found:
         raise HTTPException(404, 'Responsabilidade não encontrada')
+    _exigir_admin_em_conhecimento(roles, found[0]['setor'], correcao.setor if correcao else None)
     if found[0]['anulada_em'] is not None:
         raise HTTPException(409, 'Responsabilidade já anulada')
     if correcao is not None and correcao.fim is not None and correcao.fim <= correcao.inicio:

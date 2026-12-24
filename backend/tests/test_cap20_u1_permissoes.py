@@ -13,11 +13,13 @@ from uuid import uuid4
 
 import pytest
 from fastapi import HTTPException
-from sqlalchemy.exc import DBAPIError
+from sqlalchemy.exc import DBAPIError, OperationalError
 
+from app.domain.conhecimento import TIPOS_PESSOA_MEMBRO
 from app.routers import conhecimento as api
 from app.services import conhecimento as service
 from app.services import conhecimento_editorial as editorial
+from app.services.billing import BILLABLE_MEMBER_TYPES
 
 ROLES = ["admin", "pastor", "lider_g12", "lider_consol", "lider_celula",
          "lider_mult", "operador", "membro"]
@@ -32,22 +34,23 @@ class Igrejas:
         self.assignments, self.statements = [], []
         self.a, self.b = uuid4(), uuid4()
 
-    def user(self, tenant, *roles, status="ativo", member=False, person=None):
+    def user(self, tenant, *roles, status="ativo", tipo="contato", person=None):
         uid = uuid4()
         self.users[uid] = dict(t=tenant, roles=set(roles), status=status,
-                               member=member, person=person or uuid4())
+                               tipo=tipo, person=person or uuid4())
         return uid
 
     def assign(self, uid):
         self.assignments.append(dict(t=self.users[uid]["t"], person=self.users[uid]["person"]))
 
-    def document(self, tenant, responsible, *, estado="rascunho", publicos=()):
+    def document(self, tenant, responsible, *, estado="rascunho", publicos=(), author=None):
         did, vid = uuid4(), uuid4()
         published = estado == "publicada"
         self.docs[did] = dict(id=did, t=tenant, responsavel_id=responsible,
                               rascunho_id=None if published else vid,
                               vigente_id=vid if published else None)
         self.versions[vid] = dict(id=vid, t=tenant, d=did, estado=estado,
+                                  autor_id=author or responsible,
                                   publicos=sorted(publicos), revisada_por=None)
         return did, vid
 
@@ -60,8 +63,8 @@ class Igrejas:
         if "join user_roles" in sql:
             ok = same and u["status"] == "ativo" and u["roles"] & set(p["roles"])
             return [dict(id=p["u"])] if ok else []
-        if "p.tipo=:tipo" in sql:
-            return [dict(id=u["person"])] if same and u["member"] else []
+        if "p.tipo" in sql:
+            return [dict(id=u["person"])] if same and u["tipo"] in p["tipos"] else []
         if "join pessoas p" in sql:
             return [dict(id=uid, status=x["status"]) for uid, x in self.users.items()
                     if x["t"] == p["t"] and x["person"] == p["p"]]
@@ -72,6 +75,11 @@ class Igrejas:
         if "conhecimento_operacoes" in sql:
             found = self.receipts.get((p["t"], p["id"]))
             return [found] if found else []
+        if service.LEITURA_SQL in sql:  # o SQL da regra é provado em test_cap20_u1_pg17_regras.py
+            wanted = p.get("ids") or [p.get("v")]
+            return [dict(v) for v in self.versions.values() if v["t"] == p["t"] and v["id"] in wanted
+                    and (p["admin"] or v["estado"] == "publicada" or p["revisor"]
+                         and (v["estado"] == "em_revisao" or v["autor_id"] == p["uid"]))]
         if "from conhecimento_versoes" in sql:
             v = self.versions.get(p["v"])
             return [v] if v and v["t"] == p["t"] and v["d"] == p["d"] else []
@@ -181,14 +189,32 @@ def test_pastor_without_current_responsibility_is_denied(world, kind):
     assert not db.execute.called
 
 
-@pytest.mark.parametrize("kind", ["editar", "enviar-revisao", "revisar"])
-def test_pastor_cannot_touch_a_document_of_another_area(world, kind):
-    pastor, other = world.user(world.a, "pastor"), world.user(world.a, "pastor")
+@pytest.mark.parametrize("kind", ["editar", "revisar"])
+def test_pastor_in_charge_works_on_documents_named_to_others(world, kind):
+    """Quem decide é a responsabilidade pelo setor, não ``responsavel_id``."""
+    pastor, admin = world.user(world.a, "pastor"), world.user(world.a, "admin")
     world.assign(pastor)
-    did, vid = world.document(world.a, other, estado="em_revisao")
+    did, vid = world.document(world.a, admin, estado="em_revisao")
+    db, call = act(world, pastor, kind, did, vid)
+    assert call()["acao"] == kind and writes(db)
+
+
+@pytest.mark.parametrize("kind", ["editar", "enviar-revisao"])
+def test_pastor_cannot_use_a_draft_written_by_someone_else(world, kind):
+    pastor, admin = world.user(world.a, "pastor"), world.user(world.a, "admin")
+    world.assign(pastor)
+    did, vid = world.document(world.a, pastor, author=admin)
     db, call = act(world, pastor, kind, did, vid)
     denied(call)
     assert writes(db) == []
+
+
+@pytest.mark.parametrize("kind", ["editar", "enviar-revisao"])
+def test_admin_can_take_over_the_draft_of_the_pastor(world, kind):
+    pastor, admin = world.user(world.a, "pastor"), world.user(world.a, "admin")
+    did, vid = world.document(world.a, pastor)
+    db, call = act(world, admin, kind, did, vid)
+    assert call()["acao"] == kind and writes(db)
 
 
 def test_pastor_cannot_propose_for_another_responsible(world):
@@ -318,10 +344,16 @@ def test_editorial_and_responsibility_reads_agree_after_annulment_exists(monkeyp
 
 
 # --- Audiência ----------------------------------------------------------------
+def test_members_audience_uses_the_same_types_as_the_member_count():
+    """Duas listas, uma regra: mudou a contagem de membros, mude o público junto."""
+    assert set(TIPOS_PESSOA_MEMBRO) == set(BILLABLE_MEMBER_TYPES)
+
+
 @pytest.mark.parametrize("role", ROLES)
-@pytest.mark.parametrize("member", [False, True])
-def test_audiences_come_from_live_roles_and_person_type(world, role, member):
-    uid = world.user(world.a, role, member=member)
+@pytest.mark.parametrize("tipo", ["contato", "visitante", *BILLABLE_MEMBER_TYPES])
+def test_audiences_come_from_live_roles_and_person_type(world, role, tipo):
+    uid = world.user(world.a, role, tipo=tipo)
+    member = tipo in BILLABLE_MEMBER_TYPES
     context = service.contexto_leitura(db_double(), current(world, uid))
     assert context["audiences"] == (
         ["institucional_publico", "papel:" + role] + (["membros"] if member else []))
@@ -355,64 +387,68 @@ def test_batch_read_is_scoped_to_caller_church(world, monkeypatch):
 
 
 @pytest.mark.parametrize("viewer, sees_provenance", [
-    ("admin", True), ("area_pastor", True), ("other_pastor", False), ("membro", False),
+    ("admin", True), ("pastor_in_charge", True), ("reader", False),
 ])
-def test_reading_strips_editorial_fields_outside_the_area(monkeypatch, viewer, sees_provenance):
-    tenant, uid, did, vid = (uuid4() for _ in range(4))
-    monkeypatch.setattr(editorial, "pode_ler", lambda db, user, v: True)
+def test_reading_strips_editorial_fields_for_readers(monkeypatch, viewer, sees_provenance):
+    tenant, did, vid = (uuid4() for _ in range(3))
     monkeypatch.setattr(editorial, "contexto_leitura", lambda db, user: dict(
-        t=tenant, uid=uid, admin=viewer == "admin",
-        revisor=viewer in {"area_pastor", "other_pastor"}, audiences=[]))
+        t=tenant, uid=uuid4(), admin=viewer == "admin", revisor=sees_provenance, audiences=[]))
     fields = ("documento_id", "revisada_em", "revisada_por", "autor_id",
               "aprovador_id", "aprovada_em")
-
-    def rows(db, sql, **p):
-        assert p["t"] == tenant
-        if "join conhecimento_documentos" in sql:
-            return [dict({f: did for f in fields}, id=vid, conteudo="fictício",
-                         publicos=["papel:membro", "papel:pastor"])]
-        return [dict(id=did)] if viewer == "area_pastor" else []
-
-    monkeypatch.setattr(editorial, "rows", rows)
-    result = editorial.ler(None, SimpleNamespace(igreja_id=str(tenant)), vid)
+    monkeypatch.setattr(editorial, "rows", lambda db, sql, **p: [dict(
+        {f: did for f in fields}, id=vid, conteudo="fictício",
+        publicos=["papel:membro", "papel:pastor"])])
+    result = editorial.ler(None, None, vid)
     assert [f in result for f in fields] == [sees_provenance] * len(fields)
     assert bool(result["publicos"]) is sees_provenance
 
 
-def test_revocation_between_check_and_hydration_hides_content(monkeypatch):
-    answers = iter([True, False])
-    monkeypatch.setattr(editorial, "pode_ler", lambda db, user, v: next(answers))
-    monkeypatch.setattr(editorial, "rows",
-                        lambda db, sql, **p: [dict(conteudo="não pode sair")])
-    denied(lambda: editorial.ler(None, SimpleNamespace(igreja_id=str(uuid4())), uuid4()), 404)
+def test_reading_authorizes_and_fetches_the_text_in_one_statement(world):
+    """Sem intervalo entre conferir e buscar, retirada no meio não expõe o texto."""
+    uid = world.user(world.a, "membro")
+    denied(lambda: editorial.ler(db_double(), current(world, uid), uuid4()), 404)
+    [(sql, params)] = [s for s in world.statements if "conhecimento_versoes" in s[0]]
+    assert "v.conteudo" in sql and service.LEITURA_SQL in sql
+    assert "v.igreja_id=:t" in sql and params["t"] == world.a
 
 
-@pytest.mark.parametrize("viewer", ["reader", "area_pastor_draft"])
-def test_panel_hides_editorial_metadata(monkeypatch, viewer):
-    tenant, uid, did, vid = (uuid4() for _ in range(4))
-    pastor = viewer == "area_pastor_draft"
+@pytest.mark.parametrize("role, statements", [("admin", 4), ("pastor", 6), ("membro", 4)])
+def test_reads_check_permission_once_and_take_no_lock(world, role, statements):
+    """Conta, papéis, ficha (e o vínculo do pastor) uma vez; depois, só o texto."""
+    uid = world.user(world.a, role)
+    world.assign(uid)
+    _, vid = world.document(world.a, uid, estado="publicada", publicos=["papel:membro"])
+    assert editorial.ler(db_double(), current(world, uid), vid)["id"] == vid
+    assert len(world.statements) == statements
+    assert service.versoes_legiveis(db_double(), current(world, uid), [vid]) == {vid}
+    for sql, _ in world.statements:
+        assert "for share" not in sql and "for update" not in sql
+
+
+def panel_of(monkeypatch, *, version, revisor, admin=False, readable=True, uid=None, vigente=None):
+    """Lista de uma versão só, com autorização e SQL simulados."""
+    tenant, did, vid = (uuid4() for _ in range(3))
     monkeypatch.setattr(editorial, "contexto_leitura", lambda db, user: dict(
-        t=tenant, uid=uid, admin=False, revisor=pastor, audiences=["papel:membro"]))
+        t=tenant, uid=uid or uuid4(), admin=admin, revisor=revisor, audiences=["papel:membro"]))
     monkeypatch.setattr(editorial, "versoes_legiveis",
-                        lambda db, user, ids: set() if pastor else {vid})
+                        lambda db, user, ids, context: {vid} if readable else set())
 
     def rows(db, sql, **p):
         assert p["t"] == tenant
         if "numeradas" in sql:
-            return [dict(id=vid, documento_id=did, responsavel_id=uid if pastor else uuid4(),
-                         vigente_id=None if pastor else vid, rascunho_id=vid if pastor else None,
-                         vigente_numero=7, numero=7,
-                         estado="rascunho" if pastor else "publicada",
-                         publicos=["papel:membro", "papel:pastor"], criada_em=None,
-                         publicada_em=None, revisada_em=None)]
+            return [dict(dict(id=vid, documento_id=did, numero=7, total=7, vigente_numero=vigente,
+                              publicos=["papel:membro", "papel:pastor"], criada_em=None,
+                              publicada_em=None, revisada_em=None, vigente_id=vid if vigente else None,
+                              rascunho_id=None if vigente else vid), **version)]
         return [dict(id=did, titulo="Título", assunto="Assunto", total_versoes=7)]
 
     monkeypatch.setattr(editorial, "rows", rows)
-    panel = editorial.painel(None, None)
-    if pastor:
-        assert panel["documentos"] == []
-        assert panel["pendentes"] == [dict(documento_id=did, versao_id=vid)]
-        return
+    return editorial.painel(None, None)
+
+
+def test_panel_hides_editorial_metadata_from_readers(monkeypatch):
+    panel = panel_of(monkeypatch, version=dict(estado="publicada", autor_id=uuid4()),
+                     revisor=False, vigente=7)
     assert not panel["pode_criar"] and panel["responsavel_id"] is None
     doc = panel["documentos"][0]
     assert doc["vigente_id"] is None and doc["vigente_numero"] == 1
@@ -420,6 +456,31 @@ def test_panel_hides_editorial_metadata(monkeypatch, viewer):
     version = doc["versoes"][0]
     assert version["numero"] == 1 and version["publicos"] == [] and version["acoes"] == []
     assert "revisada_em" not in version
+
+
+def test_panel_gives_the_pastor_his_own_draft_back(monkeypatch):
+    uid = uuid4()
+    panel = panel_of(monkeypatch, version=dict(estado="rascunho", autor_id=uid),
+                     revisor=True, uid=uid)
+    doc = panel["documentos"][0]
+    assert doc["titulo"] == "Título" and "total_versoes" not in doc
+    assert doc["versoes"][0]["pode_ler"]
+    assert doc["versoes"][0]["acoes"] == ["editar", "enviar-revisao"]
+    assert panel["pendentes"] == []  # a tela publicada ainda lê a chave
+
+
+@pytest.mark.parametrize("change, offered", [
+    ({}, True), (dict(numero=6), False), (dict(rascunho_id=uuid4()), False),
+    (dict(vigente_id=uuid4()), False), (dict(readable=False), False),
+])
+@pytest.mark.parametrize("admin", [False, True])
+def test_withdrawn_document_offers_a_new_version(monkeypatch, change, offered, admin):
+    """Sem vigente e sem rascunho, recomeça da versão mais recente que a pessoa lê."""
+    change = dict(change)
+    readable = change.pop("readable", True)
+    version = dict(dict(estado="revogada", autor_id=uuid4(), rascunho_id=None), **change)
+    panel = panel_of(monkeypatch, version=version, revisor=True, admin=admin, readable=readable)
+    assert panel["documentos"][0]["versoes"][0]["acoes"] == (["editar"] if offered else [])
 
 
 # --- Isolamento entre igrejas -------------------------------------------------
@@ -476,7 +537,7 @@ def test_same_operation_id_in_another_church_is_independent(world):
     assert result["documento_id"] == did and writes(db)
 
 
-def test_replay_by_pastor_is_blocked_after_leaving_the_area(world):
+def test_replay_by_pastor_is_blocked_after_leaving_the_sector(world):
     pastor, other = world.user(world.a, "pastor"), world.user(world.a, "pastor")
     world.assign(pastor)
     did, vid = world.document(world.a, pastor)
@@ -488,9 +549,14 @@ def test_replay_by_pastor_is_blocked_after_leaving_the_area(world):
     world.receipts[(world.a, body.operacao_id)] = dict(
         id=receipt["id"], documento_id=did, versao_id=vid, tipo="enviar-revisao",
         ator_id=pastor, fingerprint=receipt["h"])
-    world.docs[did]["responsavel_id"] = other
-    denied(lambda: editorial.executar(db_double(), current(world, pastor),
-                                      "enviar-revisao", did, body))
+
+    def replay():
+        return editorial.executar(db_double(), current(world, pastor), "enviar-revisao", did, body)
+
+    world.docs[did]["responsavel_id"] = other  # deixou de decidir permissão
+    assert replay()["versao_id"] == vid
+    world.assignments.clear()
+    denied(replay)
 
 
 # --- Transições editoriais ----------------------------------------------------
@@ -532,3 +598,86 @@ def test_revoking_an_already_revoked_version_keeps_its_provenance(world):
     db, call = act(world, admin, "revogar", did, vid)
     call()
     assert not any("update conhecimento_versoes" in sql for sql, _ in writes(db))
+
+
+# --- Recusas que a tela precisa mostrar em texto --------------------------------
+def driver_error(code):
+    return OperationalError("fictitious", {}, type("DriverError", (Exception,), {"pgcode": code})())
+
+
+@pytest.mark.parametrize("moment", ["from app_users u", "pg_advisory_xact_lock",
+                                    "for update", "insert into conhecimento_operacoes"])
+@pytest.mark.parametrize("code, answer", [("40P01", 409), ("57014", None)])
+def test_lock_clash_asks_to_try_again(world, monkeypatch, moment, code, answer):
+    """O banco desfez a operação (40P01): nada foi gravado e repetir resolve."""
+    admin = world.user(world.a, "admin")
+    did, vid = world.document(world.a, admin, estado="em_revisao")
+    db, call = act(world, admin, "revogar", did, vid)
+
+    def fail_at(sql):
+        if moment in str(sql):
+            raise driver_error(code)
+
+    def rows(db, sql, **p):
+        fail_at(sql)
+        return world.rows(db, sql, **p)
+
+    monkeypatch.setattr(service, "rows", rows)
+    monkeypatch.setattr(editorial, "rows", rows)
+    db.execute.side_effect = lambda sql, params=None: fail_at(sql)
+    if answer is None:  # qualquer outro erro do banco continua sendo erro
+        with pytest.raises(OperationalError):
+            call()
+        return
+    assert denied(call, answer) == "Outra alteração estava em andamento. Tente de novo."
+
+
+@pytest.fixture
+def http(world):
+    """Aplicativo completo, com identidade e sessão simuladas."""
+    from fastapi.testclient import TestClient
+
+    from app.db.session import get_db
+    from app.deps import get_current_user
+    from app.main import create_app
+
+    app, db = create_app(), db_double()
+    app.dependency_overrides[get_db] = lambda: db
+
+    def as_user(uid):
+        app.dependency_overrides[get_current_user] = lambda: current(world, uid)
+        return TestClient(app), db
+
+    return as_user
+
+
+@pytest.mark.parametrize("kind, field", [
+    ("criar", "titulo"), ("criar", "assunto"), ("criar", "origem"), ("criar", "conteudo"),
+    ("editar", "origem"), ("editar", "conteudo"),
+])
+def test_null_character_is_refused_with_a_plain_message(world, http, kind, field):
+    admin, reader = world.user(world.a, "admin"), world.user(world.a, "membro")
+    did, vid = world.document(world.a, admin)
+    body = payload(kind, vid=vid, did=did, previous=vid, responsible=admin).model_dump(mode="json")
+    body[field] = "Texto\x00colado"
+    path = "/conhecimento/documentos" + (f"/{did}/rascunhos" if kind == "editar" else "")
+    client, db = http(admin)
+    answer = client.post(path, json=body)
+    assert answer.status_code == 422
+    assert isinstance(answer.json()["detail"], str)  # a tela só mostra detail em texto
+    assert writes(db) == [] and not db.commit.called
+    client, _ = http(reader)
+    assert client.post(path, json=body).status_code == 403
+
+
+@pytest.mark.parametrize("role", ["admin", "pastor", "membro"])
+def test_get_routes_take_no_lock(world, http, role):
+    uid = world.user(world.a, role)
+    world.assign(uid)
+    _, vid = world.document(world.a, uid, estado="publicada", publicos=["papel:membro"])
+    client, db = http(uid)
+    assert client.get(f"/conhecimento/versoes/{vid}").json()["id"] == str(vid)
+    assert client.get("/conhecimento/documentos").json()["documentos"] == []
+    assert world.statements and not db.execute.called
+    for sql, _ in world.statements:
+        assert "for share" not in sql and "for update" not in sql

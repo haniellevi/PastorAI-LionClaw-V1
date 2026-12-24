@@ -9,10 +9,10 @@ from uuid import UUID
 
 from fastapi import HTTPException
 from sqlalchemy import text
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import DBAPIError, IntegrityError
 
 from app.domain.conhecimento import PUBLICADORES, REVISORES
-from app.services.conhecimento import (actor, pode_ler, rows, contexto_leitura,
+from app.services.conhecimento import (actor, rows, contexto_leitura, sqlstate,
                                        versoes_legiveis, LEITURA_SQL, editor_autorizado)
 
 
@@ -37,11 +37,6 @@ def version(db,t,did,vid):
     return found[0]
 
 
-def require_area(doc,uid):
-    if doc['responsavel_id']!=uid:
-        raise HTTPException(403,'Operação editorial fora da sua área')
-
-
 def ack(operation):
     return dict(operacao_id=operation['id'],documento_id=operation['documento_id'],
                 versao_id=operation['versao_id'],acao=operation['tipo'])
@@ -49,10 +44,24 @@ def ack(operation):
 
 def executar(db,user,kind,did,payload):
     """Uma operação atômica, com recibo sem conteúdo e sem commit interno."""
+    try:
+        return _executar(db,user,kind,did,payload)
+    except DBAPIError as exc:
+        if sqlstate(exc)!='40P01':
+            raise
+        # Choque de travas: o banco desfez esta operação inteira; repetir resolve.
+        raise HTTPException(409,'Outra alteração estava em andamento. Tente de novo.') from exc
+
+
+def _executar(db,user,kind,did,payload):
     t,uid,roles=actor(db,user)
     require(roles,PUBLICADORES if kind in {'publicar','revogar'} else REVISORES)
     if not editor_autorizado(db, t, uid, roles):
         raise HTTPException(403, "Sem responsabilidade editorial vigente")
+    # O banco não guarda caractere nulo. ``detail`` em texto é o que a tela mostra.
+    if any('\x00' in getattr(payload,field,'') for field in ('titulo','assunto','origem','conteudo')):
+        raise HTTPException(422,'O texto tem um caractere invisível que não pode ser salvo. '
+                            'Cole de novo sem formatação.')
     did=UUID(str(did))
     fingerprint=hashlib.sha256(json.dumps(
         dict(acao=kind,documento_id=str(did),payload=payload.model_dump(mode='json')),
@@ -68,8 +77,6 @@ def executar(db,user,kind,did,payload):
         receipt=prior[0]
         if (receipt['ator_id'],receipt['fingerprint'])!=(uid,fingerprint):
             raise HTTPException(409,'Operação reutilizada com outros dados')
-        if not roles & PUBLICADORES:
-            require_area(document(db,t,did),uid)
         return ack(receipt)
     try:
         with db.begin_nested():
@@ -91,13 +98,14 @@ def executar(db,user,kind,did,payload):
                 insert_snapshot(db,t,uid,did,payload,None)
             else:
                 doc=document(db,t,did)
-                if not roles & PUBLICADORES:
-                    require_area(doc,uid)
                 if kind=='editar':
                     expected=doc['rascunho_id'] or doc['vigente_id']
                     if expected is not None and expected!=payload.anterior_id:
                         raise HTTPException(409,'A versão mudou; atualize o documento')
                     old=version(db,t,did,payload.anterior_id)
+                    if not roles & PUBLICADORES and not versoes_legiveis(db,user,[old['id']],
+                            dict(t=t,uid=uid,admin=False,revisor=True,audiences=[])):
+                        raise HTTPException(403,'Você não tem acesso ao texto desta versão')
                     if expected is not None and old['estado'] not in {'rascunho','em_revisao','publicada'}:
                         raise HTTPException(409,'Versão indisponível para edição')
                     insert_snapshot(db,t,uid,did,payload,payload.anterior_id)
@@ -142,13 +150,13 @@ def apply_action(db,t,uid,roles,kind,doc,current,payload):
     if doc['rascunho_id']!=vid:
         raise HTTPException(409,'Rascunho mudou; atualize o documento')
     if kind=='enviar-revisao':
+        if not roles & PUBLICADORES and current['autor_id']!=uid:
+            raise HTTPException(403,'Só quem escreveu o rascunho ou o administrador pode enviar')
         if current['estado'] not in {'rascunho','em_revisao'}:
             raise HTTPException(409,'Versão não pode entrar em revisão')
         db.execute(text("""update conhecimento_versoes set estado='em_revisao'
             where igreja_id=:t and id=:v"""),params)
     elif kind=='revisar':
-        if not roles & PUBLICADORES and doc['responsavel_id']!=uid:
-            raise HTTPException(403,'Revisão fora da sua área')
         if current['estado']!='em_revisao':
             raise HTTPException(409,'Envie o snapshot para revisão')
         if current['revisada_por'] is None:
@@ -174,25 +182,19 @@ def apply_action(db,t,uid,roles,kind,doc,current,payload):
 
 
 def ler(db,user,vid):
-    # No unauthorized title, snippet or count leaves the service.
-    if not pode_ler(db,user,vid):
-        raise HTTPException(404,'Versão não encontrada')
-    t=UUID(user.igreja_id)
-    result=rows(db,'''select v.id,v.documento_id,v.conteudo,v.hash,v.origem,v.autor_id,
+    # No unauthorized title, snippet or count leaves the service: one statement both
+    # authorizes and fetches, so a concurrent revoke cannot expose content.
+    context = contexto_leitura(db, user)
+    result=rows(db,f'''select v.id,v.documento_id,v.conteudo,v.hash,v.origem,v.autor_id,
         v.estado,v.publicos,v.criada_em,v.aprovador_id,v.aprovada_em,v.publicada_em,
         v.revisada_por,v.revisada_em,d.titulo,d.assunto
         from conhecimento_versoes v join conhecimento_documentos d
         on d.igreja_id=v.igreja_id and d.id=v.documento_id
-        where v.igreja_id=:t and v.id=:v''',t=t,v=vid)
-    # A concurrent revoke between permission and hydration cannot expose content.
-    if not result or not pode_ler(db,user,vid):
+        where v.igreja_id=:t and v.id=:v and {LEITURA_SQL}''',**context,v=vid)
+    if not result:
         raise HTTPException(404,'Versão não encontrada')
     version = result[0]
-    context = contexto_leitura(db, user)
-    editorial = context['admin'] or (context['revisor'] and bool(rows(db,
-        'select id from conhecimento_documentos where igreja_id=:t and id=:d and responsavel_id=:uid',
-        t=t, d=version['documento_id'], uid=context['uid'])))
-    if not editorial:
+    if not context['revisor']:
         for field in ('documento_id', 'revisada_em', 'revisada_por', 'autor_id', 'aprovador_id', 'aprovada_em'):
             version.pop(field, None)
         version['publicos'] = []
@@ -202,41 +204,36 @@ def ler(db,user,vid):
 def painel(db, user, pagina=1):
     """Página de metadados autorizados, sem conteúdo e sem consultas por versão.
 
-    Rascunho do pastor só oferece um identificador opaco para envio; título,
-    públicos e conteúdo continuam restritos ao admin até entrar em revisão.
+    Rascunho só aparece para quem o escreveu e para o administrador, com título e
+    ações. ``pendentes`` fica vazio: a chave existe porque a tela publicada a lê.
     """
     context = contexto_leitura(db, user)
     admin, editor = context['admin'], context['revisor']
     page_size = 20
     candidates = rows(db, f"""with numeradas as (
-        select id,igreja_id,documento_id,estado,publicos,criada_em,publicada_em,revisada_em,
-            row_number() over (partition by documento_id order by criada_em,id) as numero
+        select id,igreja_id,documento_id,autor_id,estado,publicos,criada_em,publicada_em,revisada_em,
+            row_number() over (partition by documento_id order by criada_em,id) as numero,
+            count(*) over (partition by documento_id) as total
         from conhecimento_versoes where igreja_id=:t
-        ) select v.*,d.responsavel_id,d.vigente_id,d.rascunho_id,
+        ) select v.*,d.vigente_id,d.rascunho_id,
             vigente.numero as vigente_numero
         from numeradas v join conhecimento_documentos d
             on d.igreja_id=v.igreja_id and d.id=v.documento_id
         left join numeradas vigente on vigente.id=d.vigente_id
-        where {LEITURA_SQL} or :admin or
-            (:revisor and d.responsavel_id=:uid and
-                (v.id=d.rascunho_id or v.publicada_em is not null or v.revisada_em is not null))
+        where {LEITURA_SQL} or
+            (:revisor and (v.publicada_em is not null or v.revisada_em is not null))
         order by v.criada_em desc,v.id desc limit :limite offset :offset""",
         **context, limite=page_size+1, offset=(pagina-1)*page_size)
     more = len(candidates) > page_size
     candidates = candidates[:page_size]
-    readable = versoes_legiveis(db, user, [v['id'] for v in candidates])
-    documents, pending = {}, []
+    readable = versoes_legiveis(db, user, [v['id'] for v in candidates], context)
+    documents = {}
     for version_row in candidates:
-        own = editor and version_row['responsavel_id'] == context['uid']
-        editorial = admin or own
-        if own and not admin and version_row['estado'] == 'rascunho':
-            pending.append(dict(documento_id=version_row['documento_id'], versao_id=version_row['id']))
-            continue
         can_read = version_row['id'] in readable
-        if not editorial and not can_read:
+        if not editor and not can_read:
             continue
         actions = []
-        if editorial:
+        if editor:
             if version_row['id'] == version_row['rascunho_id']:
                 if can_read:
                     actions.append('editar')
@@ -249,14 +246,17 @@ def painel(db, user, pagina=1):
                         actions.append('publicar')
             elif version_row['id'] == version_row['vigente_id'] and version_row['rascunho_id'] is None:
                 actions.append('editar')
+            elif (can_read and version_row['numero'] == version_row['total']
+                  and version_row['vigente_id'] is None and version_row['rascunho_id'] is None):
+                actions.append('editar')  # nada no ar nem em rascunho: recomeça da mais recente
             if admin and version_row['estado'] not in {'revogada','substituida'}:
                 actions.append('revogar')
         doc = documents.setdefault(version_row['documento_id'], dict(
-            id=version_row['documento_id'], vigente_id=version_row['vigente_id'] if editorial else None,
-            vigente_numero=version_row['vigente_numero'] if editorial else 1, pode_excluir=False, versoes=[]))
+            id=version_row['documento_id'], vigente_id=version_row['vigente_id'] if editor else None,
+            vigente_numero=version_row['vigente_numero'] if editor else 1, pode_excluir=False, versoes=[]))
         fields = ('id','numero','estado','publicos','criada_em','publicada_em','revisada_em')
         metadata = {k: version_row[k] for k in fields}
-        if not editorial:
+        if not editor:
             # Only the current readable version is listed; hidden snapshots
             # must not influence its ordinal or expose editorial metadata.
             metadata.update(numero=1, publicos=[])
@@ -277,4 +277,4 @@ def painel(db, user, pagina=1):
     for doc in documents.values():
         doc['versoes'].sort(key=lambda v: v['numero'])
     return dict(pode_criar=editor, responsavel_id=context['uid'] if editor else None,
-        documentos=list(documents.values()), pendentes=pending, pagina=pagina, tem_mais=more)
+        documentos=list(documents.values()), pendentes=[], pagina=pagina, tem_mais=more)

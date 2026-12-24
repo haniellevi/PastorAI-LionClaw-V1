@@ -189,8 +189,8 @@ def test_flow_audience_and_isolation(client):
     ids = _publish(client)
     url = f"/conhecimento/versoes/{ids['versao_id']}"
     assert client.get(url, headers=_auth("membro_a")).status_code == 200
-    # Público não inclui papel:admin nem outra igreja.
-    assert client.get(url, headers=_auth("admin_a")).status_code == 404
+    # O administrador lê mesmo fora do público; outra igreja, nunca.
+    assert client.get(url, headers=_auth("admin_a")).status_code == 200
     assert client.get(url, headers=_auth("admin_b")).status_code == 404
     other = client.get("/conhecimento/documentos", headers=_auth("admin_b")).json()
     assert other["documentos"] == [] and other["pendentes"] == []
