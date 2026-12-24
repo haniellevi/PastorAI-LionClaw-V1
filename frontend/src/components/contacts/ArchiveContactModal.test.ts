@@ -158,6 +158,52 @@ describe("ArchiveContactModal — M7B-W3.2B", () => {
     expect(findButton("Fechar")).toBeDefined();
   });
 
+  describe("pendência da fila", () => {
+    const itemDaFila = (recurso_nome: string) =>
+      preflight({
+        pode_arquivar: false,
+        bloqueadores: [
+          {
+            tipo: "fila_trabalho_aberta",
+            rotulo: "Item aberto na fila de trabalho",
+            recurso_id: "q1",
+            recurso_nome,
+            acao_recomendada: "Resolva ou reatribua o item da fila antes de arquivar.",
+          },
+        ],
+      });
+
+    // O título era gravado sem acento até 14/10/2026.
+    it.each(["Conectar nova decisão a uma célula", "Conectar nova decisao a uma celula"])(
+      "%s: diz o que fecha a pendência e onde fazer",
+      (titulo) => {
+        render({ preflight: itemDaFila(titulo) });
+        expect(container.textContent).toContain("Esta pendência fecha pelo botão “Vincular célula”, no cadastro da pessoa.");
+        // Quem já está numa célula não vê o botão: sem o caminho, a orientação seria um beco.
+        expect(container.textContent).toContain("Se ela já está em uma célula, o botão não aparece: remova-a da célula, use o botão e depois remova de novo.");
+        // A fila do Painel de Hoje também fecha, mas não mostra o nome: um toque errado vincula outra pessoa.
+        expect(container.textContent).not.toContain("Painel de Hoje");
+        expect(container.textContent).not.toContain("Resolva ou reatribua");
+      },
+    );
+
+    it.each([
+      "Fonovisita de consolidação pendente",
+      "Escalonamento SLA: Conectar nova decisão a uma célula",
+    ])("%s: não manda fazer o que o painel não oferece", (titulo) => {
+      render({ preflight: itemDaFila(titulo) });
+      expect(container.textContent).toContain("Ainda não há botão no painel que feche esta pendência");
+      expect(container.textContent).toContain("fale com o suporte");
+      expect(container.textContent).not.toContain("Resolva ou reatribua");
+      expect(container.textContent).not.toContain("“Vincular célula”");
+    });
+
+    it("outro item: mantém a orientação do servidor", () => {
+      render({ preflight: itemDaFila("Relatório da célula pendente") });
+      expect(container.textContent).toContain("Resolva ou reatribua o item da fila antes de arquivar.");
+    });
+  });
+
   it("erro de preflight: mostra banner com Tentar novamente e não trava a UI", () => {
     const onRetryPreflight = vi.fn();
     render({

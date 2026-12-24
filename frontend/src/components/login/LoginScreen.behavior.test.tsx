@@ -167,6 +167,27 @@ describe("LoginScreen: formulário e retorno", () => {
     expect(window.location.hash).toBe("#inbox");
   });
 
+  it.each([
+    { endereco: "equipe", salvo: null, destino: "#equipe", caso: "abre a tela pedida no endereço" },
+    { endereco: "contatos/pessoa-1", salvo: "inbox", destino: "#contatos/pessoa-1", caso: "o endereço vale mais que o retorno antigo" },
+    { endereco: "nao-existe", salvo: "inbox", destino: "#inbox", caso: "tela desconhecida cai no retorno salvo" },
+    { endereco: "constructor", salvo: null, destino: "#dashboard", caso: "nome que não é tela cai no início" },
+    { endereco: "https://exemplo.invalid/equipe", salvo: null, destino: "#dashboard", caso: "endereço de fora é ignorado" },
+    // O ícone instalado no celular sempre abre `/#dashboard` (manifest.webmanifest): não é uma tela pedida.
+    { endereco: "dashboard", salvo: "ganhar", destino: "#ganhar", caso: "abrir pelo ícone volta à tela guardada" },
+    { endereco: "dashboard", salvo: null, destino: "#dashboard", caso: "abrir pelo ícone sem tela guardada fica no início" },
+  ])("endereço direto sem sessão: $caso", async ({ endereco, salvo, destino }) => {
+    auth.login.mockResolvedValueOnce(undefined);
+    auth.consumeReturnTo.mockReturnValue(salvo);
+    await render(endereco);
+    await fill("E-mail", "pessoa@example.test");
+    await fill("Senha", "senha-sintetica");
+    await submit();
+    expect(window.location.hash).toBe(destino);
+    // O retorno salvo é sempre consumido: não sobra para o próximo login.
+    expect(auth.consumeReturnTo).toHaveBeenCalledTimes(1);
+  });
+
   it("mostrar senha conserva valor e não submete o formulário", async () => {
     await render("login");
     await fill("Senha", "senha-sintetica");

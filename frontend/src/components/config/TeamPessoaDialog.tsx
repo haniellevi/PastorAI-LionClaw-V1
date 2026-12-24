@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import { StatusPill } from "@/components/dashboard/StatusPill";
 import { Dialog } from "@/components/ds/Dialog";
 import { LookupPager } from "@/components/lookups/LookupPager";
 import { useLookupPage } from "@/components/lookups/useLookupPage";
@@ -37,21 +38,34 @@ export function TeamPessoaDialog({ member, token, onClose, onSaved, onSessionErr
   return <Dialog open title={`Vincular Pessoa · ${member.nome}`}
     description="O vínculo dá ao telefone cadastrado nesta Pessoa a identidade deste usuário no WhatsApp. Confira a quem pertence o número antes de salvar."
     onClose={() => { if (!saving) onClose(); }}>
-    <p>Associe esta conta a uma Pessoa ativa. Os papéis e o acesso ao painel permanecem iguais.</p>
+    <p>Associe esta conta a uma Pessoa ativa. Se ela lidera uma célula, a conta passa a ter também o acesso de Líder de Célula. Fora isso, os papéis e o acesso ao painel não mudam.</p>
     <p>{member.pessoaId ? "Esta conta possui Pessoa vinculada." : "Esta conta ainda não possui Pessoa vinculada."}</p>
     <label htmlFor="team-pessoa-query">Buscar Pessoa</label>
     <input id="team-pessoa-query" value={query} disabled={saving}
       onChange={(e) => { setQuery(e.target.value); setSelected(null); }} />
     {lookup.loading ? <p role="status">Carregando Pessoas…</p> : null}
     {lookup.error ? <div role="alert">Não foi possível buscar Pessoas. <button type="button" onClick={lookup.retry}>Tentar novamente</button></div> : null}
-    {!lookup.loading && !lookup.error && !lookup.result?.items.length ? <p>Nenhuma Pessoa encontrada.</p> : null}
-    <div aria-label="Pessoas encontradas">
-      {!lookup.loading && !lookup.error ? lookup.result?.items.map((person) =>
-        <button key={person.id} type="button" className="btn btn-sm" disabled={saving || person.arquivada || person.semInteresse}
-          aria-pressed={selected?.id === person.id} onClick={() => setSelected(person)}>{person.nome}</button>) : null}
-    </div>
+    {!lookup.loading && !lookup.error && !lookup.result?.items.length ? <p>Nenhuma Pessoa encontrada. Cadastro arquivado não aparece aqui: reative-o antes em Pessoas, no filtro “Arquivadas”.</p> : null}
+    {!lookup.loading && !lookup.error && lookup.result?.items.length ? <div className="picker" style={{ marginTop: 6 }} aria-label="Pessoas encontradas">
+      {lookup.result.items.map((person) => {
+        const blocked = person.arquivada || person.semInteresse;
+        // Bloqueada apaga só o nome: o motivo ao lado precisa continuar legível.
+        return <button key={person.id} type="button" className="picker-row" disabled={saving || blocked}
+          style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8, color: "inherit",
+            opacity: blocked ? 1 : undefined, background: selected?.id === person.id ? "var(--accent-soft)" : undefined }}
+          aria-pressed={selected?.id === person.id} onClick={() => setSelected(person)}>
+          <span style={{ display: "flex", flexDirection: "column", gap: 2, minWidth: 0, opacity: blocked ? 0.55 : undefined }}>
+            <span className="nm">{person.nome}</span>
+            <span className="sub mono">{person.telefone}</span>
+          </span>
+          {person.arquivada ? <StatusPill tone="muted">Arquivada</StatusPill>
+            : person.semInteresse ? <StatusPill tone="danger">Fora da igreja</StatusPill>
+              : person.liderDeCelula ? <StatusPill tone="accent">Lidera célula</StatusPill> : null}
+        </button>;
+      })}
+    </div> : null}
     <LookupPager result={lookup.result} loading={lookup.loading || saving} onPage={(page) => { setSelected(null); lookup.setPage(page); }} />
-    {selected ? <p role="status">Pessoa selecionada: {selected.nome}</p> : null}
+    {selected ? <p role="status">Pessoa selecionada: {selected.nome} · {selected.telefone}</p> : null}
     {error ? <p role="alert">{error}</p> : null}
     <div className="modal-foot">
       <button type="button" className="btn" disabled={saving} onClick={onClose}>Cancelar</button>

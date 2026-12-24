@@ -24,6 +24,7 @@ import {
 } from "@/lib/api";
 import { useAuth } from "@/lib/auth-context";
 import { Icon } from "@/lib/icons";
+import { SCREEN_META } from "@/lib/navigation";
 import { useHashRoute } from "@/lib/use-hash-route";
 
 type Status = "idle" | "loading" | "error" | "success";
@@ -63,6 +64,15 @@ function AuthSecurityNote() {
       A Igreja 12 nunca pede sua senha por e-mail ou WhatsApp.
     </p>
   );
+}
+
+/**
+ * Tela pedida no endereço (ex.: `#equipe`). Só vale se for do próprio painel; quem libera é o shell.
+ * O início não conta como pedido: o ícone instalado abre sempre `/#dashboard`, e quem reabre
+ * por ele com a sessão vencida deve voltar à tela em que estava.
+ */
+function requestedScreen(route: string): string | null {
+  return route !== "dashboard" && Object.keys(SCREEN_META).includes(route.split("/")[0] ?? "") ? route : null;
 }
 
 export function LoginScreen() {
@@ -139,7 +149,7 @@ function LoginForm({ route, navigate }: { route: string; navigate: (route: strin
       // ainda precisa ser consumido e restaurado depois desse handoff.
       setStatus("success");
       const returnTo = consumeReturnTo();
-      navigate(returnTo ?? "dashboard");
+      navigate(requestedScreen(route) ?? returnTo ?? "dashboard");
     } catch (err) {
       if (!active.current) return;
       const block = err instanceof LoginError && (err.kind === "billing_blocked" || err.kind === "no_church");

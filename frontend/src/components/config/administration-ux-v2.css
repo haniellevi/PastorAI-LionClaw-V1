@@ -80,6 +80,8 @@
 .administration-ux .data-table :is(th, td) { padding: 16px; font-size: 14px; overflow-wrap: anywhere; }
 .administration-ux .data-table thead th { color: var(--admin-copy); font-weight: 650; }
 .administration-ux .data-table .nm { font-size: 15px; }
+/* Ações: o botão desce para a linha de baixo, mas o rótulo não quebra. */
+.administration-ux .data-table .row-actions :is(.btn, .pill) { white-space: nowrap; }
 .administration-ux :is(.list-row, .config-row, .conn-row, .seg-row) { gap: 16px; padding-block: 16px; }
 .administration-ux :is(.list-row, .config-row, .conn-row) > * { min-width: 0; overflow-wrap: anywhere; }
 .administration-ux .role-pick { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: 8px; }

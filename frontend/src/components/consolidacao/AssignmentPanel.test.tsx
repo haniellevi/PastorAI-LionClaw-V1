@@ -244,6 +244,45 @@ it("convite usa inviteConsolidador (nunca assignConsolidador) e exige candidato 
   );
 });
 
+it("lista de convite deixa de fora quem já é o responsável, que o servidor sempre recusa", async () => {
+  state.self = "coordinator";
+  state.roles = ["pastor"];
+  const base = { email: "", status: "ativo", pessoaId: "synthetic-person", papeis: [], tiposFila: ["fonovisita"] };
+  await render([
+    { ...base, usuarioId: "old", nome: "Responsável fictício" },
+    { ...base, usuarioId: "other", nome: "Outra pessoa fictícia" },
+  ]);
+  const options = Array.from(container.querySelectorAll("option")).map((option) => option.textContent);
+  expect(options).toEqual(["Selecione uma pessoa da equipe", "Outra pessoa fictícia"]);
+});
+
+it("aviso de convite registrado some ao atualizar, depois que o convite foi aceito", async () => {
+  state.self = "coordinator";
+  state.roles = ["pastor"];
+  state.invite.mockResolvedValue(track.convite);
+  await render([{ email: "", status: "ativo", pessoaId: "synthetic-person", papeis: [], tiposFila: ["fonovisita"], usuarioId: "candidate", nome: "Convidada fictícia" }]);
+  await act(async () => {
+    const select = container.querySelector("select")!;
+    select.value = "candidate";
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  await act(async () => {
+    button("Registrar convite")!.click();
+  });
+  expect(container.querySelector('[role="status"]')?.textContent).toContain("Convite registrado por 24 horas");
+
+  state.fetch.mockResolvedValue({
+    available: true,
+    items: [{ ...track, responsavelId: "candidate", convite: { ...track.convite!, status: "aceita" } }],
+    nextCursor: null,
+  });
+  await act(async () => {
+    button("Atualizar convites")!.click();
+  });
+  expect(container.textContent).toContain("Aceito · Candidato: Convidada fictícia");
+  expect(container.querySelector('[role="status"]')).toBeNull();
+});
+
 it("recupera de 404 para 200 ao atualizar e volta a 404 sem apagar consolidacao-store", async () => {
   state.fetch
     .mockResolvedValueOnce({ available: false })

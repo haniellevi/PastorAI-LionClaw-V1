@@ -332,6 +332,42 @@ for (const width of [390, 1440]) {
   });
 }
 
+for (const width of [1024, 1280, 1440]) {
+  test(`pessoas com acesso: cada ação ocupa uma linha só em ${width}px`, async ({ page }, testInfo) => {
+    const safety = await armBrowserSafety(page);
+    await page.setViewportSize({ width, height: 900 });
+    const team: TeamMember[] = [
+      { usuarioId: owner.appUserId, pessoaId: null, nome: owner.nome, email: owner.email,
+        status: "ativo", papeis: ["admin", "pastor"] },
+      { usuarioId: "acesso-sintetico-2", pessoaId: "pessoa-sintetica-2", nome: "Líder Laboratório da Silva",
+        email: "lider.laboratorio@example.test", status: "ativo", papeis: ["lider_celula", "lider_consol"] },
+      { usuarioId: "acesso-sintetico-3", pessoaId: null, nome: "Convidada Laboratório",
+        email: "convidada@example.test", status: "convidado", papeis: ["lider_g12"] },
+    ];
+    await readOnly(page, "/team", { items: team, total: team.length, page: 1, pageSize: 50 });
+    await loginThroughUi(page);
+    await page.goto("/gestao/#equipe");
+    const cells = page.locator('td[data-label="Ações"]');
+    await expect(cells).toHaveCount(team.length);
+    const labels = await cells.locator(".btn, .pill").evaluateAll((items) => items.map((item) => {
+      const text = document.createRange();
+      text.selectNodeContents(item);
+      const tops = [...text.getClientRects()].filter((line) => line.width > 0).map((line) => Math.round(line.top));
+      return `${item.textContent}: ${new Set(tops).size} linha(s)`;
+    }));
+    expect(labels).toEqual([
+      "Vincular Pessoa: 1 linha(s)", "Editar papéis: 1 linha(s)", "Você: 1 linha(s)",
+      "Vincular Pessoa: 1 linha(s)", "Editar papéis: 1 linha(s)", "Revogar: 1 linha(s)",
+      "Vincular Pessoa: 1 linha(s)", "Editar papéis: 1 linha(s)", "Reenviar convite: 1 linha(s)", "Revogar: 1 linha(s)",
+    ]);
+    // As ações cabem na tabela: nada fica escondido atrás de rolagem lateral.
+    expect(await page.locator("table").evaluate((table) => table.scrollWidth <= table.parentElement!.clientWidth)).toBeTruthy();
+    await expectReflow(page);
+    await page.screenshot({ path: testInfo.outputPath(`acoes-${width}.png`), fullPage: true });
+    expectCleanBrowser(safety);
+  });
+}
+
 for (const isOwner of [true, false]) {
   test(`assinatura mantém autorização do dono: isOwner=${isOwner}`, async ({ page }) => {
     const safety = await armBrowserSafety(page);

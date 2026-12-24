@@ -26,6 +26,11 @@ export function registerHashRouteGuard(guard: (event: Event) => boolean): () => 
   };
 }
 
+/** Faz a pergunta do rascunho antes de encerrar a sessão: na troca de rota já seria tarde para cancelar. */
+export function confirmHashRouteLeave(): boolean {
+  return hashRouteGuard?.(new Event("logout")) ?? true;
+}
+
 /** Índice do documento atual, sem substituir URL ou state interno do Next. */
 export function getHashRouteHistoryIndex(): number {
   // Fragmentos nativos começam sem state. Reutilizar a última entrada do

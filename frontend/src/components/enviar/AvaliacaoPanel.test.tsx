@@ -262,3 +262,76 @@ describe('registro (só com escrita habilitada pelo servidor; POST simulado)', (
     expect(text(el)).toContain('Formato de avaliação não reconhecido nesta versão');
   });
 });
+
+describe('conflito ao registrar (409)', () => {
+  const conflito = () => new ApiError(409, 'Outra decisão sobre esta pessoa acabou de ser registrada. Atualize a página e confira o histórico antes de registrar de novo.');
+  const indicada = { indicacao_administrativa: { apto_lider: true, prova_formacao: false, quem_altera: 'admin' } } as const;
+  const comOutraDecisao = { decisoes: [naoApto], decisao_vigente: vigenteDe(naoApto) };
+  const enviar = (el: HTMLElement) => act(async () => el.querySelector('form')!.requestSubmit());
+
+  it('relê o histórico, mantém o motivo e repete com o mesmo identificador', async () => {
+    api.read.mockResolvedValueOnce(detalheV1Sintetico({ escrita: habilitada(['nao_apto']) }))
+      .mockResolvedValue(detalheV1Sintetico({ ...comOutraDecisao, escrita: habilitada(['nao_apto']) }));
+    api.save.mockRejectedValueOnce(conflito()).mockResolvedValue({});
+    const el = await render();
+    setReason(el, 'Motivo sintético');
+    await enviar(el);
+    expect(api.read).toHaveBeenCalledTimes(2);
+    expect(text(el)).toContain('Última decisão pastoral: Não apto neste momento (decisão pastoral)');
+    expect(text(el)).toContain('Histórico de decisões (1)');
+    expect(el.querySelector('textarea')!.value).toBe('Motivo sintético');
+    const aviso = el.querySelector('[role="alert"]')?.textContent ?? '';
+    expect(aviso).toContain('Confira o histórico antes de registrar de novo');
+    // Recarregar a página apagaria o motivo digitado.
+    expect(aviso).not.toContain('Atualize a página');
+    expect(text(el)).not.toContain('Decisão registrada.');
+
+    await enviar(el);
+    expect(api.save).toHaveBeenCalledTimes(2);
+    expect(api.save.mock.calls[1]![2]).toEqual(api.save.mock.calls[0]![2]);
+  });
+
+  it('opção que deixou de valer pede nova escolha, sem trocar a decisão sozinha', async () => {
+    api.read.mockResolvedValueOnce(detalheV1Sintetico({ ...indicada, escrita: habilitada(['nao_apto', 'reconhecer_legado']) }))
+      .mockResolvedValue(detalheV1Sintetico({ ...indicada, ...comOutraDecisao, escrita: habilitada(['nao_apto', 'retificar_para_confirmacao']) }));
+    api.save.mockRejectedValueOnce(conflito()).mockResolvedValue({});
+    const el = await render();
+    choose(el, 'reconhecer_legado');
+    setReason(el, 'Motivo sintético');
+    await enviar(el);
+    expect(el.querySelector('select')!.value).toBe('');
+    await enviar(el);
+    expect(api.save).toHaveBeenCalledTimes(1);
+
+    choose(el, 'retificar_para_confirmacao');
+    await enviar(el);
+    expect(api.save.mock.calls[1]![2]).toEqual({ id: expect.any(String), decisao: 'apto', origem: 'legado', motivo: 'Motivo sintético', retifica_avaliacao_id: 'd-1' });
+  });
+
+  it('se a releitura falhar, só libera repetir depois de consultar de novo, com o motivo preservado', async () => {
+    api.read.mockResolvedValueOnce(detalheV1Sintetico({ escrita: habilitada(['nao_apto']) }))
+      .mockRejectedValueOnce(new ApiError(503, 'Falha sintética 503.'))
+      .mockResolvedValue(detalheV1Sintetico({ ...comOutraDecisao, escrita: habilitada(['nao_apto']) }));
+    api.save.mockRejectedValueOnce(conflito());
+    const el = await render();
+    setReason(el, 'Motivo sintético');
+    await enviar(el);
+    expect(el.querySelector('form')).toBeNull();
+    expect(el.querySelector('[role="alert"]')?.textContent).toMatch(/: Falha sintética 503\.$/);
+    await act(async () => [...el.querySelectorAll('button')].find(b => b.textContent === 'Repetir consulta')!.click());
+    expect(text(el)).toContain('Histórico de decisões (1)');
+    expect(el.querySelector('textarea')!.value).toBe('Motivo sintético');
+    expect(api.save).toHaveBeenCalledTimes(1);
+  });
+
+  it('sessão vencida na releitura encerra a sessão', async () => {
+    api.read.mockResolvedValueOnce(detalheV1Sintetico({ escrita: habilitada(['nao_apto']) }))
+      .mockRejectedValueOnce(new SessionExpiredError());
+    api.save.mockRejectedValueOnce(conflito());
+    const onExpired = vi.fn();
+    const el = await render(onExpired);
+    setReason(el, 'Motivo sintético');
+    await enviar(el);
+    expect(onExpired).toHaveBeenCalledTimes(1);
+  });
+});

@@ -13,7 +13,7 @@ import { useEffect, useMemo, useState } from "react";
 import { useAuth } from "@/lib/auth-context";
 import { ADMIN_NAV_SECTIONS, SCREEN_META } from "@/lib/navigation";
 import { appSurfaceHref } from "@/lib/surface";
-import { useHashRoute } from "@/lib/use-hash-route";
+import { confirmHashRouteLeave, useHashRoute } from "@/lib/use-hash-route";
 
 import { ScreenView } from "./ScreenView";
 import { Sidebar } from "./Sidebar";
@@ -113,6 +113,7 @@ export function AdminAppShell() {
         onNavigate={navigate}
         onToggleCollapse={() => setCollapsed((v) => !v)}
         onLogout={() => {
+          if (!confirmHashRouteLeave()) return;
           void logout({ revokeServer: true }).then(() => navigate("login"));
         }}
       />

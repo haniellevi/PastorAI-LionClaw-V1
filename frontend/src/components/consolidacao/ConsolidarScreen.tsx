@@ -138,7 +138,7 @@ export function ConsolidarScreen() {
         </div>
       </div>
 
-      <AssignmentPanel />
+      <AssignmentPanel team={c.team} />
 
       {c.error ? (
         <div className="error-banner" role="alert">
@@ -150,7 +150,7 @@ export function ConsolidarScreen() {
         </div>
       ) : null}
 
-      {c.supportError ? <p role="status" className="people-meta">{c.supportError}</p> : null}
+      {c.supportError ? <div className="people-toolbar"><span role="status">{c.supportError}</span><button type="button" className="btn btn-sm" disabled={c.loading} onClick={c.reload}>Tentar novamente</button></div> : null}
       {c.hasMore ? <div className="people-toolbar"><span role="status">{c.people.length} de {c.pipelineTotal} pessoas carregadas</span><button type="button" className="btn btn-sm" disabled={c.loadingMore || c.loading} onClick={() => void c.loadMore()}>{c.loadingMore ? "Carregando…" : "Carregar mais pessoas"}</button></div> : null}
       <div className="people-work-list">
         <div className="card">
@@ -184,7 +184,8 @@ export function ConsolidarScreen() {
             <div className="queue">
               {pending.map((p) => {
                 const prazo = c.prazoByPessoa.get(p.id) ?? null;
-                const stages = mergeStages(derivedStages(p), c.sessionFor(p.id)?.confirmedStages);
+                const session = c.sessionFor(p.id);
+                const stages = mergeStages(derivedStages(p), session?.confirmedStages);
                 const next = nextMandatory(stages);
                 const responsavel = c.consolidadorName(p.id);
                 return (
@@ -199,7 +200,7 @@ export function ConsolidarScreen() {
                           ? c.cellName(p.celulaId)
                           : "Nenhuma célula vinculada"}
                       </div>
-                      <div className="people-meta">{responsavel ? `Consolidador: ${responsavel}` : "Consolidador não informado"}</div>
+                      <div className="people-meta">{responsavel ? `Consolidador: ${responsavel}` : session ? "Sem responsável" : "Consolidador não informado"}</div>
                       <div className="people-next-label">
                         {next ? `Próxima etapa: ${etapaLabel(next)}` : "Etapas obrigatórias registradas"}
                       </div>

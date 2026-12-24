@@ -34,10 +34,10 @@ def test_normalize_phone_strips_formatting() -> None:
 def test_normalize_phone_canonicalizes_br_variants() -> None:
     # The same number across WhatsApp/E.164 forms collapses to one dedupe key:
     # +55 is dropped and the 9th digit (often omitted by WhatsApp) is re-added.
-    assert normalize_phone("89994315927") == "89994315927"        # local, with 9
-    assert normalize_phone("558994315927") == "89994315927"       # +55, 9 omitted
-    assert normalize_phone("+55 89 9431-5927") == "89994315927"   # +55, 8-digit
-    assert normalize_phone("5589994315927") == "89994315927"      # +55, with 9
+    assert normalize_phone("20999990000") == "20999990000"        # local, with 9
+    assert normalize_phone("552099990000") == "20999990000"       # +55, 9 omitted
+    assert normalize_phone("+55 20 9999-0000") == "20999990000"   # +55, 8-digit
+    assert normalize_phone("5520999990000") == "20999990000"      # +55, with 9
 
 
 def test_normalize_phone_empty() -> None:

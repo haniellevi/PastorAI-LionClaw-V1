@@ -60,7 +60,7 @@ it('verificando: resposta de pessoas retida não monta lookup; 404 depois mostra
  expect(section.querySelector('button')).toBeNull();
  expectNoAction(el);
  await act(async()=>pending.resolve(unavailable));
- expect(section.querySelector('[role="status"]')?.textContent).toContain('Avaliação de aptidão indisponível nesta versão do servidor.');
+ expect(section.querySelector('[role="status"]')?.textContent).toBe('A lista de pessoas para avaliar ainda não aparece aqui. A avaliação fica no cadastro da pessoa: em Admin, toque em Pessoas, depois no nome, e procure Avaliação de aptidão à liderança. Só o administrador abre essa tela.');
  expect(section.textContent).not.toContain('Selecione uma pessoa');
  expectNoAction(el);
  // Funções legadas preservadas.
@@ -75,7 +75,7 @@ it('erro real ao verificar não deduz indisponibilidade nem monta lookup',async(
  const el=await render();
  const section=aptidao(el)!;
  expect(section.textContent).toContain('Não foi possível verificar a disponibilidade da avaliação agora. Use Atualizar.');
- expect(section.textContent).not.toContain('indisponível nesta versão');
+ expect(section.textContent).not.toContain('ainda não aparece aqui');
  expect(el.querySelector('[role="alert"]')?.textContent).toContain('Falha interna sintética');
  expectNoAction(el);
 });
@@ -95,7 +95,7 @@ it('200 → 404 via Atualizar desmonta o painel, limpa a pessoa e não envia; 40
  await act(async()=>button(el,'Pessoa sintética')!.click());
  expect(el.textContent).toContain('Decisão da coordenação');
  await refresh(el);
- expect(aptidao(el)!.textContent).toContain('Avaliação de aptidão indisponível nesta versão do servidor.');
+ expect(aptidao(el)!.textContent).toContain('A lista de pessoas para avaliar ainda não aparece aqui.');
  expect(el.querySelector('#enviar-pessoa')).toBeNull();
  expect(el.textContent).not.toContain('Decisão da coordenação');
  expect(mocks.save).not.toHaveBeenCalled();
@@ -126,7 +126,7 @@ it('trocar de aba não reinicia a verificação nem desmonta o painel',async()=>
  await act(async()=>button(el,'Histórico')!.click());
  expect(el.textContent).toContain('Histórico do Enviar indisponível nesta versão do servidor.');
  expect(el.textContent).toContain('Decisão da coordenação');
- expect(aptidao(el)!.textContent).not.toContain('Avaliação de aptidão indisponível');
+ expect(aptidao(el)!.textContent).not.toContain('ainda não aparece aqui');
 });
 
 it('líder de célula não vê a seção de Aptidão e não dispara lookup',async()=>{
