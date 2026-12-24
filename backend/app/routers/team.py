@@ -193,13 +193,18 @@ def _active_admin_user_ids(db: Session, igreja_id: uuid.UUID) -> set[uuid.UUID]:
 def _lock_target_identity(
     db: Session, *, igreja_id: uuid.UUID, app_user: AppUser
 ) -> AppUser:
-    """Serializa gestão de acesso/papéis com atribuição de liderança.
+    """Serializa gestão de acesso/papéis com a ficha e a liderança da pessoa.
 
-    O caller já deve ter travado a Igreja. A ordem comum das mutações
-    administrativas é Igreja -> Pessoa -> AppUser -> UserRole. Dentro da
-    identidade, Pessoa -> AppUser também coincide com ``cell_leadership``.
-    Assim revoke/roles não podem observar "sem liderança" e commitar depois que
-    outra transação criou uma célula ativa para a mesma pessoa.
+    Ordem: Pessoa -> Igreja -> AppUser -> UserRole. Toda gravação em ``pessoas``
+    trava a Pessoa e, pelo gatilho de cobrança, a Igreja; na ordem contrária as
+    duas telas esperavam uma pela outra e o PostgreSQL derrubava uma delas.
+    Pessoa -> AppUser também coincide com ``cell_leadership``: revoke/roles não
+    podem observar "sem liderança" e commitar depois que outra transação criou
+    uma célula ativa para a mesma pessoa.
+
+    O caller já segura a Igreja com ``share=True``. Isso faz a exclusão da igreja,
+    que trava Igreja -> Pessoa, esperar antes da primeira Pessoa. As travas são
+    NO KEY para conviver com a chave estrangeira de quem grava outra ficha.
     """
 
     pessoa_id = getattr(app_user, "pessoa_id", None)
@@ -207,33 +212,46 @@ def _lock_target_identity(
         pessoa_exists = db.execute(
             select(Pessoa.id)
             .where(Pessoa.id == pessoa_id, Pessoa.igreja_id == igreja_id)
-            .with_for_update()
+            .with_for_update(key_share=True)
         ).scalar_one_or_none()
         if pessoa_exists is None:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail="O acesso possui um vínculo de pessoa inconsistente",
             )
+    _lock_admin_floor(db, igreja_id)
     locked = db.execute(
         select(AppUser)
         .where(AppUser.id == app_user.id, AppUser.igreja_id == igreja_id)
-        .with_for_update(of=AppUser)
+        .with_for_update(of=AppUser, key_share=True)
         .execution_options(populate_existing=True)
     ).scalar_one_or_none()
     if locked is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="Usuário não encontrado"
         )
+    if getattr(locked, "pessoa_id", None) != pessoa_id:
+        # O vínculo mudou antes das travas: a Pessoa travada não é mais a da conta.
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Outra alteração estava em andamento. Tente de novo.",
+        )
     return locked
 
 
-def _lock_admin_floor(db: Session, igreja_id: uuid.UUID) -> None:
-    """Serializa por igreja antes de recontar e reduzir administradores."""
+def _lock_admin_floor(
+    db: Session, igreja_id: uuid.UUID, *, share: bool = False
+) -> None:
+    """Serializa por igreja antes de recontar e reduzir administradores.
+
+    ``share`` só faz esperar quem trava a Igreja inteira (checkout, painel master
+    e exclusão); as fichas e outras gestões de acesso seguem.
+    """
 
     locked = db.execute(
         select(Igreja.id)
         .where(Igreja.id == igreja_id)
-        .with_for_update()
+        .with_for_update(read=share, key_share=True)
     ).scalar_one_or_none()
     if locked is None:
         raise HTTPException(
@@ -564,10 +582,10 @@ def update_roles(
             status_code=status.HTTP_404_NOT_FOUND, detail="Usuário não encontrado"
         ) from exc
 
-    # Ordem global das mutações de admin/owner: Igreja -> identidade -> papel.
-    # Além de serializar o piso do último admin, a trava faz set_dono observar
-    # sempre a mesma versão das roles/status deste acesso.
-    _lock_admin_floor(db, igreja_uuid)
+    # Ordem das travas em _lock_target_identity. Além de serializar o piso do
+    # último admin, a da Igreja faz set_dono observar sempre a mesma versão das
+    # roles/status deste acesso.
+    _lock_admin_floor(db, igreja_uuid, share=True)
     app_user = db.execute(
         select(AppUser).where(
             AppUser.id == user_uuid, AppUser.igreja_id == igreja_uuid
@@ -746,8 +764,8 @@ def revoke_member(
             status_code=status.HTTP_404_NOT_FOUND, detail="Usuário não encontrado"
         ) from exc
 
-    # Mesma ordem de update_roles e platform_admin: Igreja -> identidade -> papel.
-    _lock_admin_floor(db, igreja_uuid)
+    # Mesma ordem de update_roles.
+    _lock_admin_floor(db, igreja_uuid, share=True)
     app_user = db.execute(
         select(AppUser).where(
             AppUser.id == user_uuid, AppUser.igreja_id == igreja_uuid
