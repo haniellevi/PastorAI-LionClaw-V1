@@ -195,3 +195,23 @@ describe("AgenteScreen: revalidação da BYO", () => {
     expect(container.textContent).toContain("Credencial e modelo revalidados.");
   });
 });
+
+describe("AgenteScreen: agendamentos", () => {
+  const AVISO = "Por enquanto, os agendamentos só ficam guardados. Mesmo com a situação Ativo, eles ainda não fazem nada novo.";
+
+  it.each([
+    ["com um agendamento ativo", [{ id: "c1", nome: "Lembrar visitantes", frequencia: "daily", gatilhoEstado: null, acao: "Lembrar", ativo: true }]],
+    ["sem nenhum agendamento", []],
+  ])("%s, avisa que nada novo roda", async (_nome, crons) => {
+    mocks.fetchCrons.mockResolvedValue(crons);
+    act(() => root.render(h(AgenteScreen)));
+    await flush();
+    expect(container.textContent).not.toContain(AVISO);
+
+    act(() => findButton("Agendamentos").click());
+    await flush();
+    const avisos = [...container.querySelectorAll('[role="status"]')].map((el) => el.textContent);
+    expect(avisos).toContain(AVISO);
+    expect(container.textContent).not.toContain("automatizar tarefas");
+  });
+});

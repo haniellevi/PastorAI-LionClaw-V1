@@ -695,6 +695,21 @@ export function AgenteScreen() {
       {/* ── Tab: Agendamentos (crons) ──────────────────────────────────── */}
       {tab === "crons" ? (
         <>
+          <div
+            className="error-banner"
+            role="status"
+            style={{
+              marginBottom: "var(--s3)",
+              background: "var(--accent-soft)",
+              color: "var(--accent)",
+            }}
+          >
+            <Icon name="clock" />
+            <span>
+              Por enquanto, os agendamentos só ficam guardados. Mesmo com a situação Ativo, eles
+              ainda não fazem nada novo.
+            </span>
+          </div>
           <form
             className="card card-pad"
             style={{ marginBottom: "var(--s4)" }}
@@ -803,8 +818,8 @@ export function AgenteScreen() {
               <div className="empty-state" style={{ padding: "var(--s6)" }}>
                 <Icon name="clock" />
                 <p>
-                  <strong>Nenhum agendamento ainda.</strong> Crie o primeiro acima
-                  para automatizar tarefas por gatilho.
+                  <strong>Nenhum agendamento ainda.</strong> Os que você criar acima
+                  aparecem aqui.
                 </p>
               </div>
             ) : (
