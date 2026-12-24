@@ -414,7 +414,7 @@ def test_indicacao_retirada_durante_a_espera_vale(client_as, db):
 
 
 def test_historico_e_relido_depois_da_trava_da_pessoa(client_as, db):
-    """Usuário e papel primeiro, depois a Pessoa, como em Responsabilidades."""
+    """Igreja, usuário e papel primeiro; depois a Pessoa."""
     assert client_as("admin").post(_url(), json=_pedido()).status_code == 201
     assert [sql for sql, _ in db.executados] == [
         str(leitura._SQL_CENTRAL_ATIVA_TRAVADA), str(registro._SQL_VIGENTE),
@@ -423,11 +423,12 @@ def test_historico_e_relido_depois_da_trava_da_pessoa(client_as, db):
 
 
 def test_travas_do_registro_sao_as_da_leitura_mais_a_trava():
-    for leve, travada, trava in (
-        (leitura._SQL_CENTRAL_ATIVA, leitura._SQL_CENTRAL_ATIVA_TRAVADA, "for share of u, r"),
-        (leitura._SQL_PESSOA, leitura._SQL_PESSOA_TRAVADA, "for update of p"),
-    ):
-        assert str(travada) == f"{leve} {trava}"
+    assert str(leitura._SQL_PESSOA_TRAVADA) == f"{leitura._SQL_PESSOA} for update of p"
+    igreja = "(select i.id from igrejas i where i.id = :t for key share)"
+    assert str(leitura._SQL_CENTRAL_ATIVA_TRAVADA) == (
+        str(leitura._SQL_CENTRAL_ATIVA).replace("u.igreja_id = :t", f"u.igreja_id = {igreja}")
+        + " for share of u, r"
+    )
 
 
 class _Deadlock(Exception):

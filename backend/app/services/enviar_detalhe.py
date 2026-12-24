@@ -43,10 +43,15 @@ _CENTRAL_ATIVA = """select u.pessoa_id, ap.nome as autor_nome
     from app_users u
     join user_roles r on r.igreja_id = u.igreja_id and r.user_id = u.id
     left join pessoas ap on ap.igreja_id = u.igreja_id and ap.id = u.pessoa_id
-    where u.igreja_id = :t and u.id = :u and u.status = 'ativo'
+    where u.igreja_id = {igreja} and u.id = :u and u.status = 'ativo'
     and r.papel in ('admin', 'pastor') limit 1"""
-_SQL_CENTRAL_ATIVA = text(_CENTRAL_ATIVA)
-_SQL_CENTRAL_ATIVA_TRAVADA = text(_CENTRAL_ATIVA + " for share of u, r")
+_SQL_CENTRAL_ATIVA = text(_CENTRAL_ATIVA.format(igreja=":t"))
+# A igreja é travada antes da conta e do papel, na ordem em que a exclusão de uma
+# igreja trava: quem chega depois espera aqui, e não no meio da gravação.
+_SQL_CENTRAL_ATIVA_TRAVADA = text(
+    _CENTRAL_ATIVA.format(igreja="(select i.id from igrejas i where i.id = :t for key share)")
+    + " for share of u, r"
+)
 
 # Solicitação de célula ainda aberta, feita por quem consulta, sobre esta pessoa.
 _PESSOA = """select p.id, p.nome, p.arquivada_em is not null as arquivada,

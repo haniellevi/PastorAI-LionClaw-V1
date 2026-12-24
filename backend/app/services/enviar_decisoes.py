@@ -4,9 +4,10 @@
   leitura publica em ``escrita``. Os dados vêm das mesmas consultas, com trava.
 - Só acrescenta linhas em ``enviar_avaliacoes``: não muda ``pessoas``, a
   indicação administrativa nem a liderança, e nunca edita uma decisão anterior.
-- Travas na ordem de Responsabilidades: usuário e papel de quem pede, depois a
-  Pessoa. Duas decisões sobre a mesma pessoa se enfileiram na trava da Pessoa;
-  quem esperou e encontra uma decisão nova recebe 409 em vez de gravar às cegas.
+- Travas: a igreja, o usuário e o papel de quem pede, depois a Pessoa. A igreja
+  vem primeiro, como na exclusão de uma igreja; o resto segue Responsabilidades.
+  Duas decisões sobre a mesma pessoa se enfileiram na trava da Pessoa; quem
+  esperou e encontra uma decisão nova recebe 409 em vez de gravar às cegas.
 - O texto do motivo não vai para log, mensagem de erro nem exceção encadeada.
 """
 from __future__ import annotations

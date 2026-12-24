@@ -537,3 +537,28 @@ def test_excluir_a_igreja_leva_as_decisoes_e_poupa_as_outras(lab, http):  # noqa
         conta = conn.execute(text("select igreja_id from app_users where id = :u"),
                              {"u": str(saindo["admin"]["id"])}).one()
     assert conta[0] is None
+
+
+def test_a_exclusao_espera_o_registro_que_ja_comecou(lab, http):  # noqa: F811
+    """As duas começam pela igreja. Se o registro só a tocasse na gravação, as
+    travas se cruzariam ali, e o erro faria o próprio PostgreSQL anotar no log
+    dele o comando com o motivo."""
+    c = _igreja(lab)
+
+    def excluir() -> bool:
+        with Session(lab["admin"], future=True) as db:
+            db.execute(text("set local deadlock_timeout = '60s'"))  # quem desistiria é o registro
+            excluida = delete_tenant_locally(
+                db, c["igreja"], TenantDeletionActor(None, "teste@example.invalid")
+            ).deleted_now
+            db.commit()
+            return excluida
+
+    with _segurando(lab, TRAVA_PESSOA, p=c["pessoa"]) as vez:
+        registro, exclusao = _em_fila(
+            lab, lambda: _registrar(http, c["pastor"], c["pessoa"]), excluir
+        )
+        vez.release()
+        assert registro.outcome().status_code == 201, registro.result.text
+        assert exclusao.outcome() is True
+    assert _contagem(lab, c["pessoa"]) == (0, 0)
