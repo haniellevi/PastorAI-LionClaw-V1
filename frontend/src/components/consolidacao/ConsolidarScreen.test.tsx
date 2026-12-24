@@ -17,6 +17,8 @@ const auth = vi.hoisted(() => ({
   expireSession: vi.fn(),
 }));
 vi.mock("@/lib/auth-context", () => ({ useAuth: () => auth }));
+const estado = vi.hoisted(() => ({ escondidas: new Set<string>() }));
+vi.mock("@/lib/hidden-features", () => ({ isHidden: (parte: string) => estado.escondidas.has(parte) }));
 
 const { ConsolidarScreen } = await import("./ConsolidarScreen");
 const { ConsolIndividualScreen } = await import("./ConsolIndividualScreen");
@@ -40,8 +42,11 @@ const pessoas = [
   pessoa("caio", "Caio Fictício"), // o servidor não informou a consolidação
   pessoa("davi", "Davi Fictício"), // responsável fora da lista da equipe
 ];
+/** Seis: o bloco da Universidade da Vida só mostrava as cinco primeiras. */
+const concluidas = Array.from({ length: 6 }, (_, i): Contact => ({
+  ...pessoa(`concluida-${i + 1}`, `Concluída Fictícia ${i + 1}`), acompanhamento: "consolidado",
+}));
 const rotas: Record<string, unknown> = {
-  "/pipeline": lista(pessoas),
   "/consolidacao/convites": {
     items: [trilha("ana", "conta-1"), trilha("bia", null), trilha("davi", "conta-desativada")],
     nextCursor: null,
@@ -62,12 +67,16 @@ const rotas: Record<string, unknown> = {
 let container: HTMLDivElement;
 let root: Root;
 let equipeFalha: boolean;
+let noConsolidar: Contact[];
 
 beforeEach(() => {
   equipeFalha = false;
+  noConsolidar = pessoas;
+  estado.escondidas = new Set(["universidadeVida"]);
   vi.stubGlobal("fetch", vi.fn(async (url: string) => {
     const path = new URL(url, "http://api.invalid").pathname;
     if (equipeFalha && path === "/team/lookup") return Response.json({}, { status: 500 });
+    if (path === "/pipeline") return Response.json(lista(noConsolidar));
     return Response.json(rotas[path] ?? lista([]));
   }));
   container = document.createElement("div");
@@ -89,6 +98,9 @@ const espera = (verifica: () => void) =>
 const render = (tela: ReactElement) => act(async () => { root.render(tela); });
 const linha = (seletor: string, nome: string) =>
   [...container.querySelectorAll(`.people-work-list ${seletor}`)].find((el) => el.textContent?.includes(nome))?.textContent ?? "";
+const nomesConcluidos = () => [...container.querySelectorAll(".people-table tbody .nm")].map((el) => el.textContent);
+const blocoUv = () => [...container.querySelectorAll("details")]
+  .find((el) => el.querySelector("summary")?.textContent === "Universidade da Vida: disponibilidade");
 const janela = () => document.querySelector('[role="dialog"]')!;
 const clica = (dentro: ParentNode, texto: string) => act(async () => {
   [...dentro.querySelectorAll("button")].find((el) => el.textContent?.includes(texto))!.click();
@@ -165,4 +177,22 @@ it("decisão de quem já participa de célula: o aviso diz que falta convidar al
     const aviso = container.querySelector(".toast")?.textContent;
     expect(aviso).toBe("Decisão registrada, sem responsável. Convide alguém em Aceite da fonovisita.");
   });
+});
+
+it("Universidade da Vida escondida: o bloco some e quem concluiu continua em Consolidação concluída", async () => {
+  noConsolidar = [...pessoas, ...concluidas];
+  await render(<ConsolidarScreen />);
+  await espera(() => expect(nomesConcluidos()).toEqual(concluidas.map((p) => p.nome)));
+  expect(blocoUv()).toBeUndefined();
+  expect(container.textContent).not.toContain("Universidade da Vida");
+  expect(container.textContent).not.toContain("Abrir turma da UV");
+});
+
+it("Universidade da Vida de volta: o bloco reaparece, com as pessoas e o botão", async () => {
+  estado.escondidas.clear();
+  noConsolidar = [...pessoas, ...concluidas];
+  await render(<ConsolidarScreen />);
+  await espera(() => expect(blocoUv()?.querySelectorAll(".list-row")).toHaveLength(5));
+  expect(blocoUv()!.textContent).toContain("Abrir turma da UV");
+  expect(nomesConcluidos()).toHaveLength(6);
 });

@@ -5,8 +5,9 @@
  *
  * Área RESTRITA: só abre para CONSOLIDATION_ROLES (admin · pastor · lider_consol);
  * os demais papéis veem o access-denied. Reúne a fila de consolidação individual
- * (com deadline-badge de 24h nos visitantes), a prévia da próxima Universidade da
- * Vida (botão locked-em-breve) e a base 100% consolidada com filtros.
+ * (com deadline-badge de 24h nos visitantes) e a base 100% consolidada com filtros.
+ * A prévia da próxima Universidade da Vida (botão locked-em-breve) fica escondida
+ * junto com a aba dela: `universidadeVida`, em lib/hidden-features.ts.
  *
  * Lançar decisão abre o decision-modal (célula/visitante). Ver progresso abre o
  * track-modal da trilha individual.
@@ -20,6 +21,7 @@ import { canConsolidate, derivedStages, etapaLabel, mergeStages, nextMandatory }
 import type { Contact } from "@/lib/contacts-api";
 import { computeDeadline } from "@/lib/deadline";
 import { initials } from "@/lib/g12-api";
+import { isHidden } from "@/lib/hidden-features";
 import { Icon, type IconKey } from "@/lib/icons";
 
 import { AssignmentPanel } from "./AssignmentPanel";
@@ -309,7 +311,7 @@ export function ConsolidarScreen() {
 
         <p className="people-meta">Contagens das pessoas carregadas dentro do seu acesso atual.</p>
       </details> : null}
-      <details className="people-disclosure people-overview">
+      {isHidden("universidadeVida") ? null : <details className="people-disclosure people-overview">
         <summary>Universidade da Vida: disponibilidade</summary>
           <div className="people-module-info">
             <div className="panel-title">
@@ -355,7 +357,7 @@ export function ConsolidarScreen() {
               </button>
             </div>
           </div>
-      </details>
+      </details>}
 
       {c.decisionOpen ? (
         <DecisionModal

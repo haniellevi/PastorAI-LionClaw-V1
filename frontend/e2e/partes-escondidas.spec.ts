@@ -1,5 +1,6 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 
+import type { Contact } from "../src/lib/contacts-api";
 import { HIDDEN_FEATURES } from "../src/lib/hidden-features";
 import {
   API_URL,
@@ -8,17 +9,31 @@ import {
   armBrowserSafety,
   expectCleanBrowser,
   expectDashboardContextReady,
+  loginThroughUi,
   resetHarness,
 } from "./support/helpers";
 
 /**
- * O painel como ele sai do build: aqui nada é aberto à força. Quando uma aba voltar em
+ * O painel como ele sai do build: aqui nada é aberto à força. Quando uma parte voltar em
  * src/lib/hidden-features.ts, o teste dela deixa de rodar sozinho.
  */
 const ABAS = [
   { parte: "universidadeVida", tela: "universidade-vida", nome: "Universidade da Vida", modulo: "consolidar", vistas: "Vistas do módulo Consolidar" },
   { parte: "capacitacaoDestino", tela: "capacitacao", nome: "Capacitação Destino", modulo: "g12", vistas: "Vistas do módulo Discipular" },
 ] as const;
+
+/** Responde um caminho da API com um corpo inventado. */
+async function simular(page: Page, caminho: string, corpo: unknown) {
+  await page.route(`${API_URL}${caminho}`, (route) => {
+    const preflight = route.request().method() === "OPTIONS";
+    return route.fulfill({
+      status: preflight ? 204 : 200,
+      headers: { "Access-Control-Allow-Origin": APP_URL, "Access-Control-Allow-Headers": "Authorization, Content-Type" },
+      contentType: "application/json",
+      body: preflight ? undefined : JSON.stringify(corpo),
+    });
+  });
+}
 
 test.beforeEach(async ({ request }) => resetHarness(request));
 
@@ -28,12 +43,7 @@ for (const { parte, tela, nome, modulo, vistas } of ABAS) {
       test.skip(!HIDDEN_FEATURES[parte], "A aba voltou ao painel.");
       await page.setViewportSize({ width, height: 900 });
       const safety = await armBrowserSafety(page);
-      await page.route(`${API_URL}/descendencias*`, (route) => route.fulfill({
-        status: route.request().method() === "OPTIONS" ? 204 : 200,
-        headers: { "Access-Control-Allow-Origin": APP_URL, "Access-Control-Allow-Headers": "Authorization, Content-Type" },
-        contentType: "application/json",
-        body: route.request().method() === "OPTIONS" ? undefined : "[]",
-      }));
+      await simular(page, "/descendencias*", []);
 
       // Endereço guardado, aberto antes de entrar.
       await page.goto(`/#${tela}`);
@@ -63,4 +73,28 @@ for (const { parte, tela, nome, modulo, vistas } of ABAS) {
       expectCleanBrowser(safety);
     });
   }
+}
+
+for (const width of [390, 1280]) {
+  test(`Consolidar sem o bloco da Universidade da Vida: quem concluiu continua na lista em ${width}px`, async ({ page }) => {
+    test.skip(!HIDDEN_FEATURES.universidadeVida, "A Universidade da Vida voltou ao painel.");
+    const concluida: Contact = {
+      id: "consolidar-concluida", nome: "Paula Laboratório", telefone: "5500000000000", email: null, genero: null,
+      tipo: "membro", etapa: "consolidar", subetapa: "consolidado", acompanhamento: "consolidado", semInteresse: false,
+      semInteresseMotivo: null, presencasCelula: 0, aceitouJesus: true, celulaId: null, liderId: null,
+      aptoLider: false, liderDeCelula: false, arquivada: false,
+    };
+    await page.setViewportSize({ width, height: 900 });
+    const safety = await armBrowserSafety(page);
+    await simular(page, "/pipeline*", { items: [concluida], page: 1, pageSize: 50, total: 1 });
+    await loginThroughUi(page);
+    await page.evaluate(() => { window.location.hash = "consolidar"; });
+
+    const linha = page.locator(".people-table tbody tr").filter({ hasText: concluida.nome });
+    await expect(linha).toBeVisible();
+    await expect(linha.getByText("Consolidado", { exact: true })).toBeVisible();
+    await expect(page.getByText("Universidade da Vida")).toHaveCount(0);
+    await expect(page.getByText("Abrir turma da UV")).toHaveCount(0);
+    expectCleanBrowser(safety);
+  });
 }

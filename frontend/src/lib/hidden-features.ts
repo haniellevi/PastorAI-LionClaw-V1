@@ -7,7 +7,7 @@
  * Vale para todos os papéis, inclusive o administrador.
  */
 export const HIDDEN_FEATURES = {
-  /** Aba Universidade da Vida, em Consolidar. */
+  /** Aba Universidade da Vida e bloco "Universidade da Vida: disponibilidade", em Consolidar. */
   universidadeVida: true,
   /** Aba Capacitação Destino, em Discipular. */
   capacitacaoDestino: true,
