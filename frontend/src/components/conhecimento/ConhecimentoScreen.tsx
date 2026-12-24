@@ -11,7 +11,7 @@ type Editor = { doc?: Documento; versao?: Versao; conteudo: string; origem: stri
 type Operacao = { path: string; payload: object; criada?: boolean };
 const ACTIONS: Record<string, string> = { editar: 'Criar nova versão', 'enviar-revisao': 'Enviar para revisão', revisar: 'Registrar revisão', publicar: 'Aprovar e publicar', revogar: 'Revogar versão', excluir: 'Excluir documento' };
 const RASCUNHO_RESTRITO = 'só aparece para quem escreveu e para o administrador, até ser enviado para revisão.';
-const NAO_SALVO = 'O rascunho não foi salvo. Seu texto continua no fim da página: copie antes de tocar em Atualizar.';
+const NAO_SALVO = 'O rascunho não foi salvo. Copie seu texto, no fim da página, antes de tocar em qualquer outro botão.';
 const SEM_LEITURA: Record<string, string> = {
   publicada: 'Você não está no público desta versão, por isso não pode ler o texto.',
   substituida: 'Texto substituído por uma versão mais nova. Só o administrador e quem escreveu podem abrir.',
@@ -104,6 +104,11 @@ export function PainelConhecimento({ token, onExpired }: { token: string; onExpi
       let receipt: Recibo;
       try { receipt = await conhecimento<Recibo>(token, operation.path, operation.payload, signal); }
       catch (e) {
+        // Ir direto ao login apagaria o que a pessoa digitou. A sessão dura 8 horas e não se renova com o uso.
+        if (e instanceof SessionExpiredError && operation.criada) {
+          setRetry(null);
+          throw new ApiError(401, 'Sua sessão venceu e o rascunho não foi salvo. Copie seu texto, no fim da página, e só depois toque em Atualizar para entrar de novo.');
+        }
         if (!(e instanceof ApiError) || ![403, 404, 409, 422].includes(e.status)) throw e;
         setRetry(null);
         if (e.status !== 422) {
@@ -174,7 +179,7 @@ export function PainelConhecimento({ token, onExpired }: { token: string; onExpi
     <p>Conversas e mensagens privadas nunca são convertidas em conhecimento oficial. Para publicar, é preciso enviar para revisão. Registrar a revisão é opcional. Só o administrador publica.</p>
     {erro && <p ref={erroRef} tabIndex={-1} className="error-banner" role="alert">{erro}</p>}
     {aviso && <p role="status">{aviso}</p>}
-    {retry && <section className="card card-pad"><p>O resultado ainda não foi confirmado. Repita a mesma operação com segurança para consultar o recibo.</p><button className="btn" disabled={busy} onClick={() => void mutate(retry)}>Repetir operação</button></section>}
+    {retry && <section className="card card-pad"><p>O resultado ainda não foi confirmado. Repita a mesma operação com segurança para consultar o recibo.{retry.criada && ' Não saia desta tela nem recarregue a página: o que você digitou só está aqui.'}</p><button className="btn" disabled={busy} onClick={() => void mutate(retry)}>Repetir operação</button></section>}
     <fieldset disabled={busy || !!retry} className="conhecimento-controls">
       <legend className="sr-only">Consulta e edição</legend>
       <form onSubmit={e => { e.preventDefault(); setResultados(null); setLeitura(null); setBuscaIndisponivel(false); void run(async signal => {
@@ -197,6 +202,7 @@ export function PainelConhecimento({ token, onExpired }: { token: string; onExpi
         {painel.documentos.map(doc => <article key={doc.id} className="card card-pad"><h4>{doc.titulo}</h4><p>{doc.assunto}</p>
           <p>Versão vigente: {(doc.vigente_numero ?? doc.versoes.find(v => v.vigente)?.numero) ? `versão ${doc.vigente_numero ?? doc.versoes.find(v => v.vigente)!.numero}` : 'nenhuma versão disponível para leitura'}</p>
           {doc.pode_excluir && <button className="btn" onClick={() => { rememberFocus(); setEditor(null); setLeitura(null); setTituloConfirmado(''); setConfirmacao({ doc, versao: doc.versoes[0]!, acao: 'excluir' }); }}>Excluir documento</button>}
+          {painel.pode_criar && !doc.versoes.some(v => v.acoes.includes('editar')) && (!doc.vigente_id || doc.versoes.some(v => v.vigente)) && <p>A versão mais recente é de outra pessoa. Para mudar este documento, fale com o administrador.</p>}
           <details><summary>Versões e histórico</summary><ol>{doc.versoes.map(v => <li key={v.id}>
             <p><strong>Versão {v.numero} · {ESTADOS[v.estado] ?? 'Estado indisponível'}{v.vigente ? ' · Vigente' : ''}</strong></p>
             {!publicoOculto(v) && <p>Público-alvo: {publicoTexto(v.publicos)}</p>}<p>Criada em {date(v.criada_em)}{v.revisada_em ? ` · Revisão registrada em ${date(v.revisada_em)}` : ''}{v.publicada_em ? ` · Publicada em ${date(v.publicada_em)}` : ''}</p>

@@ -84,12 +84,15 @@ test('admin cria, envia, revisa, publica, substitui e revoga com público explí
 for (const tela of [{ nome: 'computador', width: 1366, height: 768 }, { nome: 'celular', width: 390, height: 844 }, { nome: 'celular pequeno', width: 360, height: 640 }]) {
   test(`${tela.nome}: motivo de não salvar fica à vista e nada do que foi digitado some`, async ({ page }) => {
     const safety = await armBrowserSafety(page);
-    const falhas = ['sem rede', 'outra pessoa salvou antes'];
+    const falhas = ['sem rede', 'outra pessoa salvou antes', 'sessão vencida'];
     await page.route(`${API_URL}/conhecimento/**`, async route => {
+      const recusa = (status: number, detail: string) => route.fulfill({ status, headers: cors, contentType: 'application/json', body: JSON.stringify({ detail }) });
       if (route.request().method() === 'OPTIONS') { await route.fulfill({ status: 204, headers: cors }); return; }
-      if (route.request().method() === 'GET') { await json(route, { pode_criar: true, responsavel_id: userId, documentos: [] }); return; }
-      if (falhas.shift() === 'sem rede') await route.abort('internetdisconnected');
-      else await route.fulfill({ status: 409, headers: cors, contentType: 'application/json', body: JSON.stringify({ detail: 'A versão mudou; atualize o documento' }) });
+      if (route.request().method() === 'GET' && falhas.length) { await json(route, { pode_criar: true, responsavel_id: userId, documentos: [] }); return; }
+      const falha = falhas.shift();
+      if (falha === 'sem rede') await route.abort('internetdisconnected');
+      else if (falha === 'outra pessoa salvou antes') await recusa(409, 'A versão mudou; atualize o documento');
+      else await recusa(401, 'Sessão inválida ou expirada');
     });
     await loginThroughUi(page);
     await page.setViewportSize({ width: tela.width, height: tela.height });
@@ -110,23 +113,33 @@ for (const tela of [{ nome: 'computador', width: 1366, height: 768 }, { nome: 'c
       await campo.fill(valor);
       await expect(motivo).toHaveCount(0);
     }
-    expect(falhas).toHaveLength(2);
+    expect(falhas).toHaveLength(3);
 
     await salvar.click();
     const alerta = page.locator('.conhecimento-screen').getByRole('alert'); const repetir = page.getByRole('button', { name: 'Repetir operação' });
     await expect(alerta).toHaveText('Falha de conexão. Verifique sua internet e tente novamente.');
     await expect(alerta).toBeFocused(); await expect(alerta).toBeInViewport({ ratio: 1 }); await expect(repetir).toBeInViewport({ ratio: 1 });
+    await expect(page.getByText('Não saia desta tela nem recarregue a página: o que você digitou só está aqui.')).toBeInViewport({ ratio: 1 });
 
+    const nadaSumiu = async () => {
+      await expect(alerta).toBeFocused(); await expect(alerta).toBeInViewport({ ratio: 1 });
+      await expect(page.getByLabel('Título', { exact: true })).toHaveValue('Guia sintético');
+      await expect(page.getByLabel('Assunto', { exact: true })).toHaveValue('Institucional');
+      await expect(origem).toHaveValue('Manual sintético');
+      await expect(texto).toHaveValue('Texto longo digitado.');
+      await expect(page.getByLabel('Pastores', { exact: true })).toBeChecked();
+    };
     await repetir.click();
-    await expect(alerta).toContainText('copie antes de tocar em Atualizar');
-    await expect(alerta).toBeFocused(); await expect(alerta).toBeInViewport({ ratio: 1 });
-    await expect(page.getByLabel('Título', { exact: true })).toHaveValue('Guia sintético');
-    await expect(page.getByLabel('Assunto', { exact: true })).toHaveValue('Institucional');
-    await expect(origem).toHaveValue('Manual sintético');
-    await expect(texto).toHaveValue('Texto longo digitado.');
-    await expect(page.getByLabel('Pastores', { exact: true })).toBeChecked();
-    const esperado = /^Failed to load resource: (net::ERR_INTERNET_DISCONNECTED|the server responded with a status of 409\b)/;
-    expect(safety.consoleErrors.filter(texto => esperado.test(texto))).toHaveLength(2);
+    await expect(alerta).toContainText('Copie seu texto, no fim da página, antes de tocar em qualquer outro botão.');
+    await nadaSumiu();
+
+    await salvar.click();
+    await expect(alerta).toHaveText('Sua sessão venceu e o rascunho não foi salvo. Copie seu texto, no fim da página, e só depois toque em Atualizar para entrar de novo.');
+    await nadaSumiu();
+    await page.getByRole('button', { name: 'Atualizar', exact: true }).click();
+    await expect(page.getByRole('heading', { name: 'Entre na sua igreja' })).toBeVisible();
+    const esperado = /^Failed to load resource: (net::ERR_INTERNET_DISCONNECTED|the server responded with a status of (409|401)\b)/;
+    expect(safety.consoleErrors.filter(texto => esperado.test(texto))).toHaveLength(4);
     expectCleanBrowser({ ...safety, consoleErrors: safety.consoleErrors.filter(texto => !esperado.test(texto)) });
   });
 }
