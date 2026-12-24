@@ -20,6 +20,7 @@ const button = (text: string) => [...host.querySelectorAll('button')].find(b => 
 function change(selector: string, value: string) { const el = host.querySelector<HTMLInputElement>(selector)!; act(() => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(el, value); el.dispatchEvent(new Event('input', { bubbles: true })); }); }
 it('lista histórico e vigência, informa fim exclusivo e usa hoje em São Paulo', async () => {
  await render(); expect(host.textContent).toContain('Vigente'); expect(host.textContent).toContain('primeiro dia sem responsabilidade');
+ expect(host.querySelector('.titles')?.textContent).toContain('A atribuição não concede acesso nem altera papéis. Exceção: em Conhecimento oficial, o pastor responsável pode criar e revisar documentos, e só o administrador define quem é esse pastor.');
  await act(async () => button('Encerrar').click());
  expect(host.querySelector<HTMLInputElement>('#encerrar-fim')!.min).toBe('2026-10-20');
 });

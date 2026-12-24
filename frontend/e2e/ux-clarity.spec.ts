@@ -32,11 +32,11 @@ test("Hoje apresenta ação principal e permite descobrir as demais por teclado"
   await expect(page.getByRole("dialog", { name: "Atribuir responsável" })).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(item.getByRole("button", { name: /Atribuir responsável/ })).toBeFocused();
-  await item.getByRole("button", { name: /Enviar mensagem/ }).click();
-  await expect(page.getByRole("dialog", { name: "Mensagem interna (WhatsApp)" })).toBeVisible();
-  await expect(page.getByLabel("Mensagem", { exact: true })).toBeFocused();
+  await item.getByRole("button", { name: /Registrar anotação interna/ }).click();
+  await expect(page.getByRole("dialog", { name: "Anotação interna" })).toBeVisible();
+  await expect(page.getByLabel("Anotação", { exact: true })).toBeFocused();
   await page.keyboard.press("Escape");
-  await expect(item.getByRole("button", { name: /Enviar mensagem/ })).toBeFocused();
+  await expect(item.getByRole("button", { name: /Registrar anotação interna/ })).toBeFocused();
 
   await expect(page.locator(".dh-support-more")).not.toHaveAttribute("open");
   await page.locator(".dh-support-more > summary").click();

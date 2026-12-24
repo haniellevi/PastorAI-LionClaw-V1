@@ -6,6 +6,7 @@ import {
   fetchRemainingWorkQueuePages,
   fetchWorkQueue,
   fetchWorkQueuePage,
+  sendInternalMessage,
 } from "./dashboard-api";
 
 afterEach(() => {
@@ -180,6 +181,17 @@ describe("fetchWorkQueue", () => {
       message: expect.stringContaining("A primeira página permanece disponível"),
     });
     expect(fetchMock).toHaveBeenCalledTimes(8);
+  });
+});
+
+describe("sendInternalMessage", () => {
+  it("sem explicação do servidor, fala em registrar a anotação e não em envio", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("erro", { status: 500 })));
+
+    await expect(sendInternalMessage("tok-nota", "q1", "Ligar na sexta")).rejects.toMatchObject({
+      status: 500,
+      message: "Não foi possível registrar a anotação.",
+    });
   });
 });
 

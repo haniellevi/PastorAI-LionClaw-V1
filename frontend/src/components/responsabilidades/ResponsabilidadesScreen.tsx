@@ -145,7 +145,7 @@ export function ResponsabilidadesScreen() {
   const escritaAjuda = podeEscrever ? undefined : 'escrita-estado';
   const minEnd = ending ? [hoje, nextDay(ending.inicio)].sort().at(-1) : inicio ? nextDay(inicio) : undefined;
   return <div className="screen administration-ux responsabilidades">
-    <div className="screen-head"><div className="titles"><h1>Responsabilidades</h1><p>Responsáveis por setor, com vigência e histórico. A atribuição não concede acesso nem altera papéis.</p></div>
+    <div className="screen-head"><div className="titles"><h1>Responsabilidades</h1><p>Responsáveis por setor, com vigência e histórico. A atribuição não concede acesso nem altera papéis. Exceção: em Conhecimento oficial, o pastor responsável pode criar e revisar documentos, e só o administrador define quem é esse pastor.</p></div>
       <button ref={newButton} className="btn btn-primary" disabled={saving || !podeEscrever} aria-describedby={escritaAjuda} onClick={() => open('atribuir')}>Nova atribuição</button></div>
     {escrita !== 'habilitada' && <p id="escrita-estado" role="status">{ESCRITA_MENSAGEM[escrita]}{escrita === 'nao_confirmada' && <> <button className="btn" onClick={() => setRecheck(v => v + 1)}>Verificar novamente</button></>}</p>}
     {!retificacao && <p>Retificação de lançamento errado ainda não está disponível nesta tela.</p>}

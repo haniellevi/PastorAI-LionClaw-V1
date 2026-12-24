@@ -26,13 +26,15 @@ export function colecaoIndisponivel(error: unknown): boolean {
   return error instanceof ApiError && error.status === 404;
 }
 export const PUBLICOS: Record<string, string> = {
-  institucional_publico: 'Público institucional (inclui visitantes)', membros: 'Pessoas com vínculo ativo de membro',
+  institucional_publico: 'Público institucional (inclui visitantes)', membros: 'Membros, discípulos, líderes e pastores',
   'papel:admin': 'Administradores', 'papel:pastor': 'Pastores', 'papel:lider_g12': 'Líderes G12',
   'papel:lider_consol': 'Líderes de consolidação', 'papel:lider_celula': 'Líderes de célula',
   'papel:lider_mult': 'Líderes de multiplicação', 'papel:operador': 'Operadores', 'papel:membro': 'Papel de membro',
 };
 export const ESTADOS: Record<string, string> = { rascunho: 'Rascunho', em_revisao: 'Em revisão', publicada: 'Publicada', substituida: 'Substituída', revogada: 'Revogada' };
 export const publicoTexto = (values: string[]) => values.map(v => PUBLICOS[v] ?? 'Público não reconhecido').join('; ') || 'Não definido — publicação bloqueada';
+/** O banco não publica sem público: publicada com lista vazia é o servidor escondendo o público de quem só lê. */
+export const publicoOculto = ({ estado, publicos }: Pick<Versao, 'estado' | 'publicos'>): boolean => estado === 'publicada' && publicos.length === 0;
 
 
 export function appendPainel(previous: Painel | null, next: Painel): Painel {

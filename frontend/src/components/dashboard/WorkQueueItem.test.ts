@@ -5,7 +5,7 @@
  *  - visitante/conectar_celula → principal "Conectar à célula" quando permitido;
  *  - fonovisita → principal "Fonovisita" (semântica intacta — mesmo callback);
  *  - atendimento/relatorio → principal "Assumir";
- *  - Assumir presente em todos os tipos; Mensagem somente quando autorizada;
+ *  - Assumir presente em todos os tipos; Anotação somente quando autorizada;
  *    Atribuir quando permitido;
  *  - assumido → "Assumido" desabilitado; busy → tudo desabilitado.
  *
@@ -91,11 +91,11 @@ afterEach(() => {
 });
 
 describe("WorkQueueItem — ação principal por tipo (Gate 7)", () => {
-  it("visitante/conectar_celula: 'Conectar à célula' primária + Assumir/Atribuir/Mensagem presentes", () => {
+  it("visitante/conectar_celula: 'Conectar à célula' primária + Assumir/Atribuir/Anotação presentes", () => {
     for (const tipo of ["visitante", "conectar_celula"]) {
       render(baseItem({ tipo }));
       const b = buttons();
-      expect([...b.keys()]).toEqual(["Conectar à célula", "Assumir", "Atribuir", "Mensagem"]);
+      expect([...b.keys()]).toEqual(["Conectar à célula", "Assumir", "Atribuir", "Anotação"]);
       expect(b.get("Conectar à célula")!.primary).toBe(true);
       expect(b.get("Assumir")!.primary).toBe(false);
     }
@@ -106,7 +106,7 @@ describe("WorkQueueItem — ação principal por tipo (Gate 7)", () => {
     render(baseItem({ tipo: "visitante" }), { canLinkCell: false, onLinkCell });
 
     const b = buttons();
-    expect([...b.keys()]).toEqual(["Assumir", "Atribuir", "Mensagem"]);
+    expect([...b.keys()]).toEqual(["Assumir", "Atribuir", "Anotação"]);
     expect(b.get("Assumir")!.primary).toBe(true);
     expect(onLinkCell).not.toHaveBeenCalled();
   });
@@ -120,25 +120,25 @@ describe("WorkQueueItem — ação principal por tipo (Gate 7)", () => {
       onAssume,
     });
 
-    expect([...buttons().keys()]).toEqual(["Assumir", "Mensagem"]);
+    expect([...buttons().keys()]).toEqual(["Assumir", "Anotação"]);
     act(() => buttonWithText("Assumir")?.click());
     expect(onAssume).toHaveBeenCalledTimes(1);
     expect(onAssign).not.toHaveBeenCalled();
   });
 
-  it("capacidade de mensagem negada oculta o CTA e mantém o handler inerte", () => {
+  it("capacidade de anotação negada oculta o CTA e mantém o handler inerte", () => {
     const onMessage = vi.fn();
     render(baseItem({ tipo: "atendimento", canMessage: false }), { onMessage });
 
     expect([...buttons().keys()]).toEqual(["Assumir", "Atribuir"]);
-    expect(buttonWithText("Mensagem")).toBeUndefined();
+    expect(buttonWithText("Anotação")).toBeUndefined();
     expect(onMessage).not.toHaveBeenCalled();
   });
 
-  it("fonovisita: 'Fonovisita' primária, sem perder Assumir/Atribuir/Mensagem", () => {
+  it("fonovisita: 'Fonovisita' primária, sem perder Assumir/Atribuir/Anotação", () => {
     render(baseItem({ tipo: "fonovisita" }));
     const b = buttons();
-    expect([...b.keys()]).toEqual(["Fonovisita", "Assumir", "Atribuir", "Mensagem"]);
+    expect([...b.keys()]).toEqual(["Fonovisita", "Assumir", "Atribuir", "Anotação"]);
     expect(b.get("Fonovisita")!.primary).toBe(true);
   });
 
@@ -146,7 +146,7 @@ describe("WorkQueueItem — ação principal por tipo (Gate 7)", () => {
     for (const tipo of ["atendimento", "relatorio"]) {
       render(baseItem({ tipo }));
       const b = buttons();
-      expect([...b.keys()]).toEqual(["Assumir", "Atribuir", "Mensagem"]);
+      expect([...b.keys()]).toEqual(["Assumir", "Atribuir", "Anotação"]);
       expect(b.get("Assumir")!.primary).toBe(true);
     }
   });
@@ -156,7 +156,7 @@ describe("WorkQueueItem — ação principal por tipo (Gate 7)", () => {
     const b = buttons();
     expect(b.get("Assumido")!.disabled).toBe(true);
     expect(b.get("Atribuir")!.disabled).toBe(false);
-    expect(b.get("Mensagem")!.disabled).toBe(false);
+    expect(b.get("Anotação")!.disabled).toBe(false);
   });
 
   it("busy: todas as ações desabilitadas", () => {
@@ -177,8 +177,11 @@ describe("WorkQueueItem — ação principal por tipo (Gate 7)", () => {
     expect(buttonWithText("Atribuir")?.getAttribute("aria-label")).toBe(
       "Atribuir responsável: Atender Ana Souza",
     );
-    expect(buttonWithText("Mensagem")?.getAttribute("aria-label")).toBe(
-      "Enviar mensagem: Atender Ana Souza",
+    expect(buttonWithText("Anotação")?.getAttribute("aria-label")).toBe(
+      "Registrar anotação interna: Atender Ana Souza",
+    );
+    expect(container.querySelector("summary")?.textContent).toBe(
+      "Atribuir ou Registrar anotação: Atender Ana Souza",
     );
   });
 

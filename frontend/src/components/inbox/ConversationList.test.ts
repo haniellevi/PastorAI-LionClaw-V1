@@ -173,6 +173,25 @@ describe("ConversationList — Gate 8", () => {
   });
 });
 
+describe("ConversationList — anotação interna da fila", () => {
+  const previa = (ultimaMensagem: string | null) => {
+    render({ conversations: [conv({ ultimaMensagem })] });
+    return container.querySelector(".snippet")!.textContent;
+  };
+
+  it("a prévia avisa que o último registro é uma anotação", () => {
+    expect(previa("Ana Lima [Pastor]: Ligar na sexta")).toBe("Anotação interna: Ana Lima [Pastor]: Ligar na sexta");
+  });
+
+  it.each<[string, string | null, string]>([
+    ["mensagem comum", "Oi, Bia! O culto é às 19h.", "Oi, Bia! O culto é às 19h."],
+    ["mensagem com colchetes", "Culto [sexta]: às 19h", "Culto [sexta]: às 19h"],
+    ["conversa sem mensagem", null, "Sem mensagens ainda"],
+  ])("não muda a prévia de %s", (_nome, ultimaMensagem, esperado) => {
+    expect(previa(ultimaMensagem)).toBe(esperado);
+  });
+});
+
 it("voltar restaura o foco no item aberto e usa busca se o filtro o removeu", () => {
   render({ selectedId: "c2" });
   render({ selectedId: null });
