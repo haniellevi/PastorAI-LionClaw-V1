@@ -12,7 +12,7 @@ import uuid
 from types import SimpleNamespace
 
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, event
+from sqlalchemy import create_engine, event, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
@@ -171,6 +171,7 @@ def _assert_empty(body: dict) -> None:
     assert body["celulasAtivas"] == 0
     assert body["lideresCelula"] == 0
     assert body["semInteresse"] == 0
+    assert body["relatoriosPendentes"] == 0
     assert set(body["porTipo"]) == set(TIPO_BUCKETS)
     assert all(v == 0 for v in body["porTipo"].values())
     assert all(v == 0 for v in body["porEtapa"].values())
@@ -388,11 +389,40 @@ def _overview_db() -> tuple[Session, Engine, uuid.UUID, uuid.UUID]:
             ),
         ]
     )
+    # As colunas JSONB da reunião não existem no SQLite: tabela só com o que a conta lê.
+    session.execute(
+        text(
+            "CREATE TABLE celula_reuniao (igreja_id TEXT, celula_id TEXT, data DATE, "
+            "hora TEXT, status TEXT, relatorio_status TEXT)"
+        )
+    )
+    session.execute(
+        text(
+            "INSERT INTO celula_reuniao VALUES "
+            "(:igreja, :celula, :data, '19:30', :status, :relatorio)"
+        ),
+        [
+            {
+                "igreja": igreja_id.hex,
+                "celula": celula.hex,
+                "data": data,
+                "status": status,
+                "relatorio": relatorio,
+            }
+            for celula, data, status, relatorio in (
+                (cell_a, "2000-01-05", "planejada", "pendente"),
+                (cell_b, "2000-01-05", "planejada", "enviado"),
+                (cell_b, "2000-01-12", "cancelada", "pendente"),
+                (cell_b, "2999-01-05", "planejada", "pendente"),
+                (inactive_cell, "2000-01-05", "planejada", "pendente"),
+            )
+        ],
+    )
     session.commit()
     return session, engine, leader_id, igreja_id
 
 
-def test_overview_aggregates_preserve_response_with_two_executes() -> None:
+def test_overview_aggregates_preserve_response_with_three_executes() -> None:
     session, engine, _leader_id, igreja_id = _overview_db()
     app_user_id = uuid.uuid4()
     statements: list[str] = []
@@ -418,6 +448,8 @@ def test_overview_aggregates_preserve_response_with_two_executes() -> None:
         "celulasAtivas": 2,
         "lideresCelula": 1,
         "semInteresse": 1,
+        # A Central conta toda reunião da igreja, inclusive de célula inativa.
+        "relatoriosPendentes": 2,
         "porTipo": {
             "contato": 1,
             "visitante": 1,
@@ -434,7 +466,7 @@ def test_overview_aggregates_preserve_response_with_two_executes() -> None:
             "enviar": 2,
         },
     }
-    assert len(statements) == 2
+    assert len(statements) == 3
     session.close()
 
 
@@ -482,7 +514,9 @@ def test_overview_cell_scope_uses_only_active_canonical_memberships() -> None:
     assert result.lideresCelula == 1
     assert result.porTipo["pastor"] == 0
     assert result.porEtapa["enviar"] == 0
-    assert len(statements) == 3
+    # Exclui o relatório da célula inativa.
+    assert result.relatoriosPendentes == 1
+    assert len(statements) == 4
     session.close()
 
 

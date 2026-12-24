@@ -25,6 +25,7 @@ from app.domain.dashboard_overview import (
     has_full_overview,
     normalize_counts,
 )
+from app.services.cell_health_service import count_pending_reports
 
 router = APIRouter(prefix="/dashboard", tags=["dashboard"])
 
@@ -40,6 +41,8 @@ class OverviewOut(BaseModel):
     # célula ativa) — nunca de pessoas.tipo (regra 2026-07-06).
     lideresCelula: int  # noqa: N815
     semInteresse: int  # noqa: N815 - CSIM
+    # A mesma conta do quadro da Central (``relatorios_pendentes``).
+    relatoriosPendentes: int  # noqa: N815
     porTipo: dict[str, int]  # noqa: N815
     porEtapa: dict[str, int]  # noqa: N815
 
@@ -52,6 +55,7 @@ class OverviewOut(BaseModel):
             celulasAtivas=0,
             lideresCelula=0,
             semInteresse=0,
+            relatoriosPendentes=0,
             porTipo=normalize_counts({}, TIPO_BUCKETS),
             porEtapa=normalize_counts({}, ETAPA_BUCKETS),
         )
@@ -71,6 +75,7 @@ def overview(
     full = has_full_overview(current_user.roles)
     person_filter = None
     cell_filter = None
+    pessoa_id = None
     scope = "igreja"
     if not full:
         scope = "celula"
@@ -184,6 +189,9 @@ def overview(
         celulasAtivas=int(cells["ativas"]),
         lideresCelula=int(cells["lideres"]),
         semInteresse=int(pessoa["sem_interesse"]),
+        relatoriosPendentes=count_pending_reports(
+            db, uuid.UUID(current_user.igreja_id), lider_id=pessoa_id
+        ),
         porTipo=por_tipo,
         porEtapa=por_etapa,
     )

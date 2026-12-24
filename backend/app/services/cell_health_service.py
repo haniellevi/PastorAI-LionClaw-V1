@@ -44,7 +44,7 @@ from app.domain.cell_report_snapshot import (
     has_cell_report_snapshot_schema_marker,
     validate_cell_report_snapshot_v2,
 )
-from app.domain.cell_meetings_schedule import meeting_has_passed
+from app.domain.cell_meetings_schedule import meeting_has_passed, now_in_sao_paulo
 
 # Cores dos sinais (bolinhas) por reunião.
 COR_VERDE = "verde"
@@ -84,6 +84,36 @@ class CellHealth:
     sinais: list[HealthSignal] = field(default_factory=list)
     vermelhos: int = 0
     alertas: int = 0
+
+
+# ---------------------------------------------------------------------------
+# Relatórios pendentes (quadro da Central e resumo do Hoje)
+# ---------------------------------------------------------------------------
+def count_pending_reports(
+    db: Session,
+    igreja_id: uuid.UUID,
+    *,
+    lider_id: uuid.UUID | None = None,
+    now: dt.datetime | None = None,
+) -> int:
+    """Reuniões passadas, não canceladas, com relatório não enviado.
+
+    Sem ``lider_id``, a igreja inteira; com ele, só as células ativas da pessoa.
+    """
+    query = select(CelulaReuniao.data, CelulaReuniao.hora).where(
+        CelulaReuniao.igreja_id == igreja_id,
+        CelulaReuniao.status != STATUS_CANCELADA,
+        CelulaReuniao.relatorio_status != RELATORIO_ENVIADO,
+        CelulaReuniao.data <= now_in_sao_paulo(now).date(),
+    )
+    if lider_id is not None:
+        query = query.join(Celula, Celula.id == CelulaReuniao.celula_id).where(
+            Celula.ativo.is_(True), Celula.lider_id == lider_id
+        )
+    return sum(
+        meeting_has_passed(data=data, hora=hora, now=now)
+        for data, hora in db.execute(query).all()
+    )
 
 
 # ---------------------------------------------------------------------------

@@ -10,6 +10,7 @@ exclusão de canceladas e a ordenação (vermelhos DESC, alertas DESC, nome ASC)
 
 from __future__ import annotations
 
+import datetime as dt
 import uuid
 from decimal import Decimal
 
@@ -28,6 +29,7 @@ from app.services.cell_health_service import (
     STATUS_SEM_DADOS,
     compute_cell_health,
     compute_cells_health,
+    count_pending_reports,
 )
 from tests.cell_backend_fakes import (
     CELL,
@@ -54,6 +56,19 @@ def _session(**kwargs) -> CellSession:
     kwargs.setdefault("app_user", make_app_user())
     kwargs.setdefault("roles", ["pastor"])
     return CellSession(**kwargs)
+
+
+# ===========================================================================
+# Relatórios pendentes
+# ===========================================================================
+def test_meeting_of_today_only_owes_a_report_after_its_time() -> None:
+    today = dt.date(2026, 9, 10)
+    session = _session(reunioes=[
+        make_reuniao(reuniao_id=f"r-{hora}", data=today, hora=hora)
+        for hora in ("09:00", "20:00", None)
+    ])
+    noon = dt.datetime(2026, 9, 10, 15, 0, tzinfo=dt.timezone.utc)  # 12h em São Paulo
+    assert count_pending_reports(session, _IGREJA, now=noon) == 1
 
 
 # ===========================================================================

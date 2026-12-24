@@ -14,6 +14,9 @@ Dispatch is idempotent: each (item, stage) emits exactly one charge/escalation,
 deduped via an `agent_conversation_logs` event whose name embeds the item id (so
 the dedupe key is never altered by payload masking).
 
+Before scanning, every run closes the coordination items whose origin is already
+settled (`close_finished_escalations`), whichever path settled it.
+
 The engine reads prazos written by the routers/triggers (sprint-004/005) and
 sends through the official number (sprint-006); the deadline math lives in
 `app.domain.sla`. It is a separate channel from the panel assistant and the
@@ -24,11 +27,12 @@ from __future__ import annotations
 
 import datetime as dt
 import logging
+import re
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from sqlalchemy import select
+from sqlalchemy import ColumnElement, and_, or_, select
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
@@ -39,6 +43,7 @@ from app.db.models import (
     AgentConversationLog,
     AppUser,
     Consolidacao,
+    ConsolidacaoEtapa,
     Pessoa,
     UserRole,
     WhatsappConnection,
@@ -63,6 +68,12 @@ OPEN_WORK_QUEUE_STATUSES: frozenset[str] = frozenset({"aberto", "assumido"})
 # pastoral coordination contact, so it is not targeted here.
 COORDINATION_ROLES: frozenset[str] = frozenset({"pastor", "lider_g12"})
 
+# Fim do contexto de um "Escalonamento SLA": de onde ele nasceu
+# (ver ``SlaEngine._open_coordination_item``).
+_ESCALATION_ORIGIN = re.compile(
+    r"^SLA .*\((work_queue|consolidacao):([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\)$"
+)
+
 
 @dataclass(frozen=True)
 class SlaBreach:
@@ -80,6 +91,87 @@ class SlaBreach:
 
 def _now() -> dt.datetime:
     return dt.datetime.now(dt.timezone.utc)
+
+
+def _connection_pending() -> ColumnElement[bool]:
+    """Filtro de ``Consolidacao``: ainda falta ligar a pessoa a uma célula.
+
+    A decisão de visitante abre a consolidação e, junto, a pendência
+    ``conectar_celula``. A espera acaba com a etapa confirmada ou com essa pendência
+    resolvida, mesmo que o resto da consolidação continue aberto.
+    """
+    return and_(
+        Consolidacao.concluida.is_(False),
+        # W3.2A: uma consolidação ABANDONADA (Pessoa arquivada) não é mais "aberta"
+        # — não pode ser cobrada/escalonada por WhatsApp (revisão externa PR#163).
+        Consolidacao.abandonada_em.is_(None),
+        Consolidacao.prazo_conexao.is_not(None),
+        ~select(ConsolidacaoEtapa.id)
+        .where(
+            ConsolidacaoEtapa.consolidacao_id == Consolidacao.id,
+            ConsolidacaoEtapa.etapa == "conectou_celula",
+            ConsolidacaoEtapa.concluida.is_(True),
+        )
+        .exists(),
+        ~select(WorkQueueItem.id)
+        .where(
+            WorkQueueItem.igreja_id == Consolidacao.igreja_id,
+            WorkQueueItem.pessoa_id == Consolidacao.pessoa_id,
+            WorkQueueItem.tipo == "conectar_celula",
+            WorkQueueItem.status == "resolvido",
+            WorkQueueItem.created_at >= Consolidacao.created_at,
+        )
+        .exists(),
+    )
+
+
+def close_finished_escalations(session: Session, igreja_id: uuid.UUID) -> int:
+    """Fecha o "Escalonamento SLA" cuja pendência de origem já acabou.
+
+    Vale para qualquer caminho que a tenha encerrado e para a origem que não existe
+    mais. O aviso não renasce: o marcador de ``_coordination_item_event_name`` é
+    permanente. Quem chama faz o commit.
+    """
+    aberto = or_(
+        WorkQueueItem.status.is_(None),
+        WorkQueueItem.status.in_(OPEN_WORK_QUEUE_STATUSES),
+    )
+    fila = session.execute(
+        select(WorkQueueItem)
+        .where(
+            WorkQueueItem.igreja_id == igreja_id,
+            WorkQueueItem.tipo == "atendimento",
+            WorkQueueItem.contexto.like("SLA %"),
+            aberto,
+        )
+        .order_by(WorkQueueItem.id)
+    ).scalars().all()
+    avisos = [
+        (origem[1], uuid.UUID(origem[2]), item)
+        for item in fila
+        if (origem := _ESCALATION_ORIGIN.match(item.contexto or ""))
+    ]
+    if not avisos:
+        return 0
+
+    def pendentes(model, condicao) -> set[uuid.UUID]:
+        origens = [origem_id for _, origem_id, _ in avisos]
+        return set(
+            session.execute(
+                select(model.id).where(
+                    model.igreja_id == igreja_id, model.id.in_(origens), condicao
+                )
+            ).scalars().all()
+        )
+
+    abertas = {
+        "work_queue": pendentes(WorkQueueItem, aberto),
+        "consolidacao": pendentes(Consolidacao, _connection_pending()),
+    }
+    encerrados = [item for source, origem_id, item in avisos if origem_id not in abertas[source]]
+    for item in encerrados:
+        item.status = "resolvido"
+    return len(encerrados)
 
 
 def scan_breaches(
@@ -120,14 +212,9 @@ def scan_breaches(
         )
 
     # --- consolidacoes with an open 24h connection deadline -----------------
-    # W3.2A: uma consolidação ABANDONADA (Pessoa arquivada) não é mais "aberta"
-    # — não pode ser cobrada/escalonada por WhatsApp (revisão externa PR#163).
     consolidacoes = session.execute(
         select(Consolidacao).where(
-            Consolidacao.igreja_id == igreja_id,
-            Consolidacao.concluida.is_(False),
-            Consolidacao.abandonada_em.is_(None),
-            Consolidacao.prazo_conexao.is_not(None),
+            Consolidacao.igreja_id == igreja_id, _connection_pending()
         )
     ).scalars().all()
     policy_conn = SLA_POLICIES[SLA_CONNECTION]
@@ -284,6 +371,10 @@ class SlaEngine:
     ) -> list[SlaBreach]:
         """Scan + dispatch for one igreja, returning the breaches handled."""
         now = now or _now()
+        # Antes de tudo e com commit próprio: o rollback de uma reserva perdida em
+        # ``_dispatch`` desfaria o fechamento.
+        if close_finished_escalations(session, igreja_id):
+            session.commit()
         instance = _instance(session, igreja_id)
         breaches = scan_breaches(session, igreja_id, now)
         if progress_callback is not None:
