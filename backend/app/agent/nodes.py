@@ -413,8 +413,8 @@ def report_capture_node(
 
     Aggregate decision counts do not identify the people who made each
     decision. Persisting one against the report sender would corrupt pastoral
-    data, so this node records only the summary event and asks for human
-    confirmation of individual decisions.
+    data, so this node records only the summary event, and the reply says that
+    nothing was saved and where the report is done.
     """
     _trusted(state, runtime)
     texto = state.get("texto") or ""
@@ -434,11 +434,8 @@ def report_capture_node(
     return {
         "route": ROUTE_REPORT,
         "response": (
-            "Relatório recebido! Resumo informado: "
-            f"{report.presentes or 0} presentes, "
-            f"{report.visitantes or 0} visitantes, "
-            f"{report.decisoes or 0} decisões. "
-            "As decisões individuais precisam de confirmação humana antes do registro."
+            "Por aqui ainda não dá para gravar o relatório da célula. "
+            "Ele é feito no painel, em Minha Célula."
         ),
         "turn_effects": effects,
     }

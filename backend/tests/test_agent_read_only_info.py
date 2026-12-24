@@ -134,6 +134,26 @@ def test_public_marker_format_controls_are_removed_before_closing_detection(
         "quando e o culto",
         "QUE HORAS COMEÇA O CULTO?!",
         "Quando é o culto...",
+        "horários dos cultos",
+        "horário dos cultos",
+        "Quais são os horários dos cultos?",
+        "qual o horário do culto de domingo?",
+        "tem culto domingo?",
+        "Domingo tem culto?",
+        "Tem culto hoje à noite?",
+        "Bom dia! Vai ter culto na quarta-feira às 20h?",
+        "Boa noite, tem culto hoje",
+        "tem cultos aos sábados?",
+        "Tem culto aí na igreja hoje?",
+        "que dia tem culto?",
+        "Que dia é o culto",
+        "Em quais dias tem culto?",
+        "quais são os dias de culto?",
+        "Qual o dia do culto?",
+        "quando tem culto?",
+        "Quando são os cultos",
+        "A que horas tem culto domingo?",
+        "que horas começam os cultos?",
     ),
 )
 def test_natural_cult_questions_always_return_registered_or_absent_hours(
@@ -149,6 +169,35 @@ def test_natural_cult_questions_always_return_registered_or_absent_hours(
         "Não encontrei o horário de culto nas informações públicas configuradas "
         "pela igreja."
     )
+
+
+@pytest.mark.parametrize(
+    "message",
+    (
+        "Gostei muito do culto de domingo",
+        "Que culto abençoado!",
+        "Hoje tem culto",
+        "hoje tem culto e eu não vou conseguir ir",
+        "Domingo tem culto, vou levar minha mãe",
+        "Tem culto que marca a gente",
+        "tem culto que eu perco por causa do trabalho, você pode orar por mim?",
+        "Fui ao culto. Tem como falar com o pastor?",
+        "quando tem culto eu fico com as crianças",
+        "Que dia abençoado foi o culto!",
+        "que dia de culto maravilhoso",
+        "Trabalho no horário do culto",
+        "Nos horários dos cultos eu estou na escala",
+        "Aceitei Jesus no culto, que dia feliz",
+        # Com duas leituras possíveis por palavra, esta conferência não terminaria.
+        "tem culto" + " a" * 60 + " que marca",
+    ),
+)
+def test_message_that_only_mentions_the_service_goes_to_the_normal_agent(
+    message: str,
+) -> None:
+    configured = _public_info(horarios_culto="Domingo, 19:00")
+
+    assert resolve_public_info_reply(message, configured) is None
 
 
 def test_resolver_uses_only_structured_public_profile_data() -> None:

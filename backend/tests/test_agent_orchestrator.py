@@ -154,9 +154,17 @@ def test_aggregate_report_decision_emits_no_individual_tool_call() -> None:
         c["ferramenta"] for c in final["turn_effects"]["tool_calls"]
     ]
     assert "registrar_decisao" not in names
-    assert "Relatório recebido" in final["response"]
-    assert "confirmação humana" in final["response"]
-    assert "Registrei" not in final["response"]
+
+
+def test_report_reply_says_it_is_not_saved_here_and_where_to_do_it() -> None:
+    final = _turn(
+        _state(texto="Relatório: 10 presentes, 2 visitantes, 1 decisão"),
+        _context(roles=frozenset({"pastor"})),
+    )
+    assert final["response"] == (
+        "Por aqui ainda não dá para gravar o relatório da célula. "
+        "Ele é feito no painel, em Minha Célula."
+    )
 
 
 def test_report_decision_from_non_ministerial_emits_no_tool() -> None:
