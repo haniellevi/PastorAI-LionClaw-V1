@@ -3,7 +3,8 @@
 /**
  * US-14 — minhas solicitações (líder). Lista as solicitações do próprio líder com
  * status e a observação da Central (quando houver). Ações do autor:
- *   • Reenviar — apenas em 'ajuste_solicitado' (resubmitRequest);
+ *   • Reenviar — apenas em 'ajuste_solicitado' (resubmitRequest), e só se o formulário
+ *     do pedido estiver à mostra;
  *   • Cancelar — em 'aguardando' ou 'ajuste_solicitado' (toast "Solicitação cancelada.").
  * Auto-carrega e recarrega quando `reloadToken` muda (ex.: após criar solicitação).
  * Estados: loading (skeleton) · empty · erro (retry).
@@ -16,6 +17,7 @@ import { Button } from "@/components/ui/Button";
 import { StatusPill, type PillTone } from "@/components/dashboard/StatusPill";
 import { Icon } from "@/lib/icons";
 import { ApiError } from "@/lib/dashboard-api";
+import { isHidden, type HiddenFeature } from "@/lib/hidden-features";
 import {
   listRequests,
   cancelRequest,
@@ -47,6 +49,17 @@ const STATUS_META: Record<string, { label: string; tone: PillTone }> = {
 };
 
 const OPEN_STATES = new Set(["aguardando", "ajuste_solicitado"]);
+
+/** Pedidos que o Reenviar refaz num formulário próprio. Escondido o formulário, o botão some. */
+const FORM_FEATURE: Partial<Record<string, HiddenFeature>> = {
+  nomear_lider: "pedidoNomearLider",
+  abrir_celula: "pedidoAbrirCelula",
+};
+
+function formHidden(tipo: string): boolean {
+  const feature = FORM_FEATURE[tipo];
+  return feature !== undefined && isHidden(feature);
+}
 
 function typeLabel(tipo: string): string {
   return TYPE_LABELS[tipo] ?? tipo;
@@ -179,7 +192,7 @@ export function MyRequestsList({
           {items.map((req) => {
             const meta = statusMeta(req.status);
             const canCancel = OPEN_STATES.has(req.status);
-            const canResubmit = req.status === "ajuste_solicitado";
+            const canResubmit = req.status === "ajuste_solicitado" && !formHidden(req.tipo);
             const rowBusy = pendingId === req.id;
             return (
               <div className="req-item" key={req.id}>

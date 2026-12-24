@@ -1,0 +1,56 @@
+// @vitest-environment jsdom
+/** Área Solicitações do líder: o pedido de nomear líder some quando escondido; o resto fica. */
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+
+const estado = vi.hoisted(() => ({ escondidas: new Set<string>(), expire: vi.fn() }));
+vi.mock("@/lib/hidden-features", () => ({ isHidden: (parte: string) => estado.escondidas.has(parte) }));
+vi.mock("@/lib/auth-context", () => ({ useAuth: () => ({ token: "fake", expireSession: estado.expire }) }));
+vi.mock("@/lib/cells-api", () => ({
+  getMyLedCells: async () => [{ id: "c1", nome: "Célula sintética" }],
+  getNextMeeting: async () => ({ meeting: null }),
+  getCellMembers: async () => ({ members: [] }),
+  listReunioes: async () => [],
+  fetchCellDetail: async () => ({ nome: "Célula sintética", diaReuniao: null, horario: null, coberturaEspiritual: null }),
+}));
+vi.mock("../enviar/NomeacaoForm", () => ({ NomeacaoForm: () => <p>Formulário de nomeação</p> }));
+vi.mock("./MyRequestsList", () => ({ MyRequestsList: () => <p>Lista dos meus pedidos</p> }));
+
+import { MinhaCelulaLider } from "./MinhaCelulaLider";
+
+globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+let container: HTMLDivElement;
+let root: Root;
+
+async function abrirArea(nome: string): Promise<string> {
+  const aba = [...container.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find((item) => item.textContent === nome)!;
+  await act(async () => aba.click());
+  return container.querySelector('[role="tabpanel"]')!.textContent ?? "";
+}
+
+beforeEach(async () => {
+  estado.escondidas.clear();
+  container = document.createElement("div");
+  document.body.appendChild(container);
+  root = createRoot(container);
+});
+afterEach(() => {
+  act(() => root.unmount());
+  container.remove();
+});
+
+it("escondido: Solicitações mostra só os pedidos do líder, e multiplicação continua em Dados da célula", async () => {
+  estado.escondidas.add("pedidoNomearLider");
+  await act(async () => root.render(<MinhaCelulaLider />));
+  expect(await abrirArea("Solicitações")).toBe("Lista dos meus pedidos");
+  const dados = await abrirArea("Dados da célula");
+  for (const pedido of ["Alterar dia", "Alterar horário", "Alterar endereço", "Alterar anfitrião", "Alterar auxiliar", "Solicitar multiplicação"]) {
+    expect(dados).toContain(pedido);
+  }
+});
+
+it("devolvido: o formulário volta à área Solicitações", async () => {
+  await act(async () => root.render(<MinhaCelulaLider />));
+  expect(await abrirArea("Solicitações")).toBe("Formulário de nomeaçãoLista dos meus pedidos");
+});

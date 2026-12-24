@@ -1,6 +1,7 @@
 'use client';
 import { useEffect, useRef, useState } from 'react';
 import { SessionExpiredError } from '@/lib/api';
+import { isHidden } from '@/lib/hidden-features';
 import { getEnviarPessoas, getEnviarHistorico, type EnviarColecao, type EnviarPessoa, type EnviarHistorico, type EnviarPage } from '@/lib/enviar-api';
 
 type View = 'pendentes' | 'aptos' | 'historico';
@@ -45,6 +46,8 @@ export function EnviarPanorama({ token, onExpired, canDecide, reloadToken = 0, o
     }).finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
   }, [token, q, page, view, reload, reloadToken, onExpired]);
+  // O atalho cita só os pedidos à mostra e some quando os dois estão escondidos.
+  const pedidos = [isHidden('pedidoNomearLider') ? '' : 'nomeação', isHidden('pedidoAbrirCelula') ? '' : 'abertura'].filter(Boolean).join(' ou ');
   return <section className="card card-pad" aria-label="Pessoas e histórico de Enviar">
     <h3>Pessoas e histórico</h3>
     <p>A avaliação de aptidão não nomeia líderes. Legados preservam sua situação; formação pendente exige conferência pastoral.</p>
@@ -58,7 +61,7 @@ export function EnviarPanorama({ token, onExpired, canDecide, reloadToken = 0, o
       <button className="btn" type="submit">Buscar</button>
     </form>}
     <nav aria-label="Ações de Enviar" className="actions">
-      <a href="#enviar" onClick={event => { event.preventDefault(); const target = document.getElementById("enviar-pedidos"); target?.scrollIntoView({ block: "start" }); target?.focus({ preventScroll: true }); }}>Iniciar nomeação ou abertura</a>
+      {pedidos ? <a href="#enviar" onClick={event => { event.preventDefault(); const target = document.getElementById("enviar-pedidos"); target?.scrollIntoView({ block: "start" }); target?.focus({ preventScroll: true }); }}>Iniciar {pedidos}</a> : null}
       <a href="#minha-celula">Solicitar multiplicação em Minha Célula</a>
       {canDecide ? <a href="#central-celula">Decidir na Central de Célula</a> : null}
     </nav>
@@ -82,5 +85,6 @@ export function EnviarPanorama({ token, onExpired, canDecide, reloadToken = 0, o
         <button type="button" className="btn" disabled={page * data.page_size >= data.total} onClick={() => setPage(n => n + 1)}>Próxima página</button>
       </div>
     </> : null}
+    {unavailable && isHidden('pedidoNomearLider') ? <p>A decisão sobre liderança fica na ficha da pessoa, com o administrador.</p> : null}
   </section>;
 }

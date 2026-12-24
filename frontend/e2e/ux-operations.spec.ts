@@ -10,7 +10,7 @@ import type { MeResult } from "../src/lib/api";
 import type { Contact, ContactDetail } from "../src/lib/contacts-api";
 import type { Page as ApiPage, TeamMember } from "../src/lib/dashboard-api";
 import type { PermissionMatrix } from "../src/lib/permissions";
-import { API_URL, APP_URL, armBrowserSafety, expectCleanBrowser, loginThroughUi, resetHarness } from "./support/helpers";
+import { API_URL, APP_URL, armBrowserSafety, expectCleanBrowser, loginThroughUi, resetHarness, showHiddenFeatures } from "./support/helpers";
 
 const cell: CellSummary = { id: "ops-cell-A", nome: "Célula de exemplo com nome longo para encontrar e acompanhar", liderId: "ops-leader", diaReuniao: "Quarta-feira", horario: "19:30", coberturaEspiritual: "Cobertura de exemplo", ativo: true };
 const otherCell: CellSummary = { ...cell, id: "ops-cell-B", nome: "Célula de exemplo B" };
@@ -406,6 +406,7 @@ test("falha de leitura não vira conclusão de ausência de relatório ou multip
 
 test("Enviar (contrato futuro 200) consulta aptos, pendências e histórico sem efetuar decisões", async ({ page }) => {
   const safety = await armBrowserSafety(page);
+  await showHiddenFeatures(page);
   await loginThroughUi(page);
   const fixture = await fixtures(page);
   const queries: string[] = [];

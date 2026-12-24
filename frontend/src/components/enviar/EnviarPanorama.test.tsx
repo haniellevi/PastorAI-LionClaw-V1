@@ -5,10 +5,13 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { EnviarPanorama } from './EnviarPanorama';
 import { ApiError } from '@/lib/dashboard-api';
 const mocks=vi.hoisted(()=>({people:vi.fn(),history:vi.fn()}));
+/** Partes escondidas neste teste. Vazio = todas à mostra. */
+const escondidas=vi.hoisted(()=>new Set<string>());
+vi.mock('@/lib/hidden-features',()=>({isHidden:(parte:string)=>escondidas.has(parte)}));
 vi.mock('@/lib/enviar-api',()=>({getEnviarPessoas:mocks.people,getEnviarHistorico:mocks.history}));
 globalThis.IS_REACT_ACT_ENVIRONMENT=true;
 let cleanup=()=>{};
-afterEach(()=>{cleanup();vi.resetAllMocks()});
+afterEach(()=>{cleanup();vi.resetAllMocks();escondidas.clear()});
 type Props=Partial<Parameters<typeof EnviarPanorama>[0]>;
 const expired=()=>{};
 async function render(canDecide=true,props:Props={}){
@@ -151,4 +154,35 @@ it('callback novo a cada render não dispara nova consulta',async()=>{
  await el.draw({onDisponibilidade:()=>{}});
  await el.draw({onDisponibilidade:()=>{}});
  expect(mocks.people).toHaveBeenCalledTimes(1);
+});
+
+it.each([
+ [[],'Iniciar nomeação ou abertura'],
+ [['pedidoAbrirCelula'],'Iniciar nomeação'],
+ [['pedidoNomearLider'],'Iniciar abertura'],
+ [['pedidoAbrirCelula','pedidoNomearLider'],null],
+])('o atalho para os pedidos acompanha o que está à mostra (escondidos: %j)',async(partes,atalho)=>{
+ partes.forEach(parte=>escondidas.add(parte));
+ mocks.people.mockResolvedValue(page([]));
+ const el=await render();
+ const links=[...el.querySelectorAll('nav[aria-label="Ações de Enviar"] a')].map(a=>a.textContent);
+ expect(links).toEqual([...(atalho?[atalho]:[]),'Solicitar multiplicação em Minha Célula','Decidir na Central de Célula']);
+});
+
+const ONDE_DECIDIR='A decisão sobre liderança fica na ficha da pessoa, com o administrador.';
+it.each([true,false])('lista indisponível e nomeação escondida: diz onde fica a decisão sobre liderança (coordenação: %s)',async canDecide=>{
+ escondidas.add('pedidoNomearLider');
+ mocks.people.mockResolvedValue(unavailable);
+ const el=await render(canDecide);
+ // Primeiro o aviso, logo depois o que já funciona.
+ expect(el.querySelector('[role="status"]')?.nextElementSibling?.textContent).toBe(ONDE_DECIDIR);
+});
+it('com a lista no ar ou com o pedido de nomeação devolvido, a frase não aparece',async()=>{
+ escondidas.add('pedidoNomearLider');
+ mocks.people.mockResolvedValueOnce(page([])).mockResolvedValue(unavailable);
+ expect((await render()).textContent).not.toContain(ONDE_DECIDIR);
+ cleanup();escondidas.clear();
+ const el=await render();
+ expect(el.textContent).toContain('indisponível nesta versão');
+ expect(el.textContent).not.toContain(ONDE_DECIDIR);
 });

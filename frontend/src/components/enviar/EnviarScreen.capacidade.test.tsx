@@ -15,6 +15,7 @@ vi.mock('@/lib/enviar-api',()=>({getEnviarPessoas:mocks.people,getEnviarHistoric
 vi.mock('./AberturaForm',()=>({AberturaForm:()=><p>Formulário de abertura isolado</p>}));
 vi.mock('./NomeacaoForm',()=>({NomeacaoForm:()=><p>Formulário de nomeação isolado</p>}));
 vi.mock('../minha-celula/MyRequestsList',()=>({MyRequestsList:()=><p>Meus pedidos isolados</p>}));
+vi.mock('@/lib/hidden-features',()=>({isHidden:()=>false}));
 globalThis.IS_REACT_ACT_ENVIRONMENT=true;
 
 const unavailable={available:false as const};
