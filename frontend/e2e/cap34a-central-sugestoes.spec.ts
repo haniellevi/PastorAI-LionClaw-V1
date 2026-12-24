@@ -1,6 +1,7 @@
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page, type Route } from "@playwright/test";
 
+import { HIDDEN_FEATURES } from "../src/lib/hidden-features";
 import {
   API_URL,
   APP_URL,
@@ -9,6 +10,7 @@ import {
   harnessRequests,
   loginThroughUi,
   resetHarness,
+  showHiddenFeatures,
 } from "./support/helpers";
 
 const cors = {
@@ -65,6 +67,25 @@ async function mountPublishedCentralReads(page: Page) {
   });
 }
 
+for (const width of [390, 1280]) {
+  test(`sugestões por visita escondidas: a Central abre sem elas e sem consultar em ${width}px`, async ({ page, request }) => {
+    test.skip(!HIDDEN_FEATURES.sugestoesPorVisita, "As sugestões por visita voltaram ao painel.");
+    await page.setViewportSize({ width, height: 900 });
+    await resetHarness(request, { publishedCentralSuggestions404: true });
+    const safety = await armBrowserSafety(page);
+    await mountPublishedCentralReads(page);
+    await loginThroughUi(page);
+    await page.goto("/#central-celula");
+
+    await expect(page.getByRole("region", { name: "Hoje na Central" })).toBeVisible();
+    await expect(page.getByText("Nenhuma exceção aberta.")).toBeVisible();
+    await expect(page.getByText("Sugestões de vínculo por visita")).toHaveCount(0);
+    const requests = await harnessRequests(request);
+    expect(requests.some((entry) => entry.path === "/cell-central/visit-cell-suggestions")).toBe(false);
+    expectCleanBrowser(safety);
+  });
+}
+
 test.describe("CAP34a · Central: estado de indisponibilidade das sugestões", () => {
   test("modo contrato publicado (404): exibe estado neutro acessível sem alerta e preserva dashboard e abas", async ({
     page,
@@ -72,6 +93,7 @@ test.describe("CAP34a · Central: estado de indisponibilidade das sugestões", (
   }) => {
     await resetHarness(request, { publishedCentralSuggestions404: true });
     const safety = await armBrowserSafety(page);
+    await showHiddenFeatures(page);
     await mountPublishedCentralReads(page);
 
     await loginThroughUi(page);
@@ -130,6 +152,7 @@ test.describe("CAP34a · Central: estado de indisponibilidade das sugestões", (
   }) => {
     await resetHarness(request);
     const safety = await armBrowserSafety(page);
+    await showHiddenFeatures(page);
     await mountPublishedCentralReads(page);
     await page.route(`${API_URL}/cell-central/visit-cell-suggestions*`, async (route) => {
       await json(route, 200, {
@@ -169,6 +192,7 @@ test.describe("CAP34a · Central: estado de indisponibilidade das sugestões", (
   }) => {
     await resetHarness(request);
     const safety = await armBrowserSafety(page);
+    await showHiddenFeatures(page);
     await mountPublishedCentralReads(page);
     await page.route(`${API_URL}/cell-central/visit-cell-suggestions*`, async (route) => {
       await json(route, 500, { detail: "Falha interna sintética nas sugestões." });

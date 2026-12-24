@@ -23,6 +23,7 @@ import { SessionExpiredError } from "@/lib/api";
 import { useAuth } from "@/lib/auth-context";
 import { ApiError } from "@/lib/dashboard-api";
 import { getDashboard, type CentralDashboard } from "@/lib/cell-central-api";
+import { isHidden } from "@/lib/hidden-features";
 
 import { VisitCellSuggestions } from "../contacts/VisitCellSuggestions";
 import { CentralTabs } from "./CentralTabs";
@@ -111,7 +112,7 @@ export function CentralCelulaScreen() {
       </div>
 
       <section className="cc-workspace" aria-label="Gestão central das células">
-        {tab === "dashboard" ? <VisitCellSuggestions onConfirmed={refreshDashboard} /> : null}
+        {tab === "dashboard" && !isHidden("sugestoesPorVisita") ? <VisitCellSuggestions onConfirmed={refreshDashboard} /> : null}
         <CentralTabs active={tab} onChange={openTab} badges={badges}>
           {tab === "dashboard" && token ? (
             <DashboardPanel

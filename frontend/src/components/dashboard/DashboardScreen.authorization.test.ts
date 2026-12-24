@@ -32,6 +32,10 @@ const apiMock = vi.hoisted(() => ({
   listNotices: vi.fn(),
 }));
 
+/** Partes escondidas neste teste. Vazio = todas à mostra. */
+const escondidas = vi.hoisted(() => new Set<string>());
+vi.mock("@/lib/hidden-features", () => ({ isHidden: (parte: string) => escondidas.has(parte) }));
+
 vi.mock("@/lib/auth-context", () => ({
   useAuth: () => ({
     token: "tok-1",
@@ -139,6 +143,7 @@ function buttonWithText(text: string): HTMLButtonElement | undefined {
 }
 
 beforeEach(() => {
+  escondidas.clear();
   authState.roles = ["admin"];
   authState.nome = "Pessoa Teste";
   authState.chatNome = null;
@@ -1268,5 +1273,26 @@ describe("DashboardScreen — botão Fonovisita", () => {
   it("quando já foi confirmada, repete a explicação do servidor", async () => {
     apiMock.queueFonovisita.mockRejectedValue(new ApiError(409, "Esta fonovisita já foi confirmada. Atualize a tela."));
     expect((await tocar()).textContent).toContain("Esta fonovisita já foi confirmada. Atualize a tela.");
+  });
+});
+
+describe("DashboardScreen — memória privada", () => {
+  const quadro = () => container.querySelector('section[aria-label="Memória privada"]');
+
+  it("escondida: o administrador não vê o quadro nem o reset, e nada é consultado", async () => {
+    escondidas.add("conteudoPrivado");
+    await renderScreen();
+    expect(quadro()).toBeNull();
+    expect(container.textContent).not.toMatch(/memória|conteúdo privado/i);
+    expect(apiMock.authedFetch.mock.calls.map(([, caminho]) => caminho)).not.toContain("/operations/private-memory");
+    // O quadro vizinho continua no lugar.
+    expect(container.textContent).toContain("3 relatórios pendentes");
+  });
+
+  it.each([["admin", true], ["pastor", false]] as const)("devolvida: %s vê o quadro? %s", async (papel, ve) => {
+    authState.roles = [papel];
+    await renderScreen();
+    expect(quadro() !== null).toBe(ve);
+    expect(apiMock.authedFetch.mock.calls.some(([, caminho]) => caminho === "/operations/private-memory")).toBe(ve);
   });
 });

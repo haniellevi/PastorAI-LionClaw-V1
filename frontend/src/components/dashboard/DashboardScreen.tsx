@@ -75,6 +75,7 @@ import {
 } from "@/lib/dashboard-responsibilities";
 import { compareUrgency } from "@/lib/deadline";
 import { fetchUpcomingEvents, type EventItem } from "@/lib/events-api";
+import { isHidden } from "@/lib/hidden-features";
 import { Icon, type IconKey } from "@/lib/icons";
 import { canSee } from "@/lib/permissions";
 import { usePermissions } from "@/lib/permissions-context";
@@ -1309,7 +1310,7 @@ export function DashboardScreen() {
 
         {hasWorkQueue ? (
           <div className="dh-support" aria-label="Contexto das suas responsabilidades">
-          {normalizedRoles.includes("admin") && token ? (
+          {normalizedRoles.includes("admin") && token && !isHidden("conteudoPrivado") ? (
             <PrivateMemoryIndicator
               key={`${token}:${user?.churchId}:${user?.appUserId}:${rolesKey}`}
               token={token}

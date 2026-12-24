@@ -38,6 +38,7 @@ import {
   type UpdateContactInput,
 } from "@/lib/contacts-api";
 import { ApiError, fetchCells, type Cell } from "@/lib/dashboard-api";
+import { isHidden } from "@/lib/hidden-features";
 import { Icon } from "@/lib/icons";
 
 import { ArchiveContactModal } from "./ArchiveContactModal";
@@ -1105,7 +1106,7 @@ function ContactDetail({
         )}
       </div>
 
-      <VisitCellSuggestions key={contact.id} personId={contact.id} onConfirmed={onVisitConfirmed} />
+      {isHidden("sugestoesPorVisita") ? null : <VisitCellSuggestions key={contact.id} personId={contact.id} onConfirmed={onVisitConfirmed} />}
       <dl className="detail-list people-context">
         <div><dt>Acompanhamento</dt><dd><StatusPill tone={status.tone}>{status.label}</StatusPill></dd></div>
         <div><dt>Célula</dt><dd>{contact.celulaId ? cellName : "Nenhuma célula vinculada"}</dd></div>
