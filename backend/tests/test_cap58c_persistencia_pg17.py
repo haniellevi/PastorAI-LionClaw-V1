@@ -3,7 +3,9 @@
 Opt-in via ``RLS_TEST_DATABASE_URL`` (guard D5.1 de ``conftest_rls``). Cada
 laboratório cria um banco descartável, aplica a cadeia ativa como superusuário do
 cluster e aplica SOMENTE a migration E3 pelo ``scripts/migrate.py`` autenticado
-como um proprietário próprio, NOSUPERUSER:
+como um proprietário próprio, NOSUPERUSER. A cadeia é a do espelho do CI
+(``tests.cap20_u1_cadeia``): convites recusa com 55000 e fica pendente; a E3
+entra na posição do seu nome, depois dela:
 
 * ``lab``: proprietário com BYPASSRLS, o perfil esperado do ``postgres`` do
   Supabase. A aplicação conecta com ele e baixa para ``authenticated``;
@@ -42,6 +44,7 @@ from app.db.tenant_session import mark_tenant_scoped
 from app.domain.enviar_detalhe import DecisaoRegistrada, PessoaDetalhe, montar_detalhe
 from app.services.tenant_deletion import TenantDeletionActor, delete_tenant_locally
 from scripts import migrate
+from tests.cap20_u1_cadeia import aplicar_cadeia_espelho_ci
 from tests.conftest_rls import rls_database_url  # noqa: F401
 from tests.test_cap07a_responsabilidades_pg17 import _PREAMBLE, _apply
 from tests.test_cap58c_motivo_matriz import casos_de_motivo
@@ -79,16 +82,11 @@ def _laboratorio(rls_url: str, *, bypassrls: bool) -> Iterator[dict]:
     def libpq(url) -> str:
         return url.set(drivername="postgresql").render_as_string(hide_password=False)
 
-    try:
-        with cluster.connect() as conn:
-            conn.exec_driver_sql(f'create database "{banco}"')
-        with admin.begin() as conn:
-            conn.exec_driver_sql(_PREAMBLE)
-        arquivos = migrate.migration_files()
-        assert E3 in arquivos
-        for nome in arquivos:
-            if nome < E3:
-                _apply(libpq(url_admin), nome)
+    def aplicar(url: str, nome: str) -> None:
+        """Só a E3 é aplicada pelo proprietário; o resto da cadeia, pelo superusuário."""
+        if nome != E3:
+            _apply(url, nome)
+            return
         with admin.begin() as conn:
             conn.exec_driver_sql(
                 f"create role {dono} login password '{senha}' nosuperuser "
@@ -107,9 +105,14 @@ def _laboratorio(rls_url: str, *, bypassrls: bool) -> Iterator[dict]:
                     f"grant all on {tipo} to anon, authenticated, service_role"
                 )
         _apply(libpq(url_dono), E3)
-        for nome in arquivos:
-            if nome > E3:
-                _apply(libpq(url_admin), nome)
+
+    try:
+        with cluster.connect() as conn:
+            conn.exec_driver_sql(f'create database "{banco}"')
+        with admin.begin() as conn:
+            conn.exec_driver_sql(_PREAMBLE)
+        assert E3 in migrate.migration_files()
+        aplicar_cadeia_espelho_ci(admin, libpq(url_admin), aplicar=aplicar)
         yield {"admin": admin, "app": app, "dono": dono}
     finally:
         app.dispose()
