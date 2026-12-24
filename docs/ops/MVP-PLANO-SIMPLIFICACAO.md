@@ -290,14 +290,22 @@ operacional de 26/09 (registro em
    desligados) — passo separado, depois do deploy verificado:
    - `WHATSAPP_PILOTO_IGREJA_IDS=<igreja_id da Filadélfia>` (copie do Admin
      Master);
-   - `WHATSAPP_EQUIPE_TELEFONES=<telefones da equipe, com 55 e DDD>` (desde
-     23/12; quem escolhe é o proprietário, só na hora de abrir);
-   - `ALLOW_REAL_SENDS=true`. Isso também libera, em qualquer igreja, o LLM do
-     assistente do painel. WhatsApp do painel só sai para a equipe da igreja
-     piloto. Brevo, Asaas e aviso de agenda têm flags próprias desligadas;
+   - `WHATSAPP_EQUIPE_TELEFONES=<celulares da equipe>` (desde 23/12): 13
+     algarismos cada (55 + DDD + 9 + número), separados por vírgula. Um fora
+     disso fecha a lista inteira. Quem escolhe é o proprietário, só na hora de
+     abrir;
+   - `ALLOW_REAL_SENDS=false`: aqui fica sempre fechado, porque este arquivo é o
+     mesmo nos quatro serviços;
    - `WHATSAPP_SLA_ENABLED=false` por enquanto.
 
-   Recrie os contêineres: só reiniciar não relê o `.env`.
+   **Abrir os envios só na fila** (regra desde 24/12): `ALLOW_REAL_SENDS: "true"`
+   no `environment:` do serviço `queue-worker`, que vale mais que o `.env`. Nunca
+   no `backend` (liberaria o LLM do assistente do painel em qualquer igreja), no
+   `cron-worker` nem no `broadcast-worker`. Com o servidor fechado, o painel não
+   manda WhatsApp: a equipe responde pelo celular da igreja.
+
+   Recrie os contêineres: só reiniciar não relê a configuração. Por isso, tirar
+   um telefone da lista só vale depois de recriar o contêiner da fila.
 6. **Teste:** de um celular da lista da equipe, que não seja o da igreja, mande
    "oi" para o número da Filadélfia. Esperado: o termo LGPD. Responda "sim". Esperado:
    a saudação. As duas conversas aparecem no inbox. Não clique em "Assumir
@@ -305,8 +313,9 @@ operacional de 26/09 (registro em
    27/09: resposta entregue em ~28 s; antes, foi preciso reconectar a Evolution,
    que estava "Online" sem receber desde 03/09 (registro da sessão).
 7. **Desligar rápido, se precisar:** agente inativo no painel (para o robô na
-   hora). Para parar tudo: uma das listas vazia ou `ALLOW_REAL_SENDS=false`, e
-   recriar os contêineres.
+   hora). Para parar tudo: `ALLOW_REAL_SENDS: "false"` no serviço da fila (ou uma
+   das listas vazia) e recriar o contêiner dela. Feche os envios antes de voltar
+   para uma versão sem a trava da equipe.
 
 Nesta fase o agente ainda responde com textos fixos, e o LLM só reescreve a
 saudação. Responder de verdade à mensagem da pessoa é a Fase 2.

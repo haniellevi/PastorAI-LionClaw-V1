@@ -1,6 +1,6 @@
 # WhatsApp só para a equipe interna: trava por pessoa — 2026-12-23
 
-**Branch:** `haniellevi/igreja12-whatsapp-equipe-interna` · **Base:** `7126be5a` ·
+**Branch:** `haniellevi/igreja12-whatsapp-equipe-interna` · **Base:** `635a05f9` ·
 **Commit:** o que inclui este arquivo · **Deploy:** não. Só código e testes
 locais, com dados inventados e provedores simulados. Sem migration.
 
@@ -31,6 +31,9 @@ locais, com dados inventados e provedores simulados. Sem migration.
   isolar a mensagem. Antes, a fila esperava por uma trava que ela mesma segurava.
 - **"Boleto" não cala mais ninguém.** O robô deixou de gravar `sem_interesse`
   sozinho, que também tirava a pessoa da Jornada. Quem já estava marcado continua.
+- **Reativar ficha não repete telefone.** Responde 409 se outra ficha ativa da
+  igreja já usa o número, mesmo escrito de outro jeito. Com duas fichas ativas, a
+  fila recusava as mensagens daquele número, inclusive o SAIR.
 
 ## Decisões
 
@@ -64,9 +67,9 @@ locais, com dados inventados e provedores simulados. Sem migration.
 
 ## Verificação
 
-- `./test-local.sh backend`: 5.951 passaram, 27 pulados (Redis em Docker),
-  nenhuma falha. Na base: 5.746 e os mesmos 27.
-- Testes com PostgreSQL 17 descartável e RLS: 531 passaram, nenhuma falha. Na
-  base: 500.
-- 60 quebras propositais no código, uma por vez: todas acusadas por algum teste.
+- `./test-local.sh backend`: 6.261 passaram, 27 pulados (Redis em Docker),
+  nenhuma falha.
+- Testes com PostgreSQL 17 descartável e RLS: 586 passaram, nenhuma falha.
+- 60 quebras propositais na primeira versão da trava, uma por vez: todas acusadas
+  por algum teste. Cada correção da revisão tem um teste que falha sem ela.
 - Nenhuma mensagem real, nenhum acesso a produção.
