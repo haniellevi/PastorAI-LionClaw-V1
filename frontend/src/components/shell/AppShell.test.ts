@@ -16,6 +16,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { PermissionsProvider } from "@/lib/permissions-context";
 
+const estado = vi.hoisted(() => ({ roles: ["pastor"] as string[] }));
+vi.mock("@/lib/hidden-features", () => ({
+  isHidden: (parte: string) => ["universidadeVida", "capacitacaoDestino"].includes(parte),
+}));
+
 vi.mock("@/lib/auth-context", () => ({
   useOptionalAuth: () => null,
   useAuth: () => ({
@@ -25,7 +30,7 @@ vi.mock("@/lib/auth-context", () => ({
       email: "ana@example.com",
       nome: "Ana Pastora",
       chatNome: null,
-      roles: ["pastor"],
+      roles: estado.roles,
       isOwner: false,
       igrejaNome: "Igreja Teste",
       igrejaLogoUrl: null,
@@ -61,6 +66,7 @@ function render() {
 }
 
 beforeEach(() => {
+  estado.roles = ["pastor"];
   // jsdom não implementa matchMedia — useDrawerA11y (Gate 6) e algumas telas
   // consultam o breakpoint mobile no mount. Sempre "não é mobile" basta aqui.
   window.matchMedia =
@@ -151,5 +157,26 @@ describe("AppShell — Sidebar e BottomNav concordam na rota já resolvida", () 
     render();
 
     expect(window.location.hash).toBe("#dashboard");
+  });
+
+  it.each([
+    ["#universidade-vida", "pastor"],
+    ["#universidade-vida", "admin"],
+    ["#capacitacao", "pastor"],
+    ["#capacitacao/turma-1", "admin"],
+  ])("endereço guardado de uma aba escondida (%s, %s) cai em Hoje, uma vez só", (endereco, papel) => {
+    estado.roles = [papel];
+    window.location.hash = endereco;
+    const mudancas: string[] = [];
+    const anotar = () => mudancas.push(window.location.hash);
+    window.addEventListener("hashchange", anotar);
+    render();
+    act(() => { window.dispatchEvent(new Event("hashchange")); });
+    window.removeEventListener("hashchange", anotar);
+
+    expect(window.location.hash).toBe("#dashboard");
+    expect(new Set(mudancas)).toEqual(new Set(["#dashboard"]));
+    expect(container.querySelector(".nav-item.active")?.getAttribute("aria-label")).toBe("Painel de Hoje");
+    expect(container.querySelector('[role="alert"]')).toBeNull();
   });
 });

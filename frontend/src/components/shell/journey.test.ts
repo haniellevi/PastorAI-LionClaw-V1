@@ -3,11 +3,16 @@
  * texto e destino do atalho "Jornada" coincidem SEMPRE, e o atalho não some
  * para papéis sem #ganhar mas com outra etapa acessível (lider_mult → #g12).
  */
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { deriveTabs, journeyNavItem } from "@/components/shell/journey";
-import { journeyStageOf } from "@/lib/navigation";
+import { deriveTabs, firstVisibleTarget, journeyNavItem } from "@/components/shell/journey";
+import { journeyStageOf, journeyStages } from "@/lib/navigation";
 import { DEFAULT_PERMISSIONS } from "@/lib/permissions";
+
+/** Partes escondidas neste teste. Vazio = todas à mostra. */
+const escondidas = vi.hoisted(() => new Set<string>());
+vi.mock("@/lib/hidden-features", () => ({ isHidden: (parte: string) => escondidas.has(parte) }));
+afterEach(() => escondidas.clear());
 
 const M = DEFAULT_PERMISSIONS;
 
@@ -68,5 +73,20 @@ describe("deriveTabs (ModuleTabs — derivação de NAV_SECTIONS)", () => {
     const targets = tabs.map((t) => t.target);
     expect(new Set(targets).size).toBe(targets.length);
     expect(targets[0]).toBe("g12");
+  });
+});
+
+describe("etapa cuja única tela está escondida", () => {
+  const discipular = () => journeyStages().find((etapa) => etapa.stage === "discipular")!;
+
+  it("líder de consolidação: Discipular só leva à Capacitação Destino e some junto com ela", () => {
+    expect(firstVisibleTarget(discipular(), ["lider_consol"], M)).toBe("capacitacao");
+    escondidas.add("capacitacaoDestino");
+    expect(firstVisibleTarget(discipular(), ["lider_consol"], M)).toBeNull();
+  });
+
+  it("pastor continua chegando em Discipular pela descendência", () => {
+    escondidas.add("capacitacaoDestino");
+    expect(firstVisibleTarget(discipular(), ["pastor"], M)).toBe("g12");
   });
 });

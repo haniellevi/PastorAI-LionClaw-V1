@@ -5,7 +5,12 @@ import { resolveM09Urls } from "./loopback-url.mjs";
 const { api } = resolveM09Urls();
 const npmCommand = process.platform === "win32" ? "npm.cmd" : "npm";
 const child = spawn(npmCommand, ["run", "build"], {
-  env: { ...process.env, NEXT_PUBLIC_API_URL: api.origin },
+  env: {
+    ...process.env,
+    NEXT_PUBLIC_API_URL: api.origin,
+    // Deixa cada teste abrir as partes que o painel esconde hoje (showHiddenFeatures).
+    NEXT_PUBLIC_E2E_HIDDEN_FEATURES: "1",
+  },
   shell: process.platform === "win32",
   stdio: "inherit",
 });

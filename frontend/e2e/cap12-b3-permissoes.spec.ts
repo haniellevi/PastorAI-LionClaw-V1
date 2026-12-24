@@ -1,6 +1,7 @@
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page, type Route } from "@playwright/test";
 
+import { HIDDEN_FEATURES } from "../src/lib/hidden-features";
 import {
   CENTRAL_ONLY,
   INBOX_ROLES,
@@ -410,6 +411,32 @@ test("CAP12 B3 (A1-A7): #permissoes trava não elegíveis sem checkbox, persiste
   expect(safety.pageErrors, "erros JavaScript não tratados").toEqual([]);
   const expected500 = /^Failed to load resource: the server responded with a status of 500\b/;
   expect(safety.consoleErrors.filter((msg) => !expected500.test(msg))).toEqual([]);
+});
+
+test("abas escondidas não aparecem em Permissões, e salvar outra coisa mantém o que estava gravado para elas", async ({ page }) => {
+  test.skip(!HIDDEN_FEATURES.universidadeVida || !HIDDEN_FEATURES.capacitacaoDestino, "Uma das abas voltou ao painel.");
+  const safety = await armBrowserSafety(page);
+  const contract = createBackendB3Contract();
+  await contract.attach(page);
+  await loginThroughUi(page);
+  for (const width of [390, 1280]) {
+    await page.setViewportSize({ width, height: 900 });
+    await page.goto("/gestao/#permissoes");
+    await expect(page.getByRole("heading", { name: "Permissões por papel", exact: true })).toBeVisible();
+    await expect(page.getByRole("checkbox", { name: /vê (UV|Capacitação)$/, includeHidden: true })).toHaveCount(0);
+  }
+
+  const ganhar = page.getByRole("checkbox", { name: "Pastor vê Ganhar", exact: true });
+  await ganhar.uncheck();
+  await page.getByRole("button", { name: "Salvar permissões", exact: true }).click();
+  await expect(page.locator(".toast.ok")).toContainText("Permissões salvas");
+  const enviada = contract.putPayloads.at(-1)!;
+  expect(enviada.pastor).not.toContain("ganhar");
+  const soAbas = (telas: readonly string[] = []) => telas.filter((tela) => ["universidade-vida", "capacitacao"].includes(tela)).sort();
+  for (const role of Object.keys(BACKEND_DEFAULT_PERMISSIONS) as MatrixRole[]) {
+    expect(soAbas(enviada[role]), role).toEqual(soAbas(BACKEND_DEFAULT_PERMISSIONS[role]));
+  }
+  expectCleanBrowser(safety);
 });
 
 test("CAP12 B3 multipapel (M1/M2/M4/M5/M6/M8) respeita filtro por papel sem ampliar acesso", async ({

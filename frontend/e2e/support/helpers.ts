@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 
+import { HIDDEN_FEATURES } from "../../src/lib/hidden-features";
 import { resolveM09Urls } from "./loopback-url.mjs";
 
 const M09_URLS = resolveM09Urls();
@@ -97,6 +98,16 @@ export async function armBrowserSafety(page: Page): Promise<BrowserSafety> {
   });
   browserSafetyByPage.set(page, safety);
   return safety;
+}
+
+/**
+ * Abre, só nesta página de teste, as partes que o painel esconde hoje
+ * (src/lib/hidden-features.ts): os testes delas continuam rodando. Chame antes da
+ * primeira navegação. Sem isto, a página é a que vai para o ar.
+ */
+export async function showHiddenFeatures(page: Page): Promise<void> {
+  const shown = Object.fromEntries(Object.keys(HIDDEN_FEATURES).map((feature) => [feature, false]));
+  await page.addInitScript((value) => { window.__E2E_HIDDEN_FEATURES__ = value; }, shown);
 }
 
 export function expectCleanBrowser(safety: BrowserSafety): void {
