@@ -112,16 +112,29 @@ describe('formato não reconhecido', () => {
 });
 
 describe('contrato v1', () => {
-  it('sem decisões: nenhuma decisão, critérios não informados e sem indicação; apto_lider=false nunca vira não apto', async () => {
+  it('sem decisões: nenhuma decisão, UV e CD não informadas e sem indicação; apto_lider=false nunca vira não apto', async () => {
     api.read.mockResolvedValue(detalheV1Sintetico());
     const el = await render();
     expect(el.querySelector('h4')?.textContent).toBe('Decisões pastorais (sem verificação de formação)');
     expect(text(el)).not.toContain('Decisão pastoral registrada');
     expect(text(el)).toContain('Nenhuma decisão pastoral registrada.');
-    for (const c of ['UV: não informada', 'CD: não informada', 'Reencontro: não informada']) expect(text(el)).toContain(c);
+    for (const c of ['UV: não informada', 'CD: não informada']) expect(text(el)).toContain(c);
     expect(text(el)).toContain('Sem indicação administrativa');
     expect(text(el)).toContain('sem efeito na liderança');
     expect(text(el)).not.toMatch(/não apto/i);
+    expectNoAptidaoInferida(el);
+  });
+
+  it.each([
+    ['sem a marca', false, 'Reencontro: não marcado', 'Sem indicação administrativa'],
+    ['com a marca', true, 'Reencontro: marcado pelo administrador', 'Indicação administrativa: sim (não comprova formação)'],
+  ])('%s do administrador: só a linha do Reencontro acompanha; UV e CD seguem não informadas', async (_n, apto_lider, reencontro, indicacao) => {
+    api.read.mockResolvedValue(detalheV1Sintetico({ indicacao_administrativa: { apto_lider, prova_formacao: false, quem_altera: 'admin' } }));
+    const el = await render();
+    const criterios = [...el.querySelectorAll('ul[aria-label="Critérios de formação"] > li')].map(li => li.textContent);
+    expect(criterios).toEqual(['UV: não informada', 'CD: não informada', reencontro]);
+    expect(text(el)).toContain(indicacao);
+    expect(text(el)).toContain('Nenhuma decisão pastoral registrada.');
     expectNoAptidaoInferida(el);
   });
 

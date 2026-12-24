@@ -10,12 +10,16 @@ import {
 
 // CAP58c E2: o painel só exibe o contrato `enviar-detalhe-v1`. Não deriva aptidão
 // de `apto_lider` nem de ausência de dados; opções vêm só de `escrita.opcoes`.
+// A linha Reencontro só repete `apto_lider`, a marca que o administrador grava no
+// quadro Reencontro da ficha: os dois aparecem juntos e não podem se desmentir.
 const ROTULO_OPCAO: Record<OpcaoEscrita, string> = {
   nao_apto: 'Registrar: não apto neste momento',
   reconhecer_legado: 'Reconhecer indicação administrativa existente',
   retificar_para_confirmacao: 'Retificar para confirmação da indicação administrativa',
 };
 const dataCurta = (iso: string) => new Date(iso).toLocaleDateString('pt-BR');
+const situacaoCriterio = (criterio: DetalheV1['criterios'][number]['criterio'], marcado: boolean) =>
+  criterio !== 'reencontro' ? 'não informada' : marcado ? 'marcado pelo administrador' : 'não marcado';
 const CONFLITO = 'A decisão não foi confirmada, porque houve outra alteração ao mesmo tempo. O motivo foi mantido.';
 
 function corpoDaOpcao(opcao: OpcaoEscrita, detalhe: DetalheV1, motivo: string): Omit<DecisaoInput, 'id'> {
@@ -120,7 +124,7 @@ export function AvaliacaoPanel({ pessoaId, token, onExpired, onSaved, reloadToke
     {data?.formato === 'nao_reconhecido' ? <p role="note">Formato de avaliação não reconhecido nesta versão; nada é mostrado como aptidão.</p> : null}
     {detalhe ? <>
       <h4>Decisões pastorais (sem verificação de formação)</h4>
-      <ul aria-label="Critérios de formação">{detalhe.criterios.map(c => <li key={c.criterio}>{ROTULO_CRITERIO[c.criterio]}: não informada</li>)}</ul>
+      <ul aria-label="Critérios de formação">{detalhe.criterios.map(c => <li key={c.criterio}>{ROTULO_CRITERIO[c.criterio]}: {situacaoCriterio(c.criterio, detalhe.indicacao_administrativa.apto_lider)}</li>)}</ul>
       <p>{detalhe.indicacao_administrativa.apto_lider ? 'Indicação administrativa: sim (não comprova formação)' : 'Sem indicação administrativa'}</p>
       <p>{ultima ? `Última decisão pastoral: ${ROTULO_TIPO[ultima.tipo]}` : 'Nenhuma decisão pastoral registrada.'}</p>
       <p role="note">Decisões pastorais registradas aqui ficam sem efeito na liderança: quem libera para liderar continua sendo o admin.</p>

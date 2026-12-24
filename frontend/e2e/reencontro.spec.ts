@@ -113,6 +113,7 @@ for (const width of [390, 1280]) {
 
     await abrirFicha(page);
     await expect(quadro(page)).toContainText("Não marcado");
+    await expect(avaliacao(page)).toContainText("Reencontro: não marcado");
     await expect(avaliacao(page)).toContainText("Sem indicação administrativa");
     const marcar = quadro(page).getByRole("button", { name: "Marcar Reencontro", exact: true });
     if (width === 390) expect((await marcar.boundingBox())!.height).toBeGreaterThanOrEqual(44);
@@ -132,7 +133,8 @@ for (const width of [390, 1280]) {
     await marcar.click();
     await dialogo.getByRole("button", { name: "Marcar", exact: true }).click();
     await expect(page.locator(".toast.ok")).toHaveText("Reencontro de Paula Laboratório marcado.");
-    // A avaliação ao lado relê a indicação sem precisar recarregar a página.
+    // A avaliação, logo abaixo, relê a marca sem precisar recarregar a página e diz o mesmo que o quadro.
+    await expect(avaliacao(page)).toContainText("Reencontro: marcado pelo administrador");
     await expect(avaliacao(page)).toContainText("Indicação administrativa: sim (não comprova formação)");
     expect(gravacoes).toEqual([{ aptoLider: true }]);
 
@@ -147,6 +149,7 @@ for (const width of [390, 1280]) {
     await page.getByRole("dialog", { name: "Desmarcar Reencontro", exact: true })
       .getByRole("button", { name: "Desmarcar", exact: true }).click();
     await expect(quadro(page).getByText("Não marcado", { exact: true })).toBeVisible();
+    await expect(avaliacao(page)).toContainText("Reencontro: não marcado");
     expect(gravacoes).toEqual([{ aptoLider: true }, { aptoLider: false }]);
 
     celula = await lideresNaCentral(page);
