@@ -98,7 +98,7 @@ test("pastor com backend publicado (404): indisponibilidade explícita, sem look
     await page.setViewportSize({ width, height: 1000 });
     await page.goto("/#enviar");
     await expect(panorama(page).getByRole("status")).toHaveText("Leitura de pessoas do Enviar indisponível nesta versão do servidor. Isso não significa que não haja pessoas aptas ou pendentes.");
-    await expect(aptidao(page).getByRole("status")).toHaveText("Avaliação de aptidão indisponível nesta versão do servidor. Nenhuma aptidão ou decisão é mostrada ou registrada aqui.");
+    await expect(aptidao(page).getByRole("status")).toHaveText("A lista de pessoas para avaliar ainda não aparece aqui. A avaliação fica no cadastro da pessoa: em Admin, toque em Pessoas, depois no nome, e procure Avaliação de aptidão à liderança. Só o administrador abre essa tela.");
     await expect(panorama(page)).not.toContainText("Nenhuma pessoa neste filtro.");
     await expect(panorama(page)).not.toContainText("Not Found");
     await expect(panorama(page).getByRole("button", { name: "Repetir consulta" })).toHaveCount(0);
@@ -115,7 +115,7 @@ test("pastor com backend publicado (404): indisponibilidade explícita, sem look
   await expect(panorama(page).getByRole("button", { name: "Histórico", exact: true })).toBeFocused();
   await page.keyboard.press("Enter");
   await expect(panorama(page).getByRole("status")).toHaveText("Histórico do Enviar indisponível nesta versão do servidor. Os pedidos continuam em Meus pedidos e na Central de Célula.");
-  await expect(aptidao(page).getByRole("status")).toContainText("Avaliação de aptidão indisponível");
+  await expect(aptidao(page).getByRole("status")).toContainText("ainda não aparece aqui");
 
   // Só GET das coleções, todos 404, terminando no histórico; nenhum detalhe ou ação.
   expect(fixture.enviar.length).toBeGreaterThanOrEqual(2);
@@ -141,7 +141,7 @@ test("resposta de pessoas retida: Aptidão verifica sem lookup e, ao liberar o 4
   await expect.poll(() => fixture.contactLookups - formLookups).toBe(2);
   release();
   fixture.holdPessoas = null;
-  await expect(aptidao(page).getByRole("status")).toContainText("Avaliação de aptidão indisponível");
+  await expect(aptidao(page).getByRole("status")).toContainText("ainda não aparece aqui");
   expect(fixture.contactLookups - formLookups).toBe(2);
   expect(fixture.enviar).toEqual([{ method: "GET", path: "/enviar/pessoas", status: 404 }]);
   expect(fixture.writes).toEqual([]);
@@ -168,7 +168,7 @@ test("contrato futuro 200 → publicado 404 via Atualizar: painel desmonta, pess
   await expect(aptidao(page).getByRole("status")).toHaveText([`Selecionada: ${person.nome}`, "1 resultados · Página 1 de 1"]);
   release();
   // Lista exata: espera o painel ficar com um único status, o de indisponibilidade, por inteiro.
-  await expect(aptidao(page).getByRole("status")).toHaveText(["Avaliação de aptidão indisponível nesta versão do servidor. Nenhuma aptidão ou decisão é mostrada ou registrada aqui."]);
+  await expect(aptidao(page).getByRole("status")).toHaveText(["A lista de pessoas para avaliar ainda não aparece aqui. A avaliação fica no cadastro da pessoa: em Admin, toque em Pessoas, depois no nome, e procure Avaliação de aptidão à liderança. Só o administrador abre essa tela."]);
   await expect(page.getByText("Decisão da coordenação", { exact: true })).toHaveCount(0);
   await expect(page.locator("#enviar-pessoa")).toHaveCount(0);
   expect(fixture.enviar.filter((entry) => entry.method !== "GET")).toEqual([]);

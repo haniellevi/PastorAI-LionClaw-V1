@@ -136,7 +136,7 @@ export function EnviarScreen() {
         <h3>Aptidão à liderança</h3>
         {capacidade === "verificando" ? <p role="status">Verificando disponibilidade da avaliação…</p>
           : capacidade === "erro" ? <p role="status">Não foi possível verificar a disponibilidade da avaliação agora. Use Atualizar.</p>
-          : capacidade === "indisponivel" ? <p role="status">Avaliação de aptidão indisponível nesta versão do servidor. Nenhuma aptidão ou decisão é mostrada ou registrada aqui.</p>
+          : capacidade === "indisponivel" ? <p role="status">A lista de pessoas para avaliar ainda não aparece aqui. A avaliação fica no cadastro da pessoa: em <em>Admin</em>, toque em <em>Pessoas</em>, depois no nome, e procure <em>Avaliação de aptidão à liderança</em>. Só o administrador abre essa tela.</p>
           : <>
             <p>Selecione uma pessoa para consultar pendências e registrar a decisão da coordenação.</p>
             <PaginatedLookup label="Pessoa para avaliação" inputId="enviar-pessoa" loadPage={loadCandidates}
