@@ -143,7 +143,7 @@ describe("consolidacao-api (coleção separada de convites)", () => {
     await expect(inviteConsolidador("tok-sintetico", "consol-01", "user-dest-01")).rejects.toMatchObject({
       status: 422,
       message:
-        "Convite não registrado. Líder de Célula só pode ser convidado para quem está vinculado à célula dele. Escolha outra pessoa da equipe.",
+        "Convite não registrado. Líder de Célula só pode ser convidado para quem está vinculado à célula dele: um pastor ou administrador pode vincular a pessoa, ou escolha outro responsável. Se o convidado não é Líder de Célula, toque em Atualizar convites.",
     });
     await expect(inviteConsolidador("tok-sintetico", "consol-01", "user-dest-01")).rejects.toMatchObject({
       status: 422,

@@ -359,11 +359,12 @@ export async function fetchInvitations(
 /**
  * Recusa do servidor quando o Líder de Célula não lidera a célula em que a pessoa
  * está vinculada. A leitura de convites não informa essa célula, então o painel não
- * consegue filtrar antes: explica a recusa.
+ * consegue filtrar antes: explica a recusa. A mesma resposta vem, para qualquer
+ * convidado, quando a pessoa foi marcada "Fora da igreja" com a lista já aberta.
  */
 const RECUSA_FORA_DO_ESCOPO = "Esta pessoa está fora do escopo do responsável";
 const CONVITE_FORA_DA_CELULA =
-  "Convite não registrado. Líder de Célula só pode ser convidado para quem está vinculado à célula dele. Escolha outra pessoa da equipe.";
+  "Convite não registrado. Líder de Célula só pode ser convidado para quem está vinculado à célula dele: um pastor ou administrador pode vincular a pessoa, ou escolha outro responsável. Se o convidado não é Líder de Célula, toque em Atualizar convites.";
 
 /**
  * Registra convite de 24h na coleção separada (`POST /consolidacao/{id}/convites`),
