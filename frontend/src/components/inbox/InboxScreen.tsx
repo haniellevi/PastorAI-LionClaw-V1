@@ -887,6 +887,7 @@ function InboxSession() {
       setDeletionReceipt(receipt);
       const deletedId = deleteTarget.id;
       setConversations((prev) => prev.filter((c) => c.id !== deletedId));
+      setListTotal((total) => Math.max(0, total - 1));
       if (selectedId === deletedId) setSelectedId(null);
       setMessages([]);
       messagesRef.current = [];

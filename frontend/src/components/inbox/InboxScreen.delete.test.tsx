@@ -41,6 +41,8 @@ it('servidor apagou sem recibo (204): fecha a janela, tira da lista e confirma',
   expect(el.querySelectorAll('button.conv')).toHaveLength(1);
   expect(el.querySelector('.ds-toast--ok')?.textContent).toContain('Conversa excluída.');
   expect(el.textContent).not.toContain('Não foi possível excluir a conversa.');
+  // A contagem acompanha: não sobra "1 de 2 conversas carregadas".
+  expect(el.textContent).not.toContain('conversas carregadas');
 });
 
 it('servidor que devolve recibo continua mostrando o recibo na janela', async () => {
