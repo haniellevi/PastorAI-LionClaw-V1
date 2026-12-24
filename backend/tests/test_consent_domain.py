@@ -90,13 +90,20 @@ def test_is_acceptance_rejects_qualified_replies_even_with_known_phrase(reply: s
 
 @pytest.mark.parametrize(
     "reply",
-    ["Aceito?", "ok??", "Sim, aceito?!", "aceito？", "ok ❓", "ok 👎", "👎🏽 sim", "Aceito ❌", "🚫 ok"],
+    [
+        "Aceito?", "ok??", "Sim, aceito?!", "aceito？", "ok ❓", "ok 👎", "👎🏽 sim", "Aceito ❌", "🚫 ok",
+        # O celular acrescenta caracteres invisíveis (\ufe0f, \u200d) a alguns símbolos.
+        "ok 🙅🏽\u200d♀\ufe0f", "ok ✖\ufe0f", "ok ❎", "ok ⛔", "ok 🛑", "ok ✋🏽", "ok ✗", "ok ✘", "ok 🖕",
+    ],
 )
 def test_is_acceptance_rejects_questions_and_refusal_signs(reply: str) -> None:
     assert not consent.is_acceptance(reply)
 
 
-@pytest.mark.parametrize("reply", ["Aceito", "ok...", "ok 👍", "👍🏽 sim", "Aceito! 🙏"])
+@pytest.mark.parametrize(
+    "reply",
+    ["Aceito", "ok...", "ok 👍", "👍🏽 sim", "Aceito! 🙏", "Aceito ❤\ufe0f", "Sim ✔\ufe0f"],
+)
 def test_is_acceptance_keeps_dots_and_friendly_emojis(reply: str) -> None:
     assert consent.is_acceptance(reply)
 

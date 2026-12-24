@@ -42,8 +42,9 @@ _ACCEPT_PHRASES: frozenset[str] = frozenset(
     }
 )
 
-# "Aceito?" é pergunta e "ok 👎" é recusa, mesmo com a palavra certa.
-_NOT_ACCEPT_SIGNS: frozenset[str] = frozenset("?❓❔👎❌🚫")
+# "Aceito?" é pergunta e "ok 👎" é recusa, mesmo com a palavra certa. Só o símbolo
+# puro: com o seletor invisível (U+FE0F) na lista, "Aceito ❤" deixaria de valer.
+_NOT_ACCEPT_SIGNS: frozenset[str] = frozenset("?❓❔👎❌🚫🙅✖❎⛔🛑✋✗✘🖕")
 
 # Opt-out request phrases (US-32). Generic verbs such as "sair", "parar",
 # "cancelar" and "remover" are intentionally accepted only when they refer to

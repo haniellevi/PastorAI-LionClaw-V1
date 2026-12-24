@@ -302,7 +302,9 @@ operacional de 26/09 (registro em
    no `environment:` do serviço `queue-worker`, que vale mais que o `.env`. Nunca
    no `backend` (liberaria o LLM do assistente do painel em qualquer igreja), no
    `cron-worker` nem no `broadcast-worker`. Com o servidor fechado, o painel não
-   manda WhatsApp: a equipe responde pelo celular da igreja.
+   manda WhatsApp: a equipe responde pelo celular da igreja. Por ele, não escreva
+   nem reaja a quem ainda não aceitou. No WhatsApp da igreja, deixe desligadas a
+   saudação e a mensagem de ausência.
 
    Recrie os contêineres: só reiniciar não relê a configuração. Por isso, tirar
    um telefone da lista só vale depois de recriar o contêiner da fila.

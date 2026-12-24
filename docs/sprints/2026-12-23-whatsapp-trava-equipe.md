@@ -62,14 +62,16 @@ locais, com dados inventados e provedores simulados. Sem migration.
 - Transmissão, agenda, SLA e cobrança não gravam em `messages`. Um "sim" a um
   desses avisos, logo depois do termo, contaria como aceite. Todos vêm desligados
   por padrão.
+- Fichas que já estejam repetidas (duas ativas com o mesmo número) continuam com as
+  mensagens recusadas, inclusive o SAIR. Este código não as corrige.
 - Só a produção confirma: se o WhatsApp da equipe chega como telefone ou só como
   código interno, a hora das mensagens e a entrega nos números com nono dígito.
 
 ## Verificação
 
-- `./test-local.sh backend`: 6.261 passaram, 27 pulados (Redis em Docker),
+- `./test-local.sh backend`: 6.272 passaram, 27 pulados (Redis em Docker),
   nenhuma falha.
-- Testes com PostgreSQL 17 descartável e RLS: 586 passaram, nenhuma falha.
+- Testes com PostgreSQL 17 descartável e RLS: 589 passaram, nenhuma falha.
 - 60 quebras propositais na primeira versão da trava, uma por vez: todas acusadas
   por algum teste. Cada correção da revisão tem um teste que falha sem ela.
 - Nenhuma mensagem real, nenhum acesso a produção.

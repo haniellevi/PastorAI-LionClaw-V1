@@ -1222,13 +1222,16 @@ def unarchive_contact(
         ) from exc
 
     igreja_uuid = uuid.UUID(current_user.igreja_id)
+    # Filtro explícito de tenant (regra de ouro), além da RLS.
+    da_igreja = select(Pessoa).where(
+        Pessoa.id == pessoa_uuid, Pessoa.igreja_id == igreja_uuid
+    )
+    # Telefone antes da ficha: a mesma ordem de editar e de ativar convite.
+    lida = db.execute(da_igreja).scalar_one_or_none()
+    canonical = normalize_phone(lida.telefone if lida is not None else "")
+    lock_canonical_phone(db, igreja_id=igreja_uuid, canonical=canonical)
     pessoa = db.execute(
-        select(Pessoa)
-        .where(
-            Pessoa.id == pessoa_uuid,
-            # Filtro explícito de tenant (regra de ouro), além da RLS.
-            Pessoa.igreja_id == igreja_uuid,
-        )
+        da_igreja.execution_options(populate_existing=True)
         # Lock pessimista: serializa unarchives concorrentes da MESMA pessoa —
         # a segunda transação só lê o estado APÓS o commit da primeira e cai no
         # 409 "não está arquivada" em vez de gravar um 2º evento 'reativada'.
@@ -1248,8 +1251,11 @@ def unarchive_contact(
     # Mesma conferência de criar e editar. ``uq_pessoas_telefone_ativa`` compara
     # o telefone como foi digitado: com e sem 55 passariam duas fichas ativas, e
     # a fila recusa as mensagens de um número com duas (nem o SAIR entra).
-    canonical = normalize_phone(pessoa.telefone)
-    lock_canonical_phone(db, igreja_id=igreja_uuid, canonical=canonical)
+    if normalize_phone(pessoa.telefone) != canonical:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="O telefone desta pessoa mudou agora. Tente de novo.",
+        )
     if canonical and find_active_pessoa_by_phone(
         db, igreja_id=igreja_uuid, canonical=canonical
     ):
