@@ -486,6 +486,26 @@ def queue_fonovisita(
         db.commit()
         return FonovisitaResponse(status="updated", itemId=str(existing.id))
 
+    # Nenhum botão fecharia a pendência nova. Vem depois da busca acima porque confirmar
+    # grava a etapa e fecha a pendência de uma vez: quem não a achou já vê a etapa.
+    ja_confirmada = db.execute(
+        select(ConsolidacaoEtapa.id)
+        .join(Consolidacao, Consolidacao.id == ConsolidacaoEtapa.consolidacao_id)
+        .where(
+            Consolidacao.igreja_id == pessoa.igreja_id,
+            Consolidacao.pessoa_id == pessoa.id,
+            Consolidacao.abandonada_em.is_(None),
+            ConsolidacaoEtapa.etapa == "fonovisita",
+            ConsolidacaoEtapa.concluida.is_(True),
+        )
+        .limit(1)
+    ).scalar_one_or_none()
+    if ja_confirmada is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Esta fonovisita já foi confirmada. Atualize a tela.",
+        )
+
     item = WorkQueueItem(
         igreja_id=uuid.UUID(current_user.igreja_id),
         tipo="fonovisita",

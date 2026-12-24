@@ -25,7 +25,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.db.models import Celula, Consolidacao, Decision, Pessoa
+from app.db.models import Celula, Consolidacao, Decision, Igreja, Pessoa
 from app.db.session import get_db
 from app.deps import CurrentUser, get_current_user
 from app.domain.consolidation import (
@@ -114,12 +114,26 @@ def launch_decision(
             detail="Você não tem permissão para lançar decisões",
         )
 
+    # A Pessoa faz fila com o arquivamento. A Igreja vem antes, como nas telas da
+    # equipe (``team._lock_target_identity``): quem a exclui trava Igreja -> Pessoa.
+    db.execute(
+        select(Igreja.id)
+        .where(Igreja.id == uuid.UUID(current_user.igreja_id))
+        .with_for_update(read=True, key_share=True)
+    )
     pessoa = db.execute(
-        select(Pessoa).where(Pessoa.id == uuid.UUID(payload.pessoa))
+        select(Pessoa)
+        .where(Pessoa.id == uuid.UUID(payload.pessoa))
+        .with_for_update(key_share=True)
     ).scalar_one_or_none()
     if pessoa is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="Pessoa não encontrada"
+        )
+    if pessoa.arquivada_em is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Pessoa arquivada. Reative a pessoa antes de lançar a decisão.",
         )
 
     celula_uuid: uuid.UUID | None = None

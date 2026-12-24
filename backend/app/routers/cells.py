@@ -28,7 +28,7 @@ from app.db.models import AppUser, Celula, CelulaMembro, CellAlert, Pessoa
 from app.db.session import get_db
 from app.deps import CENTRAL_ROLES, CurrentUser, get_current_user, require_central, resolve_actor_pessoa_id
 from app.domain.hierarchy import is_leader_or_superior
-from app.routers._common import Page, PaginationParams
+from app.routers._common import Page, PaginationParams, choque_vira_aviso
 from app.services.celula_membro import (
     assert_pessoas_nao_arquivadas,
     ensure_active_membro,
@@ -641,6 +641,7 @@ def get_cell(
 
 
 @router.post("/cells", response_model=CellOut)
+@choque_vira_aviso
 def upsert_cell(
     payload: UpsertCellRequest,
     db: Session = Depends(get_db),

@@ -18,7 +18,7 @@ from sqlalchemy.orm import Session
 from app.db.tenant_session import mark_tenant_scoped
 from app.services.sla_engine import SlaEngine
 from tests.conftest_rls import rls_database_url  # noqa: F401
-from tests.test_cap20_u1_pg17 import engine, template  # noqa: F401 - fixtures reutilizadas
+from tests.test_cap20_u1_pg17 import _delete, engine, template  # noqa: F401 - fixtures reutilizadas
 from tests.test_salvar_ao_mesmo_tempo_pg17 import (  # noqa: F401 - fixtures reutilizadas
     _administrador,
     _celula,
@@ -73,9 +73,11 @@ class _Casa:
                   "values (:q, :i, :t, :n, :c, :p, :s)", q=item, i=self.id, t=tipo, n=titulo, c=contexto, p=pessoa, s=status)
         return item
 
+    def lancar(self, pessoa, vinculo):
+        return self.pedir(self.admin, "POST", "/consolidacao/decisao", {"pessoa": str(pessoa), "vinculo": vinculo})
+
     def decidir(self, pessoa, vinculo) -> str:
-        decisao = self.pedir(self.admin, "POST", "/consolidacao/decisao", {"pessoa": str(pessoa), "vinculo": vinculo})
-        consolidacao = decisao.json()["consolidacaoId"]
+        consolidacao = self.lancar(pessoa, vinculo).json()["consolidacaoId"]
         assert _status(self.pedir(self.admin, "POST", "/pipeline/assign-consolidador", {
             "consolidacaoId": consolidacao, "responsavelId": str(self.consolidador["id"])})) == [(200, "")]
         return consolidacao
@@ -83,6 +85,10 @@ class _Casa:
     def confirmar(self, consolidacao, etapa="fonovisita", *, concluir=False, quem=None):
         return self.pedir(quem or self.consolidador, "POST", "/pipeline/advance-stage",
                           {"consolidacaoId": consolidacao, "etapa": etapa, "concluir": concluir})
+
+    def fonovisita(self, pessoa):
+        """O botão Fonovisita do painel."""
+        return self.pedir(self.admin, "POST", "/pipeline/fonovisita", {"pessoaId": str(pessoa)})
 
     def confirmada_antes_do_conserto(self, consolidacao, *, concluida) -> None:
         """O que já existe em produção: a etapa anda e a pendência fica aberta."""
@@ -102,6 +108,9 @@ class _Casa:
 
     def arquivar(self, pessoa):
         return self.pedir(self.admin, "POST", f"/contacts/{pessoa}/archive", {"motivo": "Motivo fictício"})
+
+    def reativar(self, pessoa):
+        return self.pedir(self.admin, "POST", f"/contacts/{pessoa}/unarchive")
 
     def fila(self, pessoa) -> list[tuple]:
         return [tuple(linha) for linha in _executar(
@@ -134,7 +143,7 @@ def casa(engine, http):  # noqa: F811
 # --------------------------------------------------------------------------
 def test_confirmar_a_fonovisita_fecha_a_pendencia_dela_e_a_avulsa(casa):
     pessoa, outra = casa.pessoa(), casa.pessoa()
-    casa.pedir(casa.admin, "POST", "/pipeline/fonovisita", {"pessoaId": str(pessoa)})  # antes da decisão
+    casa.fonovisita(pessoa)  # antes da decisão
     consolidacao = casa.decidir(pessoa, "visitante")
     casa.decidir(outra, "celula")
     abertas = casa.fila(pessoa)
@@ -153,6 +162,32 @@ def test_confirmar_a_fonovisita_fecha_a_pendencia_dela_e_a_avulsa(casa):
     assert [(tipo, status) for tipo, _, status in casa.fila(pessoa)] == [
         ("conectar_celula", "aberto"), ("fonovisita", "resolvido"), ("fonovisita", "resolvido")]
     assert [status for *_, status in casa.fila(outra)] == ["aberto"]
+
+
+@pytest.mark.parametrize("concluir", [False, True], ids=["so_a_etapa", "concluida"])
+def test_fonovisita_ja_confirmada_nao_abre_outra_pendencia(casa, concluir):
+    """O botão ficou na tela de quem não atualizou, e a pendência nova ninguém fecharia."""
+    pessoa = casa.pessoa()
+    consolidacao = casa.decidir(pessoa, "celula")
+    casa.confirmada_antes_do_conserto(consolidacao, concluida=False)
+    assert casa.fonovisita(pessoa).json()["status"] == "updated", "a pendência ainda está aberta"
+    casa.confirmar(consolidacao, "conectou_celula")
+    assert _status(casa.confirmar(consolidacao, concluir=concluir)) == [(200, "")]
+
+    fila, recusa = casa.fila(pessoa), casa.fonovisita(pessoa)
+    assert (recusa.status_code, recusa.json()) == (
+        409, {"detail": "Esta fonovisita já foi confirmada. Atualize a tela."})
+    assert casa.fila(pessoa) == fila
+
+
+def test_fonovisita_de_quem_voltou_abre_pendencia_nova(casa):
+    """A etapa confirmada é da consolidação que o arquivamento abandonou; na nova, falta confirmar."""
+    pessoa = casa.pessoa()
+    casa.confirmar(casa.decidir(pessoa, "celula"))
+    assert _status(casa.arquivar(pessoa), casa.reativar(pessoa)) == [(200, "")] * 2
+    casa.decidir(pessoa, "celula")
+    _executar(casa.engine, "update work_queue_items set status = 'resolvido' where igreja_id = :i", i=casa.id)
+    assert casa.fonovisita(pessoa).json()["status"] == "created"
 
 
 # --------------------------------------------------------------------------
@@ -249,7 +284,7 @@ def test_o_resto_continua_barrando_e_nada_e_gravado(casa, caso):
 
 def test_fonovisita_de_quem_nao_tem_consolidacao_continua_barrando(casa):
     pessoa = casa.pessoa()
-    casa.pedir(casa.admin, "POST", "/pipeline/fonovisita", {"pessoaId": str(pessoa)})
+    casa.fonovisita(pessoa)
     assert [b["tipo"] for b in casa.previa(pessoa)["bloqueadores"]] == ["fila_trabalho_aberta"]
     assert casa.arquivar(pessoa).status_code == 409
     assert [status for *_, status in casa.fila(pessoa)] == ["aberto"]
@@ -284,3 +319,42 @@ def test_arquivar_ao_mesmo_tempo_que_mexem_na_pendencia(engine, casa, outro):  #
             concluiu = "concluir" in outro and mexeu.status_code == 200
             assert casa.situacao(pessoa) == (True, concluiu, not concluiu)
             assert {status for *_, status in casa.fila(pessoa)} == {"resolvido"}
+
+
+@pytest.mark.parametrize("com_decisao", [False, True], ids=["sem_decisao", "com_decisao_aberta"])
+def test_arquivar_ao_mesmo_tempo_que_lancam_decisao(engine, casa, com_decisao):  # noqa: F811
+    """Em qualquer ordem, quem foi arquivado fica sem nada aberto. Reativado, aceita a decisão."""
+
+    def preparar(arquivar_primeiro: bool):
+        pessoa = casa.pessoa()
+        if com_decisao:
+            casa.decidir(pessoa, "celula")
+        pedidos = [lambda: casa.arquivar(pessoa), lambda: casa.lancar(pessoa, "visitante")]
+        return (*(pedidos if arquivar_primeiro else reversed(pedidos)), pessoa)
+
+    vistos = set()
+    for arquivar_primeiro in (True, False):
+        for um, dois, pessoa in _encontros(engine, lambda p=arquivar_primeiro: preparar(p)):
+            arquivou, lancou = (um, dois) if arquivar_primeiro else (dois, um)
+            vistos.add((lancou.status_code, lancou.json().get("detail")))
+            assert _status(arquivou) == [(200, "")]
+            assert {status for *_, status in casa.fila(pessoa)} <= {"resolvido"}
+            assert _executar(engine, "select count(*) from consolidacoes where pessoa_id = :p "
+                             "and not concluida and abandonada_em is null", p=pessoa) == [(0,)]
+    assert vistos == {
+        (409, "Pessoa arquivada. Reative a pessoa antes de lançar a decisão."),
+        (409, "Pessoa já possui uma consolidação em aberto") if com_decisao else (200, None),
+    }
+    assert _status(casa.reativar(pessoa), casa.lancar(pessoa, "visitante")) == [(200, "")] * 2
+
+
+def test_excluir_a_igreja_espera_a_decisao_que_estao_lancando(engine, casa):  # noqa: F811
+    """A exclusão trava a igreja e depois as pessoas; por isso a decisão também começa pela igreja."""
+
+    def preparar():
+        outra = _Casa(engine, casa.http)
+        pessoa = outra.pessoa()
+        return lambda: outra.lancar(pessoa, "visitante"), lambda: _delete(engine, outra.id, None)
+
+    for lancou, _ in _encontros(engine, preparar):
+        assert _status(lancou) == [(200, "")]

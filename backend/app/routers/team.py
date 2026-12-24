@@ -217,6 +217,12 @@ def _pessoa_ativa_para_vinculo(pessoa: Pessoa | None) -> bool:
     return pessoa is not None and pessoa.arquivada_em is None and not pessoa.sem_interesse
 
 
+def _convite_pendente(conta: AppUser) -> bool:
+    """Convite ainda não ativado: ninguém entrou no painel com esta conta."""
+
+    return conta.status == "convidado" and conta.clerk_user_id is None
+
+
 def _pessoa_ativa_query_conditions(pessoa_model=Pessoa):
     """Predicados SQL equivalentes a ``_pessoa_ativa_para_vinculo``."""
 
@@ -735,25 +741,32 @@ def _trocar_vinculo(
                 "Selecione uma Pessoa ativa com interesse ministerial",
             )
         outra_conta = db.execute(
-            select(AppUser.email, AppUser.nome)
+            select(AppUser)
             .where(
                 AppUser.igreja_id == igreja_uuid,
                 AppUser.pessoa_id == nova,
                 AppUser.id != usuario_id,
             )
             .limit(1)
-        ).one_or_none()
+        ).scalar_one_or_none()
         if outra_conta is not None:
+            # Só desvincular um convite deixaria valendo o link que já foi enviado.
+            passo = (
+                "É um convite ainda não ativado: revogue e depois desvincule."
+                if _convite_pendente(outra_conta)
+                else "Desvincule essa conta primeiro."
+            )
             raise HTTPException(
                 status.HTTP_409_CONFLICT,
                 "Esta Pessoa já está vinculada a outra conta "
-                f"({outra_conta.email or outra_conta.nome}). Desvincule essa conta primeiro.",
+                f"({outra_conta.email or outra_conta.nome}). {passo}",
             )
         if app_user.status == REVOKED_USER_STATUS:
+            passo = "desvincule a Pessoa e " if nova == antiga else ""
             raise HTTPException(
                 status.HTTP_409_CONFLICT,
                 "Esta conta foi revogada e não pode ser ligada. "
-                "Para dar acesso de novo, convide com outro e-mail.",
+                f"Para dar acesso de novo, {passo}convide com outro e-mail.",
             )
     if nova == antiga:
         return
@@ -772,7 +785,9 @@ def _trocar_vinculo(
         if lidera is not None:
             raise HTTPException(
                 status.HTTP_409_CONFLICT,
-                "Transfira ou encerre a liderança antes de alterar o vínculo",
+                "Revogue o convite antes de desvincular a Pessoa"
+                if _convite_pendente(app_user)
+                else "Transfira ou encerre a liderança antes de alterar o vínculo",
             )
 
     app_user.pessoa_id = nova
@@ -954,7 +969,7 @@ def resend_invite(
             status_code=status.HTTP_404_NOT_FOUND, detail="Usuário não encontrado"
         )
 
-    if app_user.status != "convidado" or app_user.clerk_user_id is not None:
+    if not _convite_pendente(app_user):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="Somente convites pendentes podem ser reenviados",
@@ -1023,9 +1038,8 @@ def revoke_member(
     if app_user.status == REVOKED_USER_STATUS:
         return RevokeResponse(usuarioId=str(user_uuid), status=REVOKED_USER_STATUS)
 
-    # Cortar um convite ainda não ativado não tira o líder do painel: ninguém entrou.
-    convite_pendente = app_user.status == "convidado" and app_user.clerk_user_id is None
-    if getattr(app_user, "pessoa_id", None) is not None and not convite_pendente:
+    # Cortar um convite pendente não tira o líder do painel.
+    if getattr(app_user, "pessoa_id", None) is not None and not _convite_pendente(app_user):
         leads_active = db.execute(
             select(Celula.id)
             .where(

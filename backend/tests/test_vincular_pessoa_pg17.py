@@ -389,17 +389,29 @@ def _convites(engine, http) -> tuple[Callable, Callable]:  # noqa: F811
 
 
 def test_convite_de_quem_lidera_enviado_ao_email_errado(engine, http):  # noqa: F811
-    """Dá para cortar antes que ativem, e a Pessoa fica livre para o convite certo."""
+    """Dá para cortar antes que ativem, e a Pessoa fica livre para o convite certo.
+
+    Cada recusa diz o passo que falta; fazer o que ela manda leva ao fim.
+    """
     convidar, ativar = _convites(engine, http)
     igreja = _igreja(engine)
     ana, lider = _administrador(engine, igreja), _pessoa(engine, igreja)
     _celula(engine, igreja, lider)
 
-    errado = convidar(ana, lider, "errado@example.invalid")
+    errado, outra = convidar(ana, lider, "errado@example.invalid"), _conta(engine, igreja, "membro")
+    assert _resposta(_vincular(http, ana, outra, lider)()) == (
+        409, "Esta Pessoa já está vinculada a outra conta (errado@example.invalid). "
+        "É um convite ainda não ativado: revogue e depois desvincule.")
+    assert _resposta(_vincular(http, ana, errado, None)()) == (
+        409, "Revogue o convite antes de desvincular a Pessoa")
     assert _resposta(_tela_da_equipe(http, ana, "remover_acesso", errado)()) == (200, "")
     assert _resposta(ativar(errado)()) == (400, CONVITE_INVALIDO)
     assert _conta_agora(engine, errado) == (lider, "revogado", ["membro"])
 
+    assert _resposta(_vincular(http, ana, errado, _pessoa(engine, igreja))()) == (409, REVOGADA)
+    assert _resposta(_vincular(http, ana, errado, lider)()) == (
+        409, "Esta conta foi revogada e não pode ser ligada. "
+        "Para dar acesso de novo, desvincule a Pessoa e convide com outro e-mail.")
     assert _resposta(_vincular(http, ana, errado, None)()) == (200, "")
     certo = convidar(ana, lider, "certo@example.invalid")
     assert _resposta(ativar(certo)()) == (200, "")
@@ -416,6 +428,9 @@ def test_conta_que_entra_no_painel_continua_presa_a_lideranca(engine, http, stat
         _executar(engine, "update app_users set clerk_user_id = null where id = :u", u=conta["id"])
     _celula(engine, igreja, conta["pessoa"])
     assert _resposta(_tela_da_equipe(http, ana, "remover_acesso", conta)()) == (409, LIDERA_CELULA)
+    assert _resposta(_vincular(http, ana, conta, None)()) == (409, LIDERANCA)
+    outra = _conta(engine, igreja, "membro")
+    assert _resposta(_vincular(http, ana, outra, conta["pessoa"])()) == _ja_ligada(engine, conta)
     assert _conta_agora(engine, conta)[:2] == (conta["pessoa"], status)
 
 

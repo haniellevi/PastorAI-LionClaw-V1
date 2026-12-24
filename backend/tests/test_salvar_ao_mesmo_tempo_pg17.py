@@ -150,11 +150,21 @@ def _celula(engine, igreja, lider) -> uuid.UUID:  # noqa: F811
     return celula
 
 
-def _aprovar_multiplicacao(engine, http, quem, igreja, pessoa) -> Callable:  # noqa: F811
+def _salvar_celula(engine, http, quem, lider) -> Callable:  # noqa: F811
+    """Cria a célula já com o líder, que ganha o papel na mesma gravação."""
+    _executar(engine, "update pessoas set apto_lider = true where id = :p", p=lider)
+    corpo = {"nome": "Célula Nova Fictícia", "coberturaEspiritual": "Fictícia",
+             "liderId": str(lider), "ativo": True}
+    return lambda: http.post("/cells", json=corpo, headers=quem["headers"])
+
+
+def _aprovar_multiplicacao(engine, http, quem, igreja, pessoa, novo_lider=None) -> Callable:  # noqa: F811
     """Grava a ficha de quem muda de célula e só depois o nome de quem aprovou."""
-    lider, novo_lider = _pessoa(engine, igreja), _pessoa(engine, igreja)
+    lider = _pessoa(engine, igreja)
     celula, pedido = _celula(engine, igreja, lider), uuid.uuid4()
-    _conta(engine, igreja, "pastor", pessoa=novo_lider)
+    if novo_lider is None:
+        novo_lider = _pessoa(engine, igreja)
+        _conta(engine, igreja, "pastor", pessoa=novo_lider)
     _executar(engine, "update pessoas set apto_lider = true where id = :p", p=novo_lider)
     _executar(engine, "insert into celula_membro(igreja_id, celula_id, pessoa_id, papel) "
               "values (:i, :c, :p, 'membro')", i=igreja, c=celula, p=pessoa)
@@ -473,9 +483,10 @@ def test_excluir_a_igreja_e_mudar_um_acesso_nao_se_cruzam(engine, http, gestao):
 # --------------------------------------------------------------------------
 # Choque que nenhuma ordem de travas evita
 # --------------------------------------------------------------------------
-@pytest.mark.parametrize("gravacao", [*ACESSO, "atribuir", "retificar"])
+@pytest.mark.parametrize("gravacao", [
+    *ACESSO, "salvar_celula", "aprovar_multiplicacao", "atribuir", "retificar"])
 def test_choque_de_travas_pede_para_tentar_de_novo(engine, http, monkeypatch, gravacao):  # noqa: F811
-    """A equipe trava a ficha e depois a conta; Responsabilidades, a conta e depois a ficha.
+    """A equipe e a célula travam a ficha e depois a conta; Responsabilidades, a conta e depois a ficha.
 
     O outro lado trava as mesmas duas linhas ao contrário. Quem o banco derruba não grava
     nada e recebe um recado, não um erro 500.
@@ -485,9 +496,14 @@ def test_choque_de_travas_pede_para_tentar_de_novo(engine, http, monkeypatch, gr
     pessoa = _pessoa(engine, igreja)
     conta = _conta(engine, igreja, "pastor", pessoa=pessoa)
     ficha, acesso = ("pessoas", pessoa), ("app_users", conta["id"])
+    do_outro = acesso, ficha
     if gravacao in ACESSO:
-        do_outro = acesso, ficha
         pedido = _tela_da_equipe(http, _administrador(engine, igreja), gravacao, conta)
+    elif gravacao == "salvar_celula":
+        pedido = _salvar_celula(engine, http, _administrador(engine, igreja), pessoa)
+    elif gravacao == "aprovar_multiplicacao":
+        pedido = _aprovar_multiplicacao(engine, http, _administrador(engine, igreja), igreja,
+                                        _pessoa(engine, igreja), novo_lider=pessoa)
     else:
         do_outro = ficha, acesso
         errado = None
@@ -497,7 +513,8 @@ def test_choque_de_travas_pede_para_tentar_de_novo(engine, http, monkeypatch, gr
 
     def retrato() -> list:
         return [_executar(engine, f"select t::text from {tabela} t order by 1")
-                for tabela in ("app_users", "user_roles", "responsabilidades_setor")]
+                for tabela in ("app_users", "user_roles", "responsabilidades_setor",
+                               "celulas", "celula_membro", "celula_solicitacao")]
 
     antes = retrato()
     chamada, outro = _Call(pedido), _Holder(engine)
