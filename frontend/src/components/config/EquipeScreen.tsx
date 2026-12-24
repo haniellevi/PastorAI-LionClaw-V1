@@ -420,7 +420,7 @@ export function EquipeScreen() {
         header: "Ações",
         width: "1px",
         cell: (m) => (
-          <div style={{ display: "flex", gap: 6, justifyContent: "flex-end" }}>
+          <div className="row-actions">
             <button type="button" className="btn btn-sm" onClick={() => setLinking(m)}
               aria-label={`Vincular Pessoa a ${m.nome}`}>Vincular Pessoa</button>
             <button type="button" className="btn btn-sm" onClick={() => openEdit(m)}>

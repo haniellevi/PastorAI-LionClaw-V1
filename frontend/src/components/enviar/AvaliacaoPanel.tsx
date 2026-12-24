@@ -16,6 +16,7 @@ const ROTULO_OPCAO: Record<OpcaoEscrita, string> = {
   retificar_para_confirmacao: 'Retificar para confirmação da indicação administrativa',
 };
 const dataCurta = (iso: string) => new Date(iso).toLocaleDateString('pt-BR');
+const CONFLITO = 'A decisão não foi confirmada, porque houve outra alteração ao mesmo tempo. O motivo foi mantido.';
 
 function corpoDaOpcao(opcao: OpcaoEscrita, detalhe: DetalheV1, motivo: string): Omit<DecisaoInput, 'id'> {
   if (opcao === 'nao_apto') return { decisao: 'nao_apto', origem: 'avaliacao', motivo };
@@ -51,7 +52,8 @@ export function AvaliacaoPanel({ pessoaId, token, onExpired, onSaved }: {
   const detalhe = data?.formato === 'v1' ? data.detalhe : null;
   const recebeDecisao = detalhe ? !detalhe.pessoa.arquivada && !detalhe.pessoa.csim : false;
   const opcoes = detalhe && recebeDecisao && detalhe.escrita.estado === 'habilitada' ? detalhe.escrita.opcoes : [];
-  const escolhida = opcao && opcoes.includes(opcao) ? opcao : opcoes[0] ?? null;
+  // Uma escolha que deixou de valer fica vazia: não vira outra decisão sozinha.
+  const escolhida = opcao ? opcoes.find(o => o === opcao) ?? null : opcoes[0] ?? null;
 
   async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -64,6 +66,7 @@ export function AvaliacaoPanel({ pessoaId, token, onExpired, onSaved }: {
       await postAvaliacao(token, pessoaId, pending.current!);
     } catch (err) {
       if (err instanceof SessionExpiredError) onExpired();
+      else if (err instanceof ApiError && err.status === 409) await reloadAfterConflict(escolhida);
       else setError({ message: err instanceof Error ? err.message : 'Não foi possível registrar a avaliação.', retry: false });
       setBusy(false);
       return;
@@ -83,6 +86,19 @@ export function AvaliacaoPanel({ pessoaId, token, onExpired, onSaved }: {
       if (err instanceof SessionExpiredError) onExpired();
       else setError(prev => prev ?? { message: err instanceof Error ? err.message : 'Não foi possível atualizar o cadastro.', retry: false });
     } finally { setBusy(false); }
+  }
+
+  // Conflito: só libera repetir sobre o histórico relido. Motivo, opção e id do envio ficam.
+  async function reloadAfterConflict(enviada: OpcaoEscrita) {
+    setOpcao(enviada);
+    try {
+      setData(await load());
+      setError({ message: `${CONFLITO} Confira o histórico antes de registrar de novo.`, retry: false });
+    } catch (err) {
+      if (err instanceof SessionExpiredError) { onExpired(); return; }
+      setData(null);
+      setError({ message: `${CONFLITO} Não foi possível atualizar o histórico: ${err instanceof Error ? err.message : 'erro desconhecido'}`, retry: true });
+    }
   }
 
   const retry = () => { setError(null); setData(null); setAttempt(n => n + 1); };
@@ -106,7 +122,8 @@ export function AvaliacaoPanel({ pessoaId, token, onExpired, onSaved }: {
           <fieldset disabled={busy}>
             <legend>Decisão da coordenação</legend>
             <div className="field"><label htmlFor={`${prefix}-decisao`}>Decisão</label>
-              <select id={`${prefix}-decisao`} value={escolhida ?? ''} onChange={e => setOpcao(e.target.value as OpcaoEscrita)}>
+              <select id={`${prefix}-decisao`} required value={escolhida ?? ''} onChange={e => setOpcao(e.target.value as OpcaoEscrita)}>
+                {escolhida ? null : <option value="">Selecione a decisão…</option>}
                 {opcoes.map(o => <option key={o} value={o}>{ROTULO_OPCAO[o]}</option>)}
               </select></div>
             {escolhida === 'retificar_para_confirmacao' && ultima ? <p>Corrige a decisão de {dataCurta(ultima.criada_em)}.</p> : null}
