@@ -28,7 +28,6 @@ INSTITUTIONAL_ALIASES = {"contato@igreja12.com.br", "no-reply@igreja12.com.br"}
 # Exact technical contexts confirmed during triage. These are NOT global phone
 # exceptions; executable assignments, other symbols and changed text still fail.
 REVIEWED_DOCSTRINGS = {
-    "backend/app/domain/phone.py": ("normalize_phone", "9e653f83ac8df81f5ddba799ec644c2db4e4fecedca3fb76096b0b7013efe56a"),
     "backend/app/services/evolution.py": ("numero_from_jid", "cefda5e588f75ab89f2c2477051ff1e37be7cc700ea2693e72bcab0291c24a70"),
 }
 REVIEWED_DEPRECATION = (
