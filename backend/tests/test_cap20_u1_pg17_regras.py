@@ -262,7 +262,9 @@ def test_members_audience_is_whoever_counts_as_member(http, engine, change, memb
     assert (_actions(http, MEMBER, did) is not None) is member
 
 
-def test_withdrawal_in_the_middle_of_a_read_hides_the_text(http, engine):  # noqa: F811
+@pytest.mark.parametrize("route, answer", [
+    ("versoes/{vid}", (404, {"detail": "Versão não encontrada"})), ("busca?q=fictício", (200, []))])
+def test_withdrawal_in_the_middle_of_a_read_hides_the_text(http, engine, route, answer):  # noqa: F811
     did, vid = _draft(http)
     _release(http, did, vid)
     withdrawn = []
@@ -278,7 +280,8 @@ def test_withdrawal_in_the_middle_of_a_read_hides_the_text(http, engine):  # noq
                 other.execute(text("update conhecimento_documentos set vigente_id=null "
                                    "where id=:d"), {"d": did})
 
-    assert _read(http, MEMBER, vid) == 404
+    response = http.get("/conhecimento/" + route.format(vid=vid), headers=_auth(MEMBER))
+    assert (response.status_code, response.json()) == answer
     assert withdrawn == [vid]
 
 

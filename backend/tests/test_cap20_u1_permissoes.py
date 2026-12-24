@@ -407,9 +407,12 @@ def test_reading_authorizes_and_fetches_the_text_in_one_statement(world):
     """Sem intervalo entre conferir e buscar, retirada no meio não expõe o texto."""
     uid = world.user(world.a, "membro")
     denied(lambda: editorial.ler(db_double(), current(world, uid), uuid4()), 404)
-    [(sql, params)] = [s for s in world.statements if "conhecimento_versoes" in s[0]]
-    assert "v.conteudo" in sql and service.LEITURA_SQL in sql
-    assert "v.igreja_id=:t" in sql and params["t"] == world.a
+    assert editorial.buscar(db_double(), current(world, uid), "fictício") == []
+    found = [s for s in world.statements if "conhecimento_versoes" in s[0]]
+    assert len(found) == 2  # uma por leitura
+    for sql, params in found:
+        assert "v.conteudo" in sql and service.LEITURA_SQL in sql
+        assert "v.igreja_id=:t" in sql and params["t"] == world.a
 
 
 @pytest.mark.parametrize("role, statements", [("admin", 4), ("pastor", 6), ("membro", 4)])
@@ -678,6 +681,7 @@ def test_get_routes_take_no_lock(world, http, role):
     client, db = http(uid)
     assert client.get(f"/conhecimento/versoes/{vid}").json()["id"] == str(vid)
     assert client.get("/conhecimento/documentos").json()["documentos"] == []
+    assert client.get("/conhecimento/busca", params={"q": "fictício"}).json() == []
     assert world.statements and not db.execute.called
     for sql, _ in world.statements:
         assert "for share" not in sql and "for update" not in sql

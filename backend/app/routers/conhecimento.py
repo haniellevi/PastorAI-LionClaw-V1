@@ -118,6 +118,11 @@ def revogar(did: UUID,payload: AcaoInput,db: Session=DB,user: CurrentUser=USER):
     return result
 
 
+@router.get('/busca')
+def buscar(q: str=Query(max_length=200),db: Session=DB,user: CurrentUser=USER):
+    return service.buscar(db,user,q)
+
+
 @router.get('/versoes/{vid}')
 def ler(vid: UUID,db: Session=DB,user: CurrentUser=USER):
     return service.ler(db,user,vid)
