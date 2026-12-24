@@ -891,6 +891,10 @@ function InboxSession() {
       setMessages([]);
       messagesRef.current = [];
       clearAuthedResponseCache();
+      if (!receipt) {
+        setDeleteTarget(null);
+        flashToast({ kind: "ok", text: "Conversa excluída." });
+      }
     } catch (err) {
       if (handleSessionError(err)) return;
       setDeleteError(
@@ -899,7 +903,7 @@ function InboxSession() {
     } finally {
       setDeleting(false);
     }
-  }, [token, deleteTarget, selectedId, handleSessionError]);
+  }, [token, deleteTarget, selectedId, handleSessionError, flashToast]);
 
   const refreshDeletionReceipt = async () => {
     if (!token || !deleteTarget) return;

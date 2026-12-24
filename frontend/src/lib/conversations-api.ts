@@ -330,12 +330,13 @@ export async function sendMedia(
 /**
  * Exclui permanentemente uma conversa (mensagens + mídia). Ação destrutiva e
  * restrita ao admin no backend (403 caso contrário). Retorna recibo privado da #509;
- * limpeza externa pode continuar pendente após o commit.
+ * limpeza externa pode continuar pendente após o commit. Servidor sem recibo
+ * responde 204: a conversa foi apagada e o retorno é null.
  */
 export async function deleteConversation(
   token: string,
   conversationId: string,
-): Promise<PrivateDeletionReceipt> {
+): Promise<PrivateDeletionReceipt | null> {
   const res = await authedFetch(token, `/conversations/${conversationId}`, {
     method: "DELETE",
   });
@@ -343,6 +344,7 @@ export async function deleteConversation(
     const detail = await readDetail(res);
     throw new ApiError(res.status, detail ?? "Não foi possível excluir a conversa.");
   }
+  if (res.status === 204) return null;
   return readDeletionReceipt(await res.json());
 }
 
