@@ -42,6 +42,10 @@ _ACCEPT_PHRASES: frozenset[str] = frozenset(
     }
 )
 
+# "Aceito?" é pergunta e "ok 👎" é recusa, mesmo com a palavra certa. Só o símbolo
+# puro: com o seletor invisível (U+FE0F) na lista, "Aceito ❤" deixaria de valer.
+_NOT_ACCEPT_SIGNS: frozenset[str] = frozenset("?❓❔👎❌🚫🙅✖❎⛔🛑✋✗✘🖕")
+
 # Opt-out request phrases (US-32). Generic verbs such as "sair", "parar",
 # "cancelar" and "remover" are intentionally accepted only when they refer to
 # messages, communications or a recipient list. This avoids interpreting normal
@@ -100,6 +104,8 @@ def is_acceptance(text: str | None) -> bool:
         char for char in unicodedata.normalize("NFKD", text.casefold())
         if not unicodedata.combining(char)
     )
+    if _NOT_ACCEPT_SIGNS.intersection(unaccented):
+        return False
     words = re.findall(r"\w+", unaccented)
     if {"mas", "porem", "nao"}.intersection(words):
         return False
@@ -147,3 +153,19 @@ def term_text(current_version: str, igreja_nome: str | None = None) -> str:
         f"alguns dados além do seu nome e telefone. Você autoriza? "
         f"Responda 'Aceito' para concordar. (Termo {current_version})"
     )
+
+
+def is_term_text(text: str | None, version: str) -> bool:
+    """True se `text` é o termo desta versão, para qualquer nome de igreja."""
+    before, after = term_text(version, "\0").split("\0")
+    return (
+        isinstance(text, str) and text.startswith(before) and text.endswith(after)
+    )
+
+
+def term_delivered_event(version: str) -> str:
+    """Evento de agent_conversation_logs que prova que o termo saiu.
+
+    A versão vai no nome porque o log mascara números longos do payload.
+    """
+    return f"consent_term_delivered:{version}"

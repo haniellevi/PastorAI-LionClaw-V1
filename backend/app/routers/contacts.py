@@ -46,6 +46,7 @@ from app.domain.phone import normalize_phone, phone_suffix
 from app.services.pessoa_dedup import (
     _PG_UNIQUE_VIOLATION,
     _is_pessoa_phone_unique_violation,
+    find_active_pessoa_by_phone,
     insert_pessoa_or_get_winner,
     lock_canonical_phone,
 )
@@ -1188,6 +1189,11 @@ def archive_contact(
     )
 
 
+_UNARCHIVE_PHONE_IN_USE = (
+    "Não é possível reativar: já existe uma pessoa ativa com este telefone nesta igreja."
+)
+
+
 @router.post("/{pessoa_id}/unarchive", response_model=UnarchiveContactResponse)
 def unarchive_contact(
     pessoa_id: str,
@@ -1200,9 +1206,8 @@ def unarchive_contact(
     ``arquivada_em/arquivada_por/arquivada_motivo`` e grava uma linha
     append-only em ``pessoa_arquivamento_evento`` com ``acao='reativada'`` —
     a metade do enum modelada em W3.2A e nunca usada até aqui. A pessoa volta
-    às listas normais (o índice parcial ``uq_pessoas_telefone_ativa`` cobre
-    apenas ``arquivada_em IS NULL``; se outra pessoa ATIVA já usa o mesmo
-    telefone, o banco rejeita e nada é aplicado — rollback total).
+    às listas normais. Se outra pessoa ATIVA já usa o mesmo telefone, ainda que
+    escrito de outro jeito, responde 409 e nada é aplicado.
 
     A query filtra ``igreja_id`` EXPLICITAMENTE (além da RLS): pessoa de outra
     igreja responde 404 sem revelar existência. Reativar pessoa NÃO arquivada
@@ -1217,13 +1222,16 @@ def unarchive_contact(
         ) from exc
 
     igreja_uuid = uuid.UUID(current_user.igreja_id)
+    # Filtro explícito de tenant (regra de ouro), além da RLS.
+    da_igreja = select(Pessoa).where(
+        Pessoa.id == pessoa_uuid, Pessoa.igreja_id == igreja_uuid
+    )
+    # Telefone antes da ficha: a mesma ordem de editar e de ativar convite.
+    lida = db.execute(da_igreja).scalar_one_or_none()
+    canonical = normalize_phone(lida.telefone if lida is not None else "")
+    lock_canonical_phone(db, igreja_id=igreja_uuid, canonical=canonical)
     pessoa = db.execute(
-        select(Pessoa)
-        .where(
-            Pessoa.id == pessoa_uuid,
-            # Filtro explícito de tenant (regra de ouro), além da RLS.
-            Pessoa.igreja_id == igreja_uuid,
-        )
+        da_igreja.execution_options(populate_existing=True)
         # Lock pessimista: serializa unarchives concorrentes da MESMA pessoa —
         # a segunda transação só lê o estado APÓS o commit da primeira e cai no
         # 409 "não está arquivada" em vez de gravar um 2º evento 'reativada'.
@@ -1238,6 +1246,21 @@ def unarchive_contact(
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="Pessoa não está arquivada",
+        )
+
+    # Mesma conferência de criar e editar. ``uq_pessoas_telefone_ativa`` compara
+    # o telefone como foi digitado: com e sem 55 passariam duas fichas ativas, e
+    # a fila recusa as mensagens de um número com duas (nem o SAIR entra).
+    if normalize_phone(pessoa.telefone) != canonical:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="O telefone desta pessoa mudou agora. Tente de novo.",
+        )
+    if canonical and find_active_pessoa_by_phone(
+        db, igreja_id=igreja_uuid, canonical=canonical
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail=_UNARCHIVE_PHONE_IN_USE
         )
 
     motivo_original = (pessoa.arquivada_motivo or "").strip()
@@ -1277,11 +1300,7 @@ def unarchive_contact(
         if getattr(exc.orig, "pgcode", None) != _PG_UNIQUE_VIOLATION:
             raise
         raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=(
-                "Não é possível reativar: já existe uma pessoa ativa com este "
-                "telefone nesta igreja."
-            ),
+            status_code=status.HTTP_409_CONFLICT, detail=_UNARCHIVE_PHONE_IN_USE
         ) from exc
 
     return UnarchiveContactResponse(

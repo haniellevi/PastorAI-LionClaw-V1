@@ -409,7 +409,12 @@ class SlaEngine:
                 if progress_callback is not None:
                     progress_callback()
                 try:
-                    if self._evolution.send_text(instance, phone, texto) is not False:
+                    if (
+                        self._evolution.send_text(
+                            instance, phone, texto, igreja_id=breach.igreja_id
+                        )
+                        is not False
+                    ):
                         sent_to.append(phone)
                 except EvolutionError:
                     logger.warning(

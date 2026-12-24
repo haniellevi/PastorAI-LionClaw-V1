@@ -92,7 +92,10 @@ class SpyEvolution:
         self.fail = fail
         self.close_calls = 0
 
-    def send_text(self, instance: str, telefone: str, texto: str) -> bool:
+    def send_text(
+        self, instance: str, telefone: str, texto: str, *, igreja_id: object
+    ) -> bool:
+        assert igreja_id == _IGREJA
         if self.fail:
             raise EvolutionError("boom")
         self.sent.append((instance, telefone, texto))

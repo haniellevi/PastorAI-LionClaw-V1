@@ -20,21 +20,27 @@ from __future__ import annotations
 
 import datetime as dt
 import threading
+import time
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
+from types import ModuleType
 
 import pytest
 from fastapi import HTTPException
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import Engine
-from sqlalchemy.orm import sessionmaker
+from sqlalchemy.exc import OperationalError
+from sqlalchemy.orm import Session, sessionmaker
 
 # Importar session.py registra (uma vez) o listener after_begin do seam de
 # tenant — paridade com produção. Sessões não marcadas ⇒ no-op.
 import app.db.session  # noqa: F401
 from app.db.models import AppUser, Base, Igreja, Pessoa
 from app.deps import CurrentUser
+from app.domain.phone import normalize_phone
+from app.routers import auth, contacts
 from app.routers.contacts import reactivate_communications, unarchive_contact
+from app.services.pessoa_dedup import lock_canonical_phone
 
 # Fixture opt-in (guard de produção + skip sem a env var). noqa: F401 — fixture
 # do pytest usada por injeção, não importação "morta".
@@ -45,6 +51,7 @@ pytestmark = pytest.mark.rls_integration
 _SCHEMA = "fech2_concurrency"
 _IGREJA = uuid.UUID("3c3c3c3c-0000-0000-0000-00000000cc01")
 _ADMIN = uuid.UUID("3c3c3c3c-0000-0000-0000-00000000ad01")
+_TELEFONE = "11912340001"
 
 
 @pytest.fixture
@@ -108,7 +115,7 @@ def _seed(factory: sessionmaker, *, optout: bool, arquivada: bool) -> uuid.UUID:
                 id=pessoa_id,
                 igreja_id=_IGREJA,
                 nome="Pessoa Corrida",
-                telefone="11912340001",
+                telefone=_TELEFONE,
                 optout=optout,
                 arquivada_em=(
                     dt.datetime(2026, 7, 1, tzinfo=dt.timezone.utc)
@@ -251,3 +258,204 @@ def test_concurrent_unarchives_yield_one_event(engine_fx: Engine) -> None:
         )
         == 1
     )
+
+
+def _reativar(factory: sessionmaker, pessoa_id: uuid.UUID) -> object:
+    session = factory()
+    try:
+        return unarchive_contact(
+            str(pessoa_id), db=session, current_user=_current_user()
+        )
+    except (HTTPException, OperationalError) as exc:  # OperationalError: impasse
+        return exc
+    finally:
+        session.close()
+
+
+def _ativas(factory: sessionmaker) -> list[str]:
+    with factory() as session:
+        return list(
+            session.execute(
+                text("select telefone from pessoas where arquivada_em is null")
+            ).scalars()
+        )
+
+
+@pytest.mark.parametrize("ativo", ["55" + _TELEFONE, "(11) 1234-0001"])
+def test_unarchive_refuses_same_phone_written_differently(
+    engine_fx: Engine, ativo: str
+) -> None:
+    """Duas fichas ativas do mesmo número fariam a fila recusar as mensagens."""
+    factory = _factory(engine_fx)
+    pessoa_id = _seed(factory, optout=False, arquivada=True)
+    with factory() as session:
+        session.add(Pessoa(igreja_id=_IGREJA, nome="Ficha Nova", telefone=ativo))
+        session.commit()
+
+    resposta = _reativar(factory, pessoa_id)
+
+    assert isinstance(resposta, HTTPException) and resposta.status_code == 409
+    assert "já existe uma pessoa ativa com este telefone" in resposta.detail
+    assert _ativas(factory) == [ativo]
+    assert (
+        _count(
+            factory,
+            "select count(*) from pessoa_arquivamento_evento where pessoa_id = :p",
+            pessoa_id,
+        )
+        == 0
+    )
+
+
+def test_unarchive_waits_for_message_creating_the_same_person(
+    engine_fx: Engine,
+) -> None:
+    """Chega mensagem do número no instante da reativação: só uma ficha fica."""
+    factory = _factory(engine_fx)
+    pessoa_id = _seed(factory, optout=False, arquivada=True)
+    respostas: list[object] = []
+    reativacao = threading.Thread(
+        target=lambda: respostas.append(_reativar(factory, pessoa_id))
+    )
+    with factory() as fila:
+        lock_canonical_phone(
+            fila, igreja_id=_IGREJA, canonical=normalize_phone(_TELEFONE)
+        )
+        fila.add(
+            Pessoa(igreja_id=_IGREJA, nome="Pela Fila", telefone="55" + _TELEFONE)
+        )
+        fila.flush()
+        reativacao.start()
+        reativacao.join(timeout=1)
+        esperou = reativacao.is_alive()
+        fila.commit()
+    reativacao.join(timeout=20)
+
+    assert esperou, "reativou sem esperar a fila"
+    assert isinstance(respostas[0], HTTPException)
+    assert _ativas(factory) == ["55" + _TELEFONE]
+
+
+def test_unarchive_ignores_other_records_without_a_number(engine_fx: Engine) -> None:
+    """Ficha antiga sem algarismo no telefone não é "o mesmo telefone" de outra."""
+    factory = _factory(engine_fx)
+    pessoa_id = _seed(factory, optout=False, arquivada=True)
+    with factory() as session:
+        session.execute(
+            text("update pessoas set telefone = 'sem telefone' where id = :p"),
+            {"p": pessoa_id},
+        )
+        session.add(Pessoa(igreja_id=_IGREJA, nome="Outra", telefone="não informado"))
+        session.commit()
+
+    assert _reativar(factory, pessoa_id).arquivada is False
+
+
+def _espera_alguem_na_trava(factory: sessionmaker) -> None:
+    """Segue só quando o banco mostra uma sessão parada na trava do telefone."""
+    prazo = time.monotonic() + 20
+    with factory() as session:
+        while time.monotonic() < prazo:
+            if session.execute(
+                text(
+                    "select count(*) from pg_locks "
+                    "where locktype = 'advisory' and not granted"
+                )
+            ).scalar_one():
+                return
+            time.sleep(0.02)
+    pytest.fail("ninguém chegou à trava do telefone")
+
+
+def _editar(session: Session, pessoa_id: uuid.UUID, telefone: str) -> None:
+    contacts.update_contact(
+        str(pessoa_id),
+        contacts.UpdateContactRequest(telefone=telefone),
+        db=session,
+        current_user=_current_user(),
+    )
+
+
+def _ativar_convite(session: Session, _pessoa_id: uuid.UUID, telefone: str) -> None:
+    convidado = AppUser(
+        igreja_id=_IGREJA,
+        nome="Convidado",
+        email="convidado@igreja.test",
+        status="convidado",
+    )
+    session.add(convidado)
+    session.flush()
+    with pytest.raises(HTTPException) as recusa:
+        auth._prepare_cadastro_pessoa(
+            session, convidado, telefone, normalize_phone(telefone)
+        )
+    assert recusa.value.status_code == 409
+
+
+@pytest.mark.parametrize(
+    ("modulo", "outro_caminho", "telefone_final"),
+    [(contacts, _editar, "55" + _TELEFONE), (auth, _ativar_convite, _TELEFONE)],
+    ids=["editar", "convite"],
+)
+def test_unarchive_takes_the_phone_before_the_record(
+    engine_fx: Engine,
+    monkeypatch: pytest.MonkeyPatch,
+    modulo: ModuleType,
+    outro_caminho: Callable[[Session, uuid.UUID, str], None],
+    telefone_final: str,
+) -> None:
+    """Telefone e depois ficha, como editar e ativar convite.
+
+    O outro caminho pega o telefone e só segue para a ficha quando o banco mostra
+    a reativação esperando. Na ordem contrária, um segura o que o outro quer e o
+    PostgreSQL derruba um dos dois: erro 500 para quem estava no painel.
+    """
+    factory = _factory(engine_fx)
+    pessoa_id = _seed(factory, optout=False, arquivada=True)
+    respostas: list[object] = []
+    reativacao = threading.Thread(
+        target=lambda: respostas.append(_reativar(factory, pessoa_id))
+    )
+
+    def trava_e_deixa_a_reativacao_chegar(db: Session, **telefone) -> None:
+        lock_canonical_phone(db, **telefone)
+        monkeypatch.setattr(modulo, "lock_canonical_phone", lock_canonical_phone)
+        reativacao.start()
+        _espera_alguem_na_trava(factory)
+
+    monkeypatch.setattr(
+        modulo, "lock_canonical_phone", trava_e_deixa_a_reativacao_chegar
+    )
+    with factory() as session:
+        outro_caminho(session, pessoa_id, "55" + _TELEFONE)
+    reativacao.join(timeout=20)
+
+    assert not isinstance(respostas[0], Exception), respostas[0]
+    assert _ativas(factory) == [telefone_final]
+
+
+def test_unarchive_refuses_when_the_phone_changes_meanwhile(
+    engine_fx: Engine,
+) -> None:
+    """A trava é do número antigo: o novo voltaria sem ninguém ter conferido."""
+    factory = _factory(engine_fx)
+    pessoa_id = _seed(factory, optout=False, arquivada=True)
+    respostas: list[object] = []
+    reativacao = threading.Thread(
+        target=lambda: respostas.append(_reativar(factory, pessoa_id))
+    )
+    with factory() as segura:
+        lock_canonical_phone(
+            segura, igreja_id=_IGREJA, canonical=normalize_phone(_TELEFONE)
+        )
+        reativacao.start()
+        _espera_alguem_na_trava(factory)
+        with factory() as edicao:
+            # Sem prazo, quem já segura a ficha deixaria o teste parado aqui.
+            edicao.execute(text("set local lock_timeout = '5s'"))
+            _editar(edicao, pessoa_id, "11912340002")
+    reativacao.join(timeout=20)
+
+    assert isinstance(respostas[0], HTTPException), respostas[0]
+    assert respostas[0].status_code == 409
+    assert _ativas(factory) == []

@@ -13,6 +13,8 @@ from urllib.parse import urlparse
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from app.domain.phone import exact_br_phone
+
 # Minimum length (chars) for a dedicated production session secret (BAIXO-001).
 MIN_SESSION_SECRET_LEN = 32
 
@@ -192,8 +194,13 @@ class Settings(BaseSettings):
     # MVP (piloto): igrejas (igreja_id separados por vírgula) com WhatsApp
     # AUTOMÁTICO — o agente responde e os avisos automáticos podem sair. Vazio =
     # nenhuma (só ingestão). O envio real ainda depende de ALLOW_REAL_SENDS.
-    # Envios feitos por uma pessoa no painel não dependem desta lista.
     whatsapp_piloto_igreja_ids: str = Field(default="")
+    # Celulares da equipe interna, separados por vírgula, 13 algarismos cada (55 +
+    # DDD + 9 + número): os únicos que recebem WhatsApp, do robô ou do painel, e
+    # só da igreja que está no piloto acima. Vazio, ausente ou com QUALQUER
+    # entrada diferente disso = ninguém recebe.
+    # repr=False: a configuração impressa num log ou erro não mostra telefones.
+    whatsapp_equipe_telefones: str = Field(default="", repr=False)
     # Cobranças/escalações de SLA por WhatsApp (cron). Desligado por padrão
     # mesmo nas igrejas piloto: ao ligar, o acúmulo pendente sai de uma vez.
     whatsapp_sla_enabled: bool = Field(default=False)
@@ -206,6 +213,35 @@ class Settings(BaseSettings):
             if item.strip()
         }
         return bool(wanted) and wanted in allowed
+
+    @property
+    def whatsapp_equipe(self) -> frozenset[str]:
+        """Celulares da equipe; lista vazia ou com erro não libera ninguém.
+
+        Cada entrada precisa dos 13 algarismos (55 + DDD + 9 + número). Com um a
+        menos, ``exact_br_phone`` completaria com o 9 e liberaria outra pessoa.
+
+        Não levanta: um erro de digitação aqui não pode derrubar o serviço nem
+        aparecer (com telefone) numa mensagem de erro.
+        """
+        phones: set[str] = set()
+        for item in self.whatsapp_equipe_telefones.split(","):
+            phone = exact_br_phone(item, require_country=True)
+            if phone is None or len(re.sub(r"\D", "", item)) != 13:
+                return frozenset()
+            phones.add(phone)
+        return frozenset(phones)
+
+    def whatsapp_destino(self, igreja_id: object, telefone: str | None) -> str | None:
+        """Número a discar se igreja E telefone estão liberados; senão ``None``.
+
+        Devolve sempre com 55, que é o número conferido: sem o país, o WhatsApp
+        poderia ler os mesmos dígitos como um número de outro lugar.
+        """
+        phone = exact_br_phone(telefone)
+        if igreja_id is None or phone is None or phone not in self.whatsapp_equipe:
+            return None
+        return phone if self.whatsapp_piloto(igreja_id) else None
 
     # ---- Asaas (billing/assinatura - US-36/RF-42) ---------------------------
     asaas_api_url: str = Field(default="https://api.asaas.com/v3")

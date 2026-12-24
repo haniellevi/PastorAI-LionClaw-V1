@@ -33,11 +33,18 @@ from app.services.outbound_guard import (
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+# Trava por pessoa ABERTA para este par: aqui só a trava geral decide.
+_IGREJA = "11111111-1111-1111-1111-111111111111"
+_EQUIPE = "55" + "11999990000"  # por partes: ver test_source_contact_privacy.py
+
+
 def _settings(**over) -> Settings:
     """Settings de não-produção COM credenciais — assim, se o guard falhasse, o
     método tentaria a rede e o transport bloqueante (abaixo) acusaria."""
     base = dict(
         app_env="staging",
+        whatsapp_piloto_igreja_ids=_IGREJA,
+        whatsapp_equipe_telefones=_EQUIPE,
         evolution_api_url="http://evo:8080",
         evolution_api_key="SECRET_EVO_KEY",
         evolution_webhook_secret="webhook-secret",
@@ -144,13 +151,15 @@ def test_default_settings_block_sends() -> None:
 # ---------------------------------------------------------------------------
 def test_send_text_blocked(monkeypatch) -> None:
     _block_network(monkeypatch)
-    assert EvolutionClient(_settings()).send_text("igreja-1", "5511999990000", "oi") is False
+    assert EvolutionClient(_settings()).send_text(
+        "igreja-1", "5511999990000", "oi", igreja_id=_IGREJA
+    ) is False
 
 
 def test_send_media_blocked(monkeypatch) -> None:
     _block_network(monkeypatch)
     ok = EvolutionClient(_settings()).send_media(
-        "igreja-1", "5511999990000", mediatype="image", media_base64="Zm9v"
+        "igreja-1", "5511999990000", mediatype="image", media_base64="Zm9v", igreja_id=_IGREJA
     )
     assert ok is False
 
@@ -426,7 +435,7 @@ def test_llm_complete_blocked(monkeypatch) -> None:
 def test_send_text_allowed_with_override(monkeypatch) -> None:
     seen = _capture_network(monkeypatch, httpx.Response(200, json={"key": {"id": "X"}}))
     ok = EvolutionClient(_settings(allow_real_sends=True)).send_text(
-        "igreja-1", "5511999990000", "oi"
+        "igreja-1", "5511999990000", "oi", igreja_id=_IGREJA
     )
     assert ok is True
     assert len(seen) == 1 and seen[0].url.path.endswith("/message/sendText/igreja-1")
@@ -475,14 +484,14 @@ def test_asaas_read_is_independent_from_billing_write_gates(monkeypatch) -> None
 def test_send_text_blocked_in_production_without_activation(monkeypatch) -> None:
     _block_network(monkeypatch)
     assert EvolutionClient(_settings(app_env="production")).send_text(
-        "igreja-1", "5599", "oi"
+        "igreja-1", _EQUIPE, "oi", igreja_id=_IGREJA
     ) is False
 
 
 def test_send_text_allowed_in_production_with_activation(monkeypatch) -> None:
     seen = _capture_network(monkeypatch, httpx.Response(200, json={}))
     EvolutionClient(_settings(app_env="production", allow_real_sends=True)).send_text(
-        "igreja-1", "5599", "oi"
+        "igreja-1", _EQUIPE, "oi", igreja_id=_IGREJA
     )
     assert len(seen) == 1
 
@@ -503,7 +512,9 @@ def test_create_event_allowed_with_override(monkeypatch) -> None:
 def test_sandbox_log_has_no_secret_or_pii(monkeypatch, caplog) -> None:
     _block_network(monkeypatch)
     with caplog.at_level("INFO", logger="pastorai.outbound"):
-        EvolutionClient(_settings()).send_text("igreja-1", "5511999990000", "texto secreto")
+        EvolutionClient(_settings()).send_text(
+            "igreja-1", "5511999990000", "texto secreto", igreja_id=_IGREJA
+        )
         with pytest.raises(BrevoError, match="desabilitado"):
             BrevoClient(_settings()).send_invite(
                 to_email="alguem@real.com", nome="N", activation_link="http://x/a"
@@ -532,8 +543,10 @@ def test_meta_all_guarded_methods_block_network(monkeypatch) -> None:
 
     # cada um chama um método guardado; nenhum pode tocar a rede (AssertionError)
     calls = [
-        lambda: evo.send_text("i", "5599", "x"),
-        lambda: evo.send_media("i", "5599", mediatype="image", media_base64="Zm9v"),
+        lambda: evo.send_text("i", _EQUIPE, "x", igreja_id=_IGREJA),
+        lambda: evo.send_media(
+            "i", _EQUIPE, mediatype="image", media_base64="Zm9v", igreja_id=_IGREJA
+        ),
         lambda: evo.set_webhook("i"),
         lambda: evo.connect("i"),
         lambda: evo.reconnect("i"),

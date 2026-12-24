@@ -287,23 +287,29 @@ def test_onboarding_preserves_intake_basics_when_flagging_csim() -> None:
     assert upd["sem_interesse"] is True
 
 
-# ---- persistência do CSIM (_apply_intake) ---------------------------------
-def test_apply_intake_flags_csim() -> None:
+# ---- CSIM não é gravado pelo robô (_apply_intake) -------------------------
+def test_apply_intake_does_not_flag_csim() -> None:
     from types import SimpleNamespace
 
     from app.agent.runtime import _apply_intake
 
     p = SimpleNamespace(
-        origem="whatsapp",
+        origem=None,
         primeiro_contato="x",
         sem_interesse=False,
         sem_interesse_motivo=None,
     )
     _apply_intake(
-        p, {"sem_interesse": True, "sem_interesse_motivo": "comercial/empresa"}
+        p,
+        {
+            "origem": "whatsapp",
+            "sem_interesse": True,
+            "sem_interesse_motivo": "comercial/empresa",
+        },
     )
-    assert p.sem_interesse is True
-    assert p.sem_interesse_motivo == "comercial/empresa"
+    assert p.origem == "whatsapp"
+    assert p.sem_interesse is False
+    assert p.sem_interesse_motivo is None
 
 
 def test_apply_intake_neutral_turn_keeps_csim() -> None:

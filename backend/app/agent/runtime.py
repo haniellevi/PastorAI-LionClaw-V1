@@ -25,7 +25,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import ColumnElement, and_, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.agent.context import (
@@ -67,6 +67,7 @@ from app.db.agent_runtime_session import (
 )
 from app.db.models import (
     AgentConfig,
+    AgentConversationLog,
     AppUser,
     Celula,
     Conversation,
@@ -222,6 +223,108 @@ def _latest_consent_version(
     return row.termo_versao if row else None
 
 
+def _sent_to_person() -> ColumnElement[bool]:
+    """Filtro de ``Message``: saída que foi mesmo enviada à pessoa.
+
+    Ficam de fora a resposta do robô que não saiu e a anotação interna da equipe
+    (``POST /work-queue/{id}/message``), gravada também como saída humana. O que
+    a pessoa recebeu tem quem enviou (painel) ou o id do WhatsApp (celular da
+    igreja); a anotação não tem nenhum dos dois.
+    """
+    return and_(
+        Message.direcao == "out",
+        or_(
+            Message.agent_reply_state.is_(None),
+            Message.agent_reply_state == AGENT_REPLY_CONFIRMED,
+        ),
+        or_(
+            Message.autor == "ia",
+            Message.enviado_por.is_not(None),
+            Message.provider_message_id.is_not(None),
+        ),
+    )
+
+
+def _term_was_delivered(
+    session: Session,
+    *,
+    igreja_id: uuid.UUID,
+    conversation_id: uuid.UUID,
+    pessoa_id: uuid.UUID,
+    version: str,
+    sent_at: dt.datetime | None,
+) -> bool:
+    """O termo já tinha saído, e era a última pergunta, quando a pessoa escreveu?
+
+    Sem isto viraria consentimento um "ok" escrito antes de o termo chegar, o
+    "sim" a uma pergunta feita pelo celular da igreja ou a resposta a um termo
+    anterior ao SAIR. Na dúvida, não vale.
+    """
+    if sent_at is None:
+        return False
+    delivered_at = session.execute(
+        select(func.max(AgentConversationLog.created_at)).where(
+            AgentConversationLog.igreja_id == igreja_id,
+            AgentConversationLog.conversation_id == conversation_id,
+            AgentConversationLog.evento == consent_rules.term_delivered_event(version),
+            # A hora do WhatsApp vem em segundos inteiros.
+            AgentConversationLog.created_at < sent_at + dt.timedelta(seconds=1),
+        )
+    ).scalar_one_or_none()
+    if delivered_at is None:
+        return False
+    withdrawn = session.execute(
+        select(ConsentRecord.id)
+        .where(
+            ConsentRecord.igreja_id == igreja_id,
+            ConsentRecord.pessoa_id == pessoa_id,
+            ConsentRecord.aceite_em > delivered_at,
+        )
+        .limit(1)
+    ).first()
+    if withdrawn is not None:
+        return False
+    sent_later = session.execute(
+        select(Message.texto).where(
+            Message.igreja_id == igreja_id,
+            Message.conversation_id == conversation_id,
+            _sent_to_person(),
+            Message.criado_em > delivered_at,
+        )
+    ).scalars()
+    return all(consent_rules.is_term_text(texto, version) for texto in sent_later)
+
+
+def _term_was_presented(
+    session: Session,
+    *,
+    igreja_id: uuid.UUID,
+    conversation_id: uuid.UUID,
+    sent_at: dt.datetime | None,
+) -> bool:
+    """O robô já tinha respondido com algum termo quando a pessoa escreveu?
+
+    Não prova que ele chegou, por isso não vale como aceite. Só diz que o "ok"
+    responde a algo, e que vale a pena mostrar o termo de novo.
+    """
+    if sent_at is None:
+        return False
+    return (
+        session.execute(
+            select(AgentConversationLog.id)
+            .where(
+                AgentConversationLog.igreja_id == igreja_id,
+                AgentConversationLog.conversation_id == conversation_id,
+                AgentConversationLog.evento == "consent_presented",
+                # A hora do WhatsApp vem em segundos inteiros.
+                AgentConversationLog.created_at < sent_at + dt.timedelta(seconds=1),
+            )
+            .limit(1)
+        ).first()
+        is not None
+    )
+
+
 def _resolve_privilege(
     session: Session, igreja_id: uuid.UUID, pessoa: Pessoa
 ) -> PrivilegeContext:
@@ -327,20 +430,17 @@ def _build_trusted_context(
 
 
 def _apply_intake(pessoa: Pessoa, update: dict) -> None:
-    """Backfill person basics + CSIM flag (US-09 / #1).
+    """Backfill person basics (US-09).
 
-    The CSIM flag is only written when the classifier produced an explicit
-    signal — a neutral turn never clears a previously set flag. The
-    contato → visitante transition is event-driven elsewhere (leader cadastro,
-    consolidation handoff, church check-in), not here.
+    The contato → visitante transition is event-driven elsewhere (leader
+    cadastro, consolidation handoff, church check-in), not here.
     """
+    # ``sem_interesse`` não é gravado: por ora só a equipe fala com o robô, e a
+    # palavra "boleto" calava até líder de célula. Rever ao abrir para o público.
     if update.get("origem") and not pessoa.origem:
         pessoa.origem = update["origem"]
     if update.get("set_primeiro_contato") and pessoa.primeiro_contato is None:
         pessoa.primeiro_contato = dt.datetime.now(dt.timezone.utc)
-    if "sem_interesse" in update:
-        pessoa.sem_interesse = bool(update["sem_interesse"])
-        pessoa.sem_interesse_motivo = update.get("sem_interesse_motivo") or None
 
 
 def _apply_optout(pessoa: Pessoa, igreja_id: uuid.UUID, session: Session, current_version: str) -> None:
@@ -572,11 +672,6 @@ def _load_recent_conversation_history(
         return []
     current_created_at, _current_text = anchor
 
-    visible_outbound = or_(
-        Message.direcao != "out",
-        Message.agent_reply_state.is_(None),
-        Message.agent_reply_state == AGENT_REPLY_CONFIRMED,
-    )
     rows = session.execute(
         select(Message.direcao, Message.autor, Message.texto)
         .where(
@@ -586,7 +681,7 @@ def _load_recent_conversation_history(
             Message.criado_em < current_created_at,
             Message.texto.is_not(None),
             func.length(func.trim(Message.texto)) > 0,
-            visible_outbound,
+            or_(Message.direcao != "out", _sent_to_person()),
         )
         .order_by(Message.criado_em.desc(), Message.id.desc())
         .limit(_MAX_HISTORY_MESSAGES)
@@ -1498,6 +1593,7 @@ def process_inbound_message(
     defer_onboarding_plan: bool = False,
     tier_a_reply_provider_message_id: str | None = None,
     tier_a_ownership_guard: Callable[[], None] | None = None,
+    sent_at: dt.datetime | None = None,
 ) -> AgentTurnResult:
     """Run one orchestrator turn for an inbound message and apply side effects.
 
@@ -1786,10 +1882,9 @@ def process_inbound_message(
             reason="handoff_requested",
         )
 
-    # CSIM/Fora da igreja (Missão 7B-3): uma vez classificado sem_interesse, o
-    # agente nunca mais auto-engaja — mesma forma do opt-out. A classificação em
-    # si (1ª vez) ainda roda pelo grafo: aqui `pessoa.sem_interesse` só é True
-    # depois que um turno anterior já persistiu o flag.
+    # CSIM/Fora da igreja (Missão 7B-3): com a pessoa marcada sem_interesse, o
+    # agente nunca mais auto-engaja — mesma forma do opt-out. Só o painel marca;
+    # o robô não grava mais isso (ver ``_apply_intake``).
     if pessoa.sem_interesse:
         if not stage_tier_a_terminal(handoff=False):
             return AgentTurnResult(handled=False, reason="conversation_not_found")
@@ -2002,6 +2097,42 @@ def process_inbound_message(
             handled=True,
             route=route,
             plan=plan,
+        )
+
+    # "Ok" e "sim" só são aceite se o termo já tinha saído. Senão, nada é
+    # registrado como consentimento: quem já viu o termo recebe ele de novo, e
+    # para quem nunca viu é silêncio, com a mensagem guardada no painel.
+    accepting = effects["apply_consent_version"]
+    if accepting and not _term_was_delivered(
+        session,
+        igreja_id=igreja_id,
+        conversation_id=conv_uuid,
+        pessoa_id=pessoa.id,
+        version=accepting,
+        sent_at=sent_at,
+    ):
+        log_agent_event(
+            session,
+            igreja_id=igreja_id,
+            evento="consent_acceptance_without_term",
+            payload={"termoVersao": accepting},
+            conversation_id=conv_uuid,
+        )
+        term_again = None
+        if _term_was_presented(
+            session,
+            igreja_id=igreja_id,
+            conversation_id=conv_uuid,
+            sent_at=sent_at,
+        ):
+            term_again = consent_rules.term_text(accepting, context.igreja_nome)
+        session.commit()
+        return AgentTurnResult(
+            handled=True,
+            route=route,
+            response=term_again,
+            suppressed=term_again is None,
+            reason="aceite_sem_termo",
         )
 
     # Apply person backfill from intake (origem / primeiro_contato).

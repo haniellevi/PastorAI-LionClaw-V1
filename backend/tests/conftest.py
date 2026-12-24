@@ -617,6 +617,10 @@ def _whatsapp_reply_liberado_nos_testes(monkeypatch):
     monkeypatch.setattr(
         queue_worker, "_whatsapp_reply_enabled", lambda igreja_id: True
     )
+    # Idem para a trava por pessoa e o prazo de 10 minutos, só na ENTRADA; o
+    # comportamento real está em test_whatsapp_equipe.py.
+    monkeypatch.setattr(queue_worker, "_sender_is_team", lambda outcome: True)
+    monkeypatch.setattr(queue_worker, "_reply_is_timely", lambda outcome: True)
     yield
 
 

@@ -17,6 +17,11 @@ from app.config import Settings
 from app.services.evolution import EvolutionClient, EvolutionError
 
 
+# A trava por pessoa também vale aqui: igreja do piloto + telefone da equipe.
+_IGREJA = "11111111-1111-1111-1111-111111111111"
+_EQUIPE = "55" + "11999990000"  # por partes: ver test_source_contact_privacy.py
+
+
 def _use_transport(monkeypatch, handler) -> None:
     """Route every httpx.Client through a MockTransport with `handler`."""
     transport = httpx.MockTransport(handler)
@@ -36,6 +41,8 @@ def _settings(**over) -> Settings:
         # aqui habilitamos para validar o comportamento de envio em si. O bloqueio
         # do guard é testado em test_outbound_guard.py.
         allow_real_sends=True,
+        whatsapp_piloto_igreja_ids=_IGREJA,
+        whatsapp_equipe_telefones=_EQUIPE,
         evolution_api_url="http://evo:8080",
         evolution_api_key="key",
         evolution_webhook_secret="s3cr3t",
@@ -162,7 +169,7 @@ def test_broadcast_send_classifies_2xx_as_provider_accepted(monkeypatch) -> None
 
     _use_transport(monkeypatch, handler)
     result = EvolutionClient(_settings()).send_text_classificado(
-        "igreja-1", "5511999990000", "aviso"
+        "igreja-1", "5511999990000", "aviso", igreja_id=_IGREJA
     )
     assert result.status == "aceito"
     assert result.error_class is None
@@ -177,7 +184,7 @@ def test_broadcast_send_retries_provider_throttling(monkeypatch) -> None:
         )
 
     _use_transport(monkeypatch, handler)
-    result = EvolutionClient(_settings()).send_text_classificado("i", "5511", "x")
+    result = EvolutionClient(_settings()).send_text_classificado("i", _EQUIPE, "x", igreja_id=_IGREJA)
     assert result.status == "falhou_retentavel"
     assert result.error_class == "http_429"
     assert result.retry_after_seconds == 75
@@ -196,7 +203,7 @@ def test_broadcast_send_honors_http_date_retry_after(monkeypatch) -> None:
         )
 
     _use_transport(monkeypatch, handler)
-    result = EvolutionClient(_settings()).send_text_classificado("i", "5511", "x")
+    result = EvolutionClient(_settings()).send_text_classificado("i", _EQUIPE, "x", igreja_id=_IGREJA)
     assert result.retry_after_seconds == 3600
     assert result.consume_retry_budget is False
 
@@ -206,7 +213,7 @@ def test_broadcast_send_quarantines_http_request_timeout(monkeypatch) -> None:
         return httpx.Response(408, json={"error": "ignored"})
 
     _use_transport(monkeypatch, handler)
-    result = EvolutionClient(_settings()).send_text_classificado("i", "5511", "x")
+    result = EvolutionClient(_settings()).send_text_classificado("i", _EQUIPE, "x", igreja_id=_IGREJA)
     assert result.status == "desconhecido"
     assert result.error_class == "http_408"
 
@@ -217,7 +224,7 @@ def test_broadcast_send_classifies_non_retryable_4xx(monkeypatch, code) -> None:
         return httpx.Response(code, json={"error": "ignored"})
 
     _use_transport(monkeypatch, handler)
-    result = EvolutionClient(_settings()).send_text_classificado("i", "5511", "x")
+    result = EvolutionClient(_settings()).send_text_classificado("i", _EQUIPE, "x", igreja_id=_IGREJA)
     assert result.status == "falhou_permanente"
     assert result.error_class == f"http_{code}"
 
@@ -228,7 +235,7 @@ def test_broadcast_send_quarantines_all_5xx(monkeypatch, code) -> None:
         return httpx.Response(code, json={"error": "ignored"})
 
     _use_transport(monkeypatch, handler)
-    result = EvolutionClient(_settings()).send_text_classificado("i", "5511", "x")
+    result = EvolutionClient(_settings()).send_text_classificado("i", _EQUIPE, "x", igreja_id=_IGREJA)
     assert result.status == "desconhecido"
     assert result.error_class == f"http_{code}"
 
@@ -238,7 +245,7 @@ def test_broadcast_send_connect_error_is_safe_to_retry(monkeypatch) -> None:
         raise httpx.ConnectError("offline", request=request)
 
     _use_transport(monkeypatch, handler)
-    result = EvolutionClient(_settings()).send_text_classificado("i", "5511", "x")
+    result = EvolutionClient(_settings()).send_text_classificado("i", _EQUIPE, "x", igreja_id=_IGREJA)
     assert result.status == "falhou_retentavel"
     assert result.error_class == "connect_error"
     assert result.consume_retry_budget is False
@@ -249,7 +256,7 @@ def test_broadcast_send_read_timeout_is_ambiguous(monkeypatch) -> None:
         raise httpx.ReadTimeout("unknown", request=request)
 
     _use_transport(monkeypatch, handler)
-    result = EvolutionClient(_settings()).send_text_classificado("i", "5511", "x")
+    result = EvolutionClient(_settings()).send_text_classificado("i", _EQUIPE, "x", igreja_id=_IGREJA)
     assert result.status == "desconhecido"
     assert result.error_class == "read_timeout"
 
@@ -262,7 +269,7 @@ def test_broadcast_send_suppressed_by_outbound_guard_never_uses_network(
 
     _use_transport(monkeypatch, handler)
     result = EvolutionClient(_settings(allow_real_sends=False)).send_text_classificado(
-        "i", "5511", "x"
+        "i", _EQUIPE, "x", igreja_id=_IGREJA
     )
     assert result.status == "suprimido"
     assert result.error_class == "envio_externo_bloqueado"
@@ -273,7 +280,7 @@ def test_existing_send_text_contract_is_preserved(monkeypatch) -> None:
         return httpx.Response(200, json={})
 
     _use_transport(monkeypatch, handler)
-    assert EvolutionClient(_settings()).send_text("i", "5511", "x") is True
+    assert EvolutionClient(_settings()).send_text("i", _EQUIPE, "x", igreja_id=_IGREJA) is True
 
 
 def test_reuses_one_http_client_and_close_is_idempotent(monkeypatch) -> None:
@@ -295,8 +302,8 @@ def test_reuses_one_http_client_and_close_is_idempotent(monkeypatch) -> None:
     monkeypatch.setattr(httpx, "Client", CountingClient)
 
     evolution = EvolutionClient(_settings())
-    first = evolution.send_text_classificado("i", "5511", "primeira")
-    second = evolution.send_text_classificado("i", "5511", "segunda")
+    first = evolution.send_text_classificado("i", _EQUIPE, "primeira", igreja_id=_IGREJA)
+    second = evolution.send_text_classificado("i", _EQUIPE, "segunda", igreja_id=_IGREJA)
     assert first.status == "aceito"
     assert second.status == "aceito"
     assert len(created) == 1
@@ -351,6 +358,7 @@ def test_send_media_posts_payload(monkeypatch) -> None:
         media_base64="Zm9v",
         mime="image/png",
         caption="oi",
+        igreja_id=_IGREJA,
     )
     assert ok is True
     assert seen["url"].endswith("/message/sendMedia/igreja-1")
@@ -373,6 +381,7 @@ def test_send_media_raises_on_error(monkeypatch) -> None:
             media_base64="Zm9v",
             mime="application/pdf",
             filename="a.pdf",
+            igreja_id=_IGREJA,
         )
 
 
@@ -569,7 +578,7 @@ def test_agent_send_waits_for_connected_instance(monkeypatch, state):
         assert request.url.params["instanceName"] == "igreja-1"
         return httpx.Response(200, json=[{"name": "igreja-1", "connectionStatus": state}])
     _use_transport(monkeypatch, handler)
-    result = EvolutionClient(_settings()).send_agent_text("igreja-1", "5511", "oi")
+    result = EvolutionClient(_settings()).send_agent_text("igreja-1", _EQUIPE, "oi", igreja_id=_IGREJA)
     assert result.status == "falhou_retentavel"
     assert calls == ["GET"]
 
@@ -587,7 +596,7 @@ def test_agent_send_transient_failure_can_retry(monkeypatch, failure):
             raise httpx.WriteTimeout("synthetic", request=request)
         return httpx.Response(failure)
     _use_transport(monkeypatch, handler)
-    result = EvolutionClient(_settings()).send_agent_text("igreja-1", "5511", "oi")
+    result = EvolutionClient(_settings()).send_agent_text("igreja-1", _EQUIPE, "oi", igreja_id=_IGREJA)
     assert result.status == "falhou_retentavel"
     assert calls == ["GET", "POST"]
 
@@ -596,7 +605,7 @@ def test_agent_send_guard_blocks_status_and_send(monkeypatch):
     def handler(request):
         pytest.fail("network while sends disabled")
     _use_transport(monkeypatch, handler)
-    result = EvolutionClient(_settings(allow_real_sends=False)).send_agent_text("i", "5511", "oi")
+    result = EvolutionClient(_settings(allow_real_sends=False)).send_agent_text("i", _EQUIPE, "oi", igreja_id=_IGREJA)
     assert result.status == "suprimido"
 
 
@@ -611,7 +620,9 @@ def test_worker_uses_agent_preflight_and_classification(monkeypatch, code, expec
             return httpx.Response(200, json=[{"name": "igreja-1", "connectionStatus": state}])
         return httpx.Response(code)
     _use_transport(monkeypatch, handler)
-    result = _send_agent_reply(EvolutionClient(_settings()), "igreja-1", "5511", "oi")
+    result = _send_agent_reply(
+        EvolutionClient(_settings()), "igreja-1", _EQUIPE, "oi", igreja_id=_IGREJA
+    )
     assert result == expected
     assert calls == ["GET", "POST"]
 
@@ -627,7 +638,7 @@ def test_agent_status_failure_never_posts(monkeypatch, failure):
             return httpx.Response(200, json=[{"name": "other", "connectionStatus": "open"}])
         return httpx.Response(failure)
     _use_transport(monkeypatch, handler)
-    assert EvolutionClient(_settings()).send_agent_text("igreja-1", "5511", "oi").status == "falhou_retentavel"
+    assert EvolutionClient(_settings()).send_agent_text("igreja-1", _EQUIPE, "oi", igreja_id=_IGREJA).status == "falhou_retentavel"
     assert calls == ["GET"]
 
 
@@ -638,7 +649,7 @@ def test_agent_status_permanent_error_does_not_retry(monkeypatch, code):
         calls.append(request.method)
         return httpx.Response(code)
     _use_transport(monkeypatch, handler)
-    assert EvolutionClient(_settings()).send_agent_text("igreja-1", "5511", "oi").status == "falhou_permanente"
+    assert EvolutionClient(_settings()).send_agent_text("igreja-1", _EQUIPE, "oi", igreja_id=_IGREJA).status == "falhou_permanente"
     assert calls == ["GET"]
 
 
@@ -653,7 +664,9 @@ def test_worker_lost_ownership_after_status_cannot_post(monkeypatch):
         raise ClaimOwnershipLost("synthetic lease loss")
     _use_transport(monkeypatch, handler)
     with pytest.raises(ClaimOwnershipLost):
-        _send_agent_reply(EvolutionClient(_settings()), "igreja-1", "5511", "oi", ownership_guard=guard)
+        _send_agent_reply(
+            EvolutionClient(_settings()), "igreja-1", _EQUIPE, "oi", igreja_id=_IGREJA, ownership_guard=guard
+        )
     assert calls == ["GET"]
 
 
@@ -664,4 +677,4 @@ def test_agent_invalid_preflight_is_terminal(monkeypatch, invalid):
         return httpx.Response(200, text="not json")
     _use_transport(monkeypatch, handler)
     settings = _settings(evolution_api_url="" if invalid == "config" else "http://evo:8080")
-    assert EvolutionClient(settings).send_agent_text("igreja-1", "5511", "oi").status == "falhou_permanente"
+    assert EvolutionClient(settings).send_agent_text("igreja-1", _EQUIPE, "oi", igreja_id=_IGREJA).status == "falhou_permanente"

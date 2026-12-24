@@ -729,7 +729,7 @@ def test_b3_visibility_transfer_and_cap13_with_two_churches_under_rls(
     evo_calls: list[tuple[str, str, str]] = []
 
     class _SpyEvolution:
-        def send_text(self, instance: str, telefone: str, texto: str) -> bool:
+        def send_text(self, instance: str, telefone: str, texto: str, *, igreja_id: object) -> bool:
             evo_calls.append((instance, telefone, texto))
             return True
 

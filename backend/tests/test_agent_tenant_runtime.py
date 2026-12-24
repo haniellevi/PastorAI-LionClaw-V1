@@ -346,6 +346,7 @@ def test_fallback_transport_rechecks_ownership_after_handoff_probe(
             "instance",
             "5500000000003",
             "resposta sintética",
+            igreja_id=uuid.uuid4(),
             ownership_guard=ownership_guard,
             before_transport=before_transport,
         )
@@ -858,9 +859,11 @@ def test_worker_flag_on_passes_exact_built_identity_to_runtime(monkeypatch) -> N
         turn_identity,
         inbound_message_id,
         provider_message_id,
+        sent_at,
     ):
         assert inbound_message_id == turn_identity.inbound_message_id
         assert provider_message_id == turn_identity.provider_message_id
+        assert sent_at is outcome.sent_at
         runtime_identities.append(turn_identity)
         return SimpleNamespace(handled=False, suppressed=False, response=None)
 

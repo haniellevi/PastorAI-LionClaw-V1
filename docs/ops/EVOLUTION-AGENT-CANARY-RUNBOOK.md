@@ -210,6 +210,9 @@ Esta fase não pode ser iniciada por aprovação genérica da PR ou deste runboo
 A autorização precisa nomear a igreja, o número, a janela e a abertura temporária
 de `ALLOW_REAL_SENDS`.
 
+Para o piloto do WhatsApp, abrir e fechar só pelos passos 5 e 7 do
+`MVP-PLANO-SIMPLIFICACAO.md`, só no serviço da fila.
+
 Ordem operacional:
 
 1. Confirmar novamente SHA, saúde, filas canônicas vazias e os quatro gates
@@ -387,6 +390,9 @@ Este registro não autoriza ativação, alteração de flag, chamada LLM, envio
 Evolution, leitura ou descarte da quarentena.
 
 ## Rollback
+
+Para o piloto do WhatsApp, abrir e fechar só pelos passos 5 e 7 do
+`MVP-PLANO-SIMPLIFICACAO.md`, só no serviço da fila.
 
 O rollback começa pela contenção de rede:
 

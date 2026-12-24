@@ -103,7 +103,8 @@ class AttendanceFixture:
     def commit(self):
         self.commits += 1
 
-    def send_text(self, instance, phone, body):
+    def send_text(self, instance, phone, body, *, igreja_id):
+        assert igreja_id == self.actor.igreja_id
         self.deliveries.append(body)
         return True
 

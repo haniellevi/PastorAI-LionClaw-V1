@@ -167,7 +167,7 @@ class _RecordingEvolution:
         self.calls_by_worker: Counter = Counter()
         self._lock = threading.Lock()
 
-    def send_text_classificado(self, _instance, phone, _message):
+    def send_text_classificado(self, _instance, phone, _message, *, igreja_id):
         with self._lock:
             self.calls.append(phone)
             self.calls_by_worker[threading.current_thread().name] += 1
@@ -189,7 +189,7 @@ class _RendezvousEvolution(_RecordingEvolution):
         self._entered_lock = threading.Lock()
         self.rendezvous_failed = False
 
-    def send_text_classificado(self, instance, phone, message):
+    def send_text_classificado(self, instance, phone, message, *, igreja_id):
         worker = threading.current_thread().name
         with self._entered_lock:
             first = worker not in self._entered
@@ -200,7 +200,9 @@ class _RendezvousEvolution(_RecordingEvolution):
             except threading.BrokenBarrierError:
                 self.rendezvous_failed = True
                 raise
-        return super().send_text_classificado(instance, phone, message)
+        return super().send_text_classificado(
+            instance, phone, message, igreja_id=igreja_id
+        )
 
 
 def _statuses(engine: Engine) -> Counter:

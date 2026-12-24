@@ -819,6 +819,8 @@ def test_process_inbound_consent_flow_presents_and_accepts_via_real_langgraph(
     assert usage_calls == []
 
     # Turno seguinte: aceite explícito persiste ConsentRecord via runtime + LangGraph.
+    # O termo do turno anterior saiu; sem isso o aceite não vale (test_whatsapp_equipe).
+    monkeypatch.setattr(agent_runtime, "_term_was_delivered", lambda *_a, **_k: True)
     probe.reset()
     audit_calls.clear()
     turn.session.current_text = "Aceito"
@@ -902,7 +904,7 @@ def test_process_inbound_report_capture_respects_ministerial_privilege_in_langgr
     assert [call["evento"] for call in audit_calls] == ["intake", "onboarding"]
 
 
-def test_process_inbound_csim_persists_on_first_turn_and_suppresses_next_turn(
+def test_process_inbound_business_topic_neither_marks_nor_silences_the_person(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
@@ -926,14 +928,12 @@ def test_process_inbound_csim_persists_on_first_turn_and_suppresses_next_turn(
     probe.assert_compiled_without_fallback()
     assert first.handled is True
     assert first.route == ROUTE_ONBOARDING
-    assert turn.pessoa.sem_interesse is True
-    assert turn.pessoa.sem_interesse_motivo == "comercial/empresa"
+    assert turn.pessoa.sem_interesse is False
+    assert turn.pessoa.sem_interesse_motivo is None
     assert turn.pessoa.origem == "whatsapp"
     assert [call["evento"] for call in audit_calls] == ["intake", "onboarding"]
 
-    # Segundo turno: o gate sem_interesse suprime antes de tocar o grafo ou o LLM.
     probe.reset()
-    audit_calls.clear()
     turn.session.current_text = "oi novamente"
 
     second = agent_runtime.process_inbound_message(
@@ -945,10 +945,37 @@ def test_process_inbound_csim_persists_on_first_turn_and_suppresses_next_turn(
         provider_message_id="msg-ficticia-6b",
     )
 
+    probe.assert_compiled_without_fallback()
+    assert second.suppressed is False
+    assert second.response
+
+
+def test_process_inbound_stays_silent_for_person_already_marked_csim(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """O gate sem_interesse suprime antes de tocar o grafo ou o LLM."""
+    turn = _build_isolated_turn(current_text="oi novamente")
+    turn.pessoa.sem_interesse = True
+    audit_calls, _usage_calls = _setup_runtime_fakes(
+        monkeypatch, client_cls=_make_fake_llm_client()
+    )
+    probe = _install_graph_probe(monkeypatch, caplog)
+
+    result = agent_runtime.process_inbound_message(
+        turn.session,
+        igreja_id=turn.igreja_id,
+        conversation_id=turn.conversation_id,
+        texto="oi novamente",
+        inbound_message_id=turn.message_id,
+        provider_message_id="msg-ficticia-6c",
+    )
+
     probe.assert_not_invoked()
-    assert second.handled is True
-    assert second.suppressed is True
-    assert second.reason == "sem_interesse"
+    assert result.handled is True
+    assert result.suppressed is True
+    assert result.reason == "sem_interesse"
+    assert turn.pessoa.sem_interesse is True
     assert [call["evento"] for call in audit_calls] == ["agent_suppressed_csim"]
 
 

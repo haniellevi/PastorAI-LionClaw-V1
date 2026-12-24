@@ -135,7 +135,7 @@ aparece.
 | RLS por `igreja_id` + `set_tenant_context` (`SET LOCAL ROLE authenticated`) | impede vazar dados entre igrejas |
 | Segredos fora do git | básico |
 | Opt-out por regex antes de qualquer resposta | LGPD e respeito à pessoa |
-| `ALLOW_REAL_SENDS` + lista de igrejas piloto para envio real | kill switch global e escopo do piloto |
+| `ALLOW_REAL_SENDS` + lista de igrejas piloto + lista de telefones da equipe para envio real | kill switch global e escopo do piloto, por igreja e por pessoa |
 | `AgentConfig.ativo` por igreja | pausa o bot sem deploy |
 | Backup do banco antes de cada migration em PROD | reversibilidade |
 | Termo LGPD simples na primeira conversa | base legal mínima |
@@ -213,14 +213,20 @@ obrigatórios de produto.
       ignorada.
 - [x] Nova env `WHATSAPP_PILOTO_IGREJA_IDS`. O WhatsApp automático (agente,
       aviso de billing e SLA) só vale para igrejas piloto, mesmo com
-      `ALLOW_REAL_SENDS=true`. Envios feitos por uma pessoa no painel não
-      dependem da lista.
+      `ALLOW_REAL_SENDS=true`.
+- [x] Nova env `WHATSAPP_EQUIPE_TELEFONES` (23/12, só código, sem deploy). Só
+      recebe WhatsApp quem está nesta lista **e** fala com a igreja piloto. Vale
+      para toda saída: robô, painel, transmissão, agenda, SLA e cobrança. Vazia
+      ou com qualquer entrada inválida, ninguém recebe. No mesmo corte: antes do
+      aceite só sai o termo, "ok" só vale depois dele e mensagem com mais de
+      10 min não é respondida.
+      [Registro](../sprints/2026-12-23-whatsapp-trava-equipe.md).
 - [x] Nova env `WHATSAPP_SLA_ENABLED` (desligada). Cobranças de SLA por
       WhatsApp só com ela ligada **e** igreja piloto. Enquanto estiver
       desligada, as cobranças ficam pendentes; ao ligar, o acúmulo sai de uma
       vez, então limpe a fila antes. Aviso de agenda e broadcast agendado têm
-      flags próprias (`AGENDA_NOTIFY_ENABLED`, `BROADCAST_ASYNC_ENABLED`) e não
-      passam pela lista.
+      flags próprias (`AGENDA_NOTIFY_ENABLED`, `BROADCAST_ASYNC_ENABLED`) e, na
+      hora do envio, passam pela lista da equipe como as outras saídas.
 - [x] Verificar a instância Evolution antes de enviar; timeout ou 5xx vira
       nova tentativa limitada, em vez de "ambígua para sempre" (B3; fatia
       própria). Implementação local em 25/09: até cinco tentativas por envelope,
@@ -284,21 +290,34 @@ operacional de 26/09 (registro em
    desligados) — passo separado, depois do deploy verificado:
    - `WHATSAPP_PILOTO_IGREJA_IDS=<igreja_id da Filadélfia>` (copie do Admin
      Master);
-   - `ALLOW_REAL_SENDS=true`. Isso também libera envios feitos por pessoas
-     no painel de qualquer igreja: inbox, broadcast "agora" e LLM do
-     assistente. Brevo, Asaas e aviso de agenda têm flags próprias
-     desligadas;
+   - `WHATSAPP_EQUIPE_TELEFONES=<celulares da equipe>` (desde 23/12): 13
+     algarismos cada (55 + DDD + 9 + número), separados por vírgula. Um fora
+     disso fecha a lista inteira. Quem escolhe é o proprietário, só na hora de
+     abrir;
+   - `ALLOW_REAL_SENDS=false`: aqui fica sempre fechado, porque este arquivo é o
+     mesmo nos quatro serviços;
    - `WHATSAPP_SLA_ENABLED=false` por enquanto.
 
-   Reinicie os serviços.
-6. **Teste:** de um celular que não seja o da igreja, mande "oi" para o
-   número da Filadélfia. Esperado: o termo LGPD. Responda "sim". Esperado:
+   **Abrir os envios só na fila** (regra desde 24/12): `ALLOW_REAL_SENDS: "true"`
+   no `environment:` do serviço `queue-worker`, que vale mais que o `.env`. Nunca
+   no `backend` (liberaria o LLM do assistente do painel em qualquer igreja), no
+   `cron-worker` nem no `broadcast-worker`. Com o servidor fechado, o painel não
+   manda WhatsApp: a equipe responde pelo celular da igreja. Por ele, não escreva
+   nem reaja a quem ainda não aceitou. No WhatsApp da igreja, deixe desligadas a
+   saudação e a mensagem de ausência.
+
+   Recrie os contêineres: só reiniciar não relê a configuração. Por isso, tirar
+   um telefone da lista só vale depois de recriar o contêiner da fila.
+6. **Teste:** de um celular da lista da equipe, que não seja o da igreja, mande
+   "oi" para o número da Filadélfia. Esperado: o termo LGPD. Responda "sim". Esperado:
    a saudação. As duas conversas aparecem no inbox. Não clique em "Assumir
    (pausar IA)" durante o teste: isso cancela a resposta do robô.
    27/09: resposta entregue em ~28 s; antes, foi preciso reconectar a Evolution,
    que estava "Online" sem receber desde 03/09 (registro da sessão).
-7. **Desligar rápido, se precisar:** agente inativo no painel, lista vazia
-   ou `ALLOW_REAL_SENDS=false` e reiniciar.
+7. **Desligar rápido, se precisar:** agente inativo no painel (para o robô na
+   hora). Para parar tudo: `ALLOW_REAL_SENDS: "false"` no serviço da fila (ou uma
+   das listas vazia) e recriar o contêiner dela. Feche os envios antes de voltar
+   para uma versão sem a trava da equipe.
 
 Nesta fase o agente ainda responde com textos fixos, e o LLM só reescreve a
 saudação. Responder de verdade à mensagem da pessoa é a Fase 2.
@@ -464,5 +483,6 @@ UV e Capacitação, e Enviar editável.
 | B14 | Custo de IA (em US$) exibido como R$ no console. Corrigido em 26/09 | `AdminConsole.tsx`, `ChurchPage.tsx` | 0 |
 | B15 | `is_optout_request` perde "me tira da lista", "pare" e "stop"; `looks_like_report` responde "Relatório recebido!" a "vou mandar o relatório amanhã" e troca números no formato em linhas | `domain/consent.py`, `domain/report.py` | 2 |
 | B16 | `queue-worker` caiu em PROD (27/09) com `TimeoutError` do Redis: 2 s de margem entre o BRPOPLPUSH e o `socket_timeout`, e nenhum retry no laço. Corrigido em código em 27/09; falta deploy | `queue_worker.py` | 4 |
+| B17 | Anotação interna da fila de trabalho entrava no histórico que a IA lê, e a IA podia repeti-la à pessoa. Corrigido em código em 23/12; falta deploy | `agent/runtime.py` | 1 |
 | L1 | UV e Capacitação são placeholders; Enviar é só leitura | frontend | 5 |
 | L2 | Apenas OpenAI como provedor do agente | `AgenteScreen.tsx` | 5 |

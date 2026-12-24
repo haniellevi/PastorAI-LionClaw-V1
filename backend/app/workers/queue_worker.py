@@ -68,9 +68,10 @@ from app.agent.turn_identity import (
     AgentTurnIdentityError,
     build_agent_turn_identity,
 )
-from app.config import get_settings
+from app.config import Settings, get_settings
 from app.db.models import (
     AgentConfig,
+    AgentConversationLog,
     ConsentRecord,
     Conversation,
     Message,
@@ -101,7 +102,12 @@ from app.domain.conversations import (
     media_snippet,
     parse_message_event,
 )
-from app.domain.consent import needs_reaccept
+from app.domain.consent import (
+    is_optout_request,
+    is_term_text,
+    needs_reaccept,
+    term_delivered_event,
+)
 from app.domain.phone import normalize_phone, phone_suffix
 from app.services.pessoa_dedup import insert_pessoa_or_get_winner, lock_canonical_phone
 from app.services.conversation_handoff import fence_agent_replies_for_handoff
@@ -1200,6 +1206,9 @@ class IngestionOutcome:
     claim_id: str | None = None
     # Additive tail field preserves positional compatibility for old callers.
     inbound_message_id: uuid.UUID | None = None
+    # Quem escreveu e quando (ver ParsedMessage). None = o robô não responde.
+    sender_phone: str | None = None
+    sent_at: dt.datetime | None = None
 
 
 def ingest_message_event(db: Session, parsed: ParsedMessage) -> IngestionResult:
@@ -2467,6 +2476,8 @@ class QueueWorker:
             # The claim survives Redis recovery in the serialized envelope and
             # becomes part of the durable outbound reply idempotency key.
             outcome.claim_id = envelope.claim_id
+            outcome.sender_phone = parsed.sender_phone
+            outcome.sent_at = parsed.sent_at
             if ownership_guard is not None:
                 ownership_guard()
             try:
@@ -2977,6 +2988,18 @@ def _transition_agent_reply_intent(
         ).one_or_none()
         if transitioned is None:
             return False
+        if snapshot is not None:
+            # O termo saiu: só a partir daqui um "ok" vale como aceite. Grava na
+            # mesma transação que confirma a resposta.
+            term_version = get_settings().agent_term_version
+            if is_term_text(snapshot.texto, term_version):
+                session.add(
+                    AgentConversationLog(
+                        igreja_id=outcome.igreja_id,
+                        conversation_id=conversation.id,
+                        evento=term_delivered_event(term_version),
+                    )
+                )
         session.commit()
         return True
     except Exception:
@@ -3141,6 +3164,7 @@ def _release_agent_execution_reservation(
 def _send_agent_reply(
     client: Any, instance: str | None, telefone: str | None, response: str,
     *,
+    igreja_id: Any,
     ownership_guard: ClaimGuard | None = None,
     before_transport: Callable[[], bool] | None = None,
 ) -> str:
@@ -3162,16 +3186,21 @@ def _send_agent_reply(
     try:
         if callable(agent_send):
             result = agent_send(
-                instance, telefone, response, before_send=before_send
+                instance,
+                telefone,
+                response,
+                igreja_id=igreja_id,
+                before_send=before_send,
             )
             status = getattr(result, "status", None)
             return status if isinstance(status, str) else "desconhecido"
         if callable(classified):
             before_send()
-            status = getattr(classified(instance, telefone, response), "status", None)
+            result = classified(instance, telefone, response, igreja_id=igreja_id)
+            status = getattr(result, "status", None)
             return status if isinstance(status, str) else "desconhecido"
         before_send()
-        sent = client.send_text(instance, telefone, response)
+        sent = client.send_text(instance, telefone, response, igreja_id=igreja_id)
     except _AgentReplySuppressedByHandoff:
         return "suprimido"
     except ClaimOwnershipLost:
@@ -3218,6 +3247,19 @@ def _deliver_agent_reply_intent(
         return
     if intent.state != _AGENT_REPLY_PENDING or not intent.response:
         logger.warning("Agent reply intent is not eligible for automatic transport")
+        return
+
+    # A mensagem pode ter vencido enquanto a IA respondia ou entre tentativas.
+    if not _reply_is_timely(outcome):
+        logger.info("Resposta do agente não enviada: mensagem atrasada ou sem data")
+        _transition_agent_reply_intent(
+            session_factory,
+            outcome,
+            intent,
+            expected=_AGENT_REPLY_PENDING,
+            target=_AGENT_REPLY_SUPPRESSED,
+            ownership_guard=ownership_guard,
+        )
         return
 
     # A later inbound handoff belongs to the same conversation, while this
@@ -3279,6 +3321,7 @@ def _deliver_agent_reply_intent(
 
         return _send_agent_reply(
             client, outcome.instance, outcome.telefone, intent.response,
+            igreja_id=outcome.igreja_id,
             ownership_guard=ownership_guard,
             before_transport=before_transport,
         )
@@ -3380,16 +3423,25 @@ def _run_agent_legacy(
     """
 
     _require_agent_igreja_id(outcome)
+    if not _reply_is_timely(outcome):
+        return
 
     if ownership_guard is not None:
         ownership_guard()
+    send = partial(
+        _send_agent_reply,
+        instance=outcome.instance,
+        telefone=outcome.telefone,
+        response=response,
+        igreja_id=outcome.igreja_id,
+    )
     if evolution_client is None:
         from app.services.evolution import EvolutionClient  # noqa: PLC0415
 
         with EvolutionClient() as client:
-            sent = _send_agent_reply(client, outcome.instance, outcome.telefone, response)
+            sent = send(client)
     else:
-        sent = _send_agent_reply(evolution_client, outcome.instance, outcome.telefone, response)
+        sent = send(evolution_client)
     if sent != "aceito":
         return
     if ownership_guard is not None:
@@ -3417,6 +3469,36 @@ def _run_agent_legacy(
 def _whatsapp_reply_enabled(igreja_id: object) -> bool:
     """Igreja piloto do MVP? Ver ``Settings.whatsapp_piloto``."""
     return get_settings().whatsapp_piloto(igreja_id)
+
+
+def _sender_is_team(outcome: IngestionOutcome) -> bool:
+    """Quem escreveu é da equipe desta igreja? Ver ``Settings.whatsapp_destino``."""
+    destination = get_settings().whatsapp_destino(
+        outcome.igreja_id, outcome.sender_phone
+    )
+    return destination is not None
+
+
+# Mais que as novas tentativas de envio (até ~4min20s) e menos que uma conversa
+# parada: depois disso, responder confunde mais do que ajuda.
+_REPLY_MAX_AGE = dt.timedelta(minutes=10)
+# Folga entre o relógio do WhatsApp e o nosso; além disso a data está errada.
+_REPLY_MAX_CLOCK_SKEW = dt.timedelta(minutes=2)
+
+
+def _reply_is_timely(outcome: IngestionOutcome) -> bool:
+    """A mensagem tem data válida e ainda é recente o bastante para responder?"""
+    if outcome.sent_at is None:
+        return False
+    age = dt.datetime.now(dt.timezone.utc) - outcome.sent_at
+    return -_REPLY_MAX_CLOCK_SKEW <= age <= _REPLY_MAX_AGE
+
+
+def _only_records(texto: str | None) -> bool:
+    """SAIR e pedido de falar com uma pessoa: gravam, mas nunca geram resposta."""
+    from app.agent.nodes import is_handoff_request  # noqa: PLC0415
+
+    return is_optout_request(texto) or is_handoff_request(texto)
 
 
 @dataclass(frozen=True)
@@ -3599,6 +3681,9 @@ def _complete_tier_a_reply_intent(
                     )
                     result = apply(session)
                 except BaseException:
+                    # Solta a conversa antes: a quarentena espera por ela em
+                    # outra conexão e, com esta aberta, pararia a fila inteira.
+                    session.close()
                     _quarantine_agent_execution(session_factory, outcome, intent)
                     raise
                 finally:
@@ -4205,6 +4290,15 @@ def run_agent_for_message(
     # fica só ingerida (inbox), sem identidade, sessão, reserva, LLM ou envio.
     if not _whatsapp_reply_enabled(outcome.igreja_id):
         return AgentRunDisposition.COMPLETED
+    # Trava por pessoa: quem está fora da equipe também só fica no painel. A
+    # saída confere de novo, em ``EvolutionClient``.
+    if not _sender_is_team(outcome):
+        logger.info("Agente não acionado: remetente fora da equipe")
+        return AgentRunDisposition.COMPLETED
+    # Mensagem atrasada idem, mas SAIR e pedido de uma pessoa continuam valendo.
+    if not _reply_is_timely(outcome) and not _only_records(outcome.texto):
+        logger.info("Agente não acionado: mensagem atrasada ou sem data válida")
+        return AgentRunDisposition.COMPLETED
 
     trusted_identity_enabled = (
         get_settings().agent_trusted_inbound_identity_enabled
@@ -4277,6 +4371,8 @@ def run_agent_for_message(
                 if outcome.inbound_message_id is not None:
                     runtime_kwargs["inbound_message_id"] = outcome.inbound_message_id
                     runtime_kwargs["provider_message_id"] = outcome.provider_message_id
+                if outcome.sent_at is not None:
+                    runtime_kwargs["sent_at"] = outcome.sent_at
                 result = process_inbound_message(session, **runtime_kwargs)
             else:
                 result = process_inbound_message(
@@ -4287,6 +4383,7 @@ def run_agent_for_message(
                     turn_identity=turn_identity,
                     inbound_message_id=outcome.inbound_message_id,
                     provider_message_id=outcome.provider_message_id,
+                    sent_at=outcome.sent_at,
                 )
         finally:
             session.close()
@@ -4373,6 +4470,8 @@ def run_agent_for_message(
                         if outcome.inbound_message_id is not None:
                             runtime_kwargs["inbound_message_id"] = outcome.inbound_message_id
                             runtime_kwargs["provider_message_id"] = outcome.provider_message_id
+                        if outcome.sent_at is not None:
+                            runtime_kwargs["sent_at"] = outcome.sent_at
                         result = process_inbound_message(session, **runtime_kwargs)
                     else:
                         result = process_inbound_message(
@@ -4383,10 +4482,14 @@ def run_agent_for_message(
                             turn_identity=turn_identity,
                             inbound_message_id=outcome.inbound_message_id,
                             provider_message_id=outcome.provider_message_id,
+                            sent_at=outcome.sent_at,
                         )
                 except BaseException:
                     # A process failure after ``ia_executando`` may have crossed
                     # a non-transactional tool boundary.  Do not re-run it.
+                    # Solta a conversa antes: a quarentena espera por ela em
+                    # outra conexão e, com esta aberta, pararia a fila inteira.
+                    session.close()
                     _quarantine_agent_execution(session_factory, outcome, intent)
                     raise
                 finally:
@@ -4508,6 +4611,19 @@ def _build_redis() -> Any:
     )
 
 
+def _log_whatsapp_scope(settings: Settings) -> None:
+    """Registra a quem o robô pode responder: só contagens, nunca telefone."""
+    pilotos = [i for i in settings.whatsapp_piloto_igreja_ids.split(",") if i.strip()]
+    logger.info("WhatsApp automático: %d igreja(s) piloto", len(pilotos))
+    equipe = settings.whatsapp_equipe
+    if settings.whatsapp_equipe_telefones.strip() and not equipe:
+        logger.warning(
+            "WHATSAPP_EQUIPE_TELEFONES com entrada inválida: ninguém recebe WhatsApp"
+        )
+    else:
+        logger.info("WhatsApp automático: %d telefone(s) na equipe", len(equipe))
+
+
 def main() -> None:  # pragma: no cover - process entrypoint
     logging.basicConfig(
         level=logging.INFO,
@@ -4521,10 +4637,7 @@ def main() -> None:  # pragma: no cover - process entrypoint
         # MVP Fase 1: o agente roda na sessão principal com tenant fixado
         # (mark_tenant_scoped + require_tenant_scope → RLS por igreja_id). A
         # sessão dedicada D2A está pausada: ela devolve sempre "unavailable".
-        pilotos = [
-            i for i in get_settings().whatsapp_piloto_igreja_ids.split(",") if i.strip()
-        ]
-        logger.info("WhatsApp automático: %d igreja(s) piloto", len(pilotos))
+        _log_whatsapp_scope(get_settings())
         if get_settings().agent_runtime_database_url.strip():
             logger.warning(
                 "AGENT_RUNTIME_DATABASE_URL ignorada: sessão dedicada D2A pausada "

@@ -486,6 +486,9 @@ Mesmo depois desses smokes, mantenha `ASAAS_BILLING_ENABLED=false` e
 habilite a flag financeira sem inventário das assinaturas rastreadas, backup
 fresco e canário financeiro separado.
 
+Para o piloto do WhatsApp, abrir e fechar só pelos passos 5 e 7 do
+`MVP-PLANO-SIMPLIFICACAO.md`, só no serviço da fila.
+
 Somente após esses smokes decidir, em gates separados, `ALLOW_REAL_SENDS=true`
 para os provedores globais e `BREVO_SEND_MODE=canary` para e-mail. A leitura do
 QR da Evolution e qualquer canário de e-mail/WhatsApp/cobrança ocorrem em uma

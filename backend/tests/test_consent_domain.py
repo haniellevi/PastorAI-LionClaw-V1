@@ -26,6 +26,17 @@ def test_can_collect_beyond_baseline_requires_current_term() -> None:
     assert not consent.can_collect_beyond_baseline(accepted_version=None, current_version="v1")
 
 
+def test_is_term_text_reconhece_so_o_termo_inteiro_da_versao() -> None:
+    termo = consent.term_text("v2", "Igreja Fictícia")
+    assert consent.is_term_text(termo, "v2")
+    assert consent.is_term_text(consent.term_text("v2"), "v2")
+    assert not consent.is_term_text(termo, "v1")
+    assert not consent.is_term_text(f"Olá! {termo}", "v2")
+    assert not consent.is_term_text(f"{termo} Certo?", "v2")
+    assert not consent.is_term_text("Você vem domingo?", "v2")
+    assert not consent.is_term_text(None, "v2")
+
+
 def test_is_acceptance_detects_affirmatives() -> None:
     assert consent.is_acceptance("Aceito")
     assert consent.is_acceptance("sim, concordo")
@@ -75,6 +86,26 @@ def test_is_acceptance_allows_short_unambiguous_replies(reply: str) -> None:
 )
 def test_is_acceptance_rejects_qualified_replies_even_with_known_phrase(reply: str) -> None:
     assert not consent.is_acceptance(reply)
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "Aceito?", "ok??", "Sim, aceito?!", "aceito？", "ok ❓", "ok 👎", "👎🏽 sim", "Aceito ❌", "🚫 ok",
+        # O celular acrescenta caracteres invisíveis (\ufe0f, \u200d) a alguns símbolos.
+        "ok 🙅🏽\u200d♀\ufe0f", "ok ✖\ufe0f", "ok ❎", "ok ⛔", "ok 🛑", "ok ✋🏽", "ok ✗", "ok ✘", "ok 🖕",
+    ],
+)
+def test_is_acceptance_rejects_questions_and_refusal_signs(reply: str) -> None:
+    assert not consent.is_acceptance(reply)
+
+
+@pytest.mark.parametrize(
+    "reply",
+    ["Aceito", "ok...", "ok 👍", "👍🏽 sim", "Aceito! 🙏", "Aceito ❤\ufe0f", "Sim ✔\ufe0f"],
+)
+def test_is_acceptance_keeps_dots_and_friendly_emojis(reply: str) -> None:
+    assert consent.is_acceptance(reply)
 
 
 # ---- opt-out (US-32 / RNF-06) ---------------------------------------------

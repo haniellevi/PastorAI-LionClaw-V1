@@ -755,7 +755,10 @@ def send_message(
     author = current_user.chat_nome or current_user.nome
     try:
         sent = evolution.send_text(
-            conn.instance, conv.telefone, _author_caption(author, payload.texto)
+            conn.instance,
+            conv.telefone,
+            _author_caption(author, payload.texto),
+            igreja_id=current_user.igreja_id,
         )
     except EvolutionError as exc:
         raise HTTPException(
@@ -841,10 +844,14 @@ def send_media_message(
 
     tipo = kind_for_mime(payload.mime)
 
-    # O Storage também é um efeito externo. Com o gate fechado, interrompa
-    # antes do upload; caso contrário a Evolution recusaria o envio depois e o
-    # objeto ficaria órfão, sem Message apontando para ele.
-    if not external_sends_allowed():
+    # O Storage também é um efeito externo. Com o gate fechado (geral ou por
+    # pessoa), interrompa antes do upload; caso contrário a Evolution recusaria
+    # o envio depois e o objeto ficaria órfão, sem Message apontando para ele.
+    if (
+        not external_sends_allowed()
+        or get_settings().whatsapp_destino(current_user.igreja_id, conv.telefone)
+        is None
+    ):
         log_suppressed("WhatsApp", "send_media_upload")
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -874,6 +881,7 @@ def send_media_message(
             mime=payload.mime,
             filename=payload.nome,
             caption=_author_caption(author, payload.caption),
+            igreja_id=current_user.igreja_id,
         )
     except EvolutionError as exc:
         raise HTTPException(

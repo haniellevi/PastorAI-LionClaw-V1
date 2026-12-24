@@ -230,7 +230,7 @@ class _ClassifiedEvolution:
         self.calls: list[tuple[str | None, str | None, str]] = []
         self.lock = threading.Lock()
 
-    def send_text_classificado(self, instance, telefone, texto):
+    def send_text_classificado(self, instance, telefone, texto, *, igreja_id):
         with self.lock:
             self.calls.append((instance, telefone, texto))
             status = self.statuses.pop(0) if self.statuses else "aceito"
@@ -1968,7 +1968,7 @@ def test_handoff_ambiguates_inflight_and_blocks_every_pre_send_after_ia_release(
 
     calls: list[str] = []
     if transport == "agent":
-        def send_agent_text(*_args, before_send):
+        def send_agent_text(*_args, igreja_id, before_send):
             before_send()
             calls.append("agent")
             return SimpleNamespace(status="aceito")
@@ -1976,17 +1976,20 @@ def test_handoff_ambiguates_inflight_and_blocks_every_pre_send_after_ia_release(
         client = SimpleNamespace(send_agent_text=send_agent_text)
     elif transport == "classified":
         client = SimpleNamespace(
-            send_text_classificado=lambda *_args: calls.append("classified")
+            send_text_classificado=lambda *_args, igreja_id: calls.append("classified")
             or SimpleNamespace(status="aceito")
         )
     else:
-        client = SimpleNamespace(send_text=lambda *_args: calls.append("plain") or True)
+        client = SimpleNamespace(
+            send_text=lambda *_args, igreja_id: calls.append("plain") or True
+        )
 
     status = worker_module._send_agent_reply(
         client,
         outcome.instance,
         outcome.telefone,
         intent.response,
+        igreja_id=outcome.igreja_id,
         before_transport=lambda: not worker_module._suppress_agent_reply_after_handoff(
             factory,
             outcome,
@@ -2047,7 +2050,7 @@ def test_handoff_does_not_restore_pending_after_retryable_transport_result(
         def __init__(self) -> None:
             self.calls: list[str] = []
 
-        def send_text_classificado(self, *_args):
+        def send_text_classificado(self, *_args, igreja_id):
             self.calls.append("transport")
             mark_handoff_then_release()
             return SimpleNamespace(status="falhou_retentavel")
@@ -2796,6 +2799,7 @@ def test_b3_transport_with_durable_intent_and_queue(msg_engine_fx, monkeypatch, 
 
     http = httpx.Client(transport=httpx.MockTransport(transport), base_url="http://evo.test")
     evolution = EvolutionClient(Settings(_env_file=None, allow_real_sends=True,
+        whatsapp_equipe_telefones="55" + "11988887777",
         evolution_api_url="http://evo.test", evolution_api_key="synthetic"))
     monkeypatch.setattr(evolution, "_http_client", lambda _: http)
     worker = QueueWorker(queue=queue, session_factory=factory, worker_id=worker_id,
@@ -2889,6 +2893,7 @@ def test_b3_recovered_worker_cannot_ack_before_preflight_owner_releases(msg_engi
 
     http = httpx.Client(transport=httpx.MockTransport(transport), base_url="http://evo.test")
     evolution = EvolutionClient(Settings(_env_file=None, allow_real_sends=True,
+        whatsapp_equipe_telefones="55" + "11988887777",
         evolution_api_url="http://evo.test", evolution_api_key="synthetic"))
     monkeypatch.setattr(evolution, "_http_client", lambda _: http)
     for name in ("b3-w1", "b3-w2", "b3-w3"):

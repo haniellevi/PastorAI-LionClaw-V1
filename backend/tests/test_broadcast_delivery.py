@@ -238,16 +238,18 @@ class _SequenceEvolution:
         self.outcomes = list(outcomes)
         self.calls = 0
         self.phones: list[str] = []
+        self.igrejas: list[uuid.UUID] = []
 
-    def send_text_classificado(self, instance, phone, message):
+    def send_text_classificado(self, instance, phone, message, *, igreja_id):
         self.calls += 1
         self.phones.append(phone)
+        self.igrejas.append(igreja_id)
         return self.outcomes.pop(0)
 
 
 def _install_in_memory_dispatch(monkeypatch):
     igreja_id = uuid.uuid4()
-    state = {"status": "pendente", "attempts": 0}
+    state = {"status": "pendente", "attempts": 0, "igreja_id": igreja_id}
     claim = delivery.DeliveryClaim(
         igreja_id=igreja_id,
         entrega_id=uuid.uuid4(),
@@ -306,6 +308,7 @@ def test_proven_pre_send_failure_is_retried(monkeypatch) -> None:
     assert actions == 2
     assert evolution.calls == 2
     assert evolution.phones == ["5511999990000", "5511999990000"]
+    assert evolution.igrejas == [state["igreja_id"]] * 2
     assert state["status"] == "aceito"
 
 
@@ -425,7 +428,7 @@ def test_two_workers_only_owner_of_transport_fence_can_send(monkeypatch) -> None
             return fence_owner["worker"] == worker_id
 
     class Evolution:
-        def send_text_classificado(self, *_args):
+        def send_text_classificado(self, *_args, igreja_id):
             with calls_lock:
                 sent_by.append(threading.current_thread().name)
             return BroadcastSendResult("aceito")
