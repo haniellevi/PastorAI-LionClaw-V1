@@ -75,6 +75,7 @@ logging.basicConfig(
 logger = logging.getLogger("pastorai")
 
 _REQUEST_ID_HEADER = "X-Request-ID"
+_EXPOSED_HEADERS = [_REQUEST_ID_HEADER, "Server-Timing", "X-Backend-Release"]
 _REQUEST_ID_PATTERN = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
 
 
@@ -157,7 +158,7 @@ def create_app() -> FastAPI:
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
-        expose_headers=[_REQUEST_ID_HEADER, "Server-Timing", "X-Backend-Release"],
+        expose_headers=_EXPOSED_HEADERS,
         max_age=7200,
     )
 
@@ -179,14 +180,25 @@ def create_app() -> FastAPI:
         # Exceptions may embed SQL binds, credentials or pastoral data.
         logger.error("Unhandled request error request_id=%s error_type=%s",
                      request_id, type(exc).__name__)
+        headers = {
+            _REQUEST_ID_HEADER: request_id,
+            "Server-Timing": f"app;dur={duration_ms:.2f}",
+            "X-Backend-Release": app.state.performance.release,
+        }
+        origin = request.headers.get("origin")
+        if origin in settings.cors_origins:
+            # Esta resposta não passa pelo CORSMiddleware. Sem estes cabeçalhos o
+            # navegador a esconde, e o painel diz que a internet caiu.
+            headers |= {
+                "Access-Control-Allow-Origin": origin,
+                "Access-Control-Allow-Credentials": "true",
+                "Access-Control-Expose-Headers": ", ".join(_EXPOSED_HEADERS),
+                "Vary": "Origin",
+            }
         return JSONResponse(
             status_code=500,
             content={"detail": "Erro interno do servidor."},
-            headers={
-                _REQUEST_ID_HEADER: request_id,
-                "Server-Timing": f"app;dur={duration_ms:.2f}",
-                "X-Backend-Release": app.state.performance.release,
-            },
+            headers=headers,
         )
 
     @app.exception_handler(RateLimitExceeded)
