@@ -562,18 +562,22 @@ def _parada_depois_de(laboratorio: dict, trava: str) -> Iterator[tuple]:
 
 
 @pytest.mark.parametrize(
-    ("caminho", "corpo", "ficou"),
+    ("caminho", "corpo", "ficou", "recusa"),
     [
-        ("", {"aptoLider": False}, "not apto_lider"),
-        ("", {"nome": "Nome Corrigido"}, "nome = 'Nome Corrigido'"),
-        ("/archive", {"motivo": "Motivo fictício"}, "arquivada_em is not null"),
+        ("", {"aptoLider": False}, "not apto_lider", SEM_LEGADO),
+        ("", {"nome": "Nome Corrigido"}, "nome = 'Nome Corrigido'", None),
+        ("/archive", {"motivo": "Motivo fictício"}, "arquivada_em is not null", PESSOA_FORA),
     ],
     ids=["retirar_indicacao", "editar", "arquivar"],
 )
-def test_outra_tela_na_mesma_ficha_sempre_conclui(lab, http, caminho, corpo, ficou):  # noqa: F811
-    """A outra tela chega com o registro no meio: antes e depois de ele pegar a ficha."""
+def test_outra_tela_na_mesma_ficha_sempre_conclui(lab, http, caminho, corpo, ficou, recusa):  # noqa: F811
+    """A outra tela chega com o registro no meio: antes e depois de ele pegar a ficha.
 
-    def disputar(c: dict, trava: str) -> list:
+    Só com a igreja na mão o registro não segura ninguém: a tela conclui na hora e ele
+    decide sobre a ficha já mudada.
+    """
+
+    def disputar(c: dict, trava: str, espera: bool) -> list:
         registro = _Call(
             lambda: _registrar(http, c["pastor"], c["pessoa"], _corpo("apto", "legado"))
         )
@@ -585,18 +589,22 @@ def test_outra_tela_na_mesma_ficha_sempre_conclui(lab, http, caminho, corpo, fic
             registro.start()
             assert pegou.wait(WAIT)
             tela.start()
-            _await_waiters(lab["admin"], 1, ROW)
+            if espera:
+                _await_waiters(lab["admin"], 1, ROW)
+            else:
+                tela.outcome()
             siga.set()
             return [tela.outcome(), registro.outcome()]
 
-    for trava, gravou in (("for key share", False), ("for update of p", True)):
+    for trava, com_a_ficha in (("for key share", False), ("for update of p", True)):
         c = _igreja(lab, apto_lider=True)
-        tela, registro = disputar(c, trava)
+        tela, registro = disputar(c, trava, espera=com_a_ficha)
         assert tela.status_code == 200, tela.text
+        gravou = com_a_ficha or recusa is None
         if gravou:
             assert registro.status_code == 201, registro.text
         else:
-            _recusa(registro, 409, OUTRA_ALTERACAO)
+            _recusa(registro, 422, recusa)
         assert _contagem(lab, c["pessoa"]) == (gravou, gravou)
         with lab["admin"].connect() as conn:
             assert conn.scalar(text(f"select {ficou} from pessoas where id = :p"),
@@ -617,11 +625,11 @@ def test_ficha_presa_nao_prende_o_registro_nem_as_outras_fichas(lab, http):  # n
         registro.start()
         assert pegou.wait(WAIT)
         edicao.start()
-        _await_waiters(lab["admin"], 1, ROW)  # espera a igreja, que está com o registro
+        assert edicao.outcome().status_code == 200, edicao.result.text
+        assert registro.is_alive()  # ainda parado, com a igreja na mão
         inicio = time.monotonic()
         siga.set()
         _recusa(registro.outcome(), 409, OUTRA_ALTERACAO)
-        assert edicao.outcome().status_code == 200, edicao.result.text
         assert time.monotonic() - inicio < 1
     assert _contagem(lab, c["pessoa"]) == (0, 0)
 
