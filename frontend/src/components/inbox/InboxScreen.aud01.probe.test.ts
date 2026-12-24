@@ -86,12 +86,12 @@ async function click(text: string) {
 function expectPaused() {
   expect(container.textContent).toContain("IA pausada pela igreja");
   expect(container.textContent).toContain("O agente está pausado pela igreja.");
-  expect(container.textContent).not.toContain("IA ativa");
-  expect(container.textContent).not.toContain("A IA está conduzindo este atendimento automaticamente.");
+  expect(container.textContent).not.toContain("Sem atendente");
+  expect(container.textContent).not.toContain("A IA só responde aos telefones da equipe da igreja.");
 }
 function expectActive() {
-  expect(container.textContent).toContain("IA ativa");
-  expect(container.textContent).toContain("A IA está conduzindo este atendimento automaticamente.");
+  expect(container.textContent).toContain("Sem atendente");
+  expect(container.textContent).toContain("A IA só responde aos telefones da equipe da igreja.");
 }
 
 describe("AUD01 reprodução delimitada no Inbox real", () => {
@@ -149,7 +149,7 @@ describe("AUD01 reprodução delimitada no Inbox real", () => {
     api.fetchInboxAgentStatus.mockRejectedValueOnce(new Error("falha sintética de status"));
     await click("Atualizar");
     expect(container.textContent).toContain("Estado da IA indisponível");
-    expect(container.textContent).not.toContain("IA ativa");
+    expect(container.textContent).not.toContain("Sem atendente");
   });
 
   it("troca de igreja rejeita status ativo tardio da igreja anterior", async () => {
@@ -191,7 +191,7 @@ describe("AUD01 reprodução delimitada no Inbox real", () => {
     expectActive();
   });
 
-  it("controle positivo mantém IA ativa no retry sem pausa", async () => {
+  it("controle positivo mantém o estado sem pausa no retry", async () => {
     await renderInbox();
     await click("Atualizar");
     expectActive();
@@ -217,7 +217,7 @@ describe("AUD01 frescor e ciclo de vida da consulta posterior", () => {
     await act(async () => oldStatus.resolve(active));
     expect(api.fetchInboxAgentStatus).toHaveBeenCalledTimes(2);
     expect(container.textContent).toContain("Estado da IA indisponível");
-    expect(container.textContent).not.toContain("IA ativa");
+    expect(container.textContent).not.toContain("Sem atendente");
     // Polling continua single-flight enquanto a leitura posterior está em voo.
     await act(async () => vi.advanceTimersByTimeAsync(5_000));
     expect(api.fetchInboxAgentStatus).toHaveBeenCalledTimes(2);
@@ -235,7 +235,7 @@ describe("AUD01 frescor e ciclo de vida da consulta posterior", () => {
     await act(async () => oldStatus.resolve(active));
     expect(api.fetchInboxAgentStatus).toHaveBeenCalledTimes(2);
     expect(container.textContent).toContain("Estado da IA indisponível");
-    expect(container.textContent).not.toContain("IA ativa");
+    expect(container.textContent).not.toContain("Sem atendente");
   });
 
   it("timeout do voo antigo libera leitura posterior e ignora sucesso tardio", async () => {
@@ -274,7 +274,7 @@ describe("AUD01 frescor e ciclo de vida da consulta posterior", () => {
     api.fetchInboxAgentStatus.mockImplementationOnce(() => newStatus.promise);
     await click("Atualizar");
     expect(container.textContent).toContain("Estado da IA indisponível");
-    expect(container.textContent).not.toContain("IA ativa");
+    expect(container.textContent).not.toContain("Sem atendente");
     await act(async () => newStatus.resolve(paused));
     expectPaused();
   });

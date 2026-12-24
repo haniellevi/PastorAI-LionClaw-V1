@@ -1,6 +1,6 @@
 /**
  * CONV-AI-1: coerência "sem interesse" ⇒ "IA pausada" nas derivações puras do
- * inbox. Um contato sem interesse NUNCA pode ser rotulado "IA ativa" — o worker
+ * inbox. Um contato sem interesse NUNCA pode ser rotulado como quem a IA atende — o worker
  * do backend já suprime a resposta automática (inclusive p/ legado estado="ia").
  * O fluxo normal (sem interesse=false) permanece inalterado.
  */
@@ -34,18 +34,18 @@ const conv = (over: Partial<Conversation>): Conversation => ({
 });
 
 describe("conversation-format — IA pausada por sem interesse (CONV-AI-1)", () => {
-  it("contato normal (estado ia) não está pausado e mostra 'IA ativa'", () => {
+  it("contato normal (estado ia) não está pausado e mostra 'Sem atendente'", () => {
     const c = conv({ semInteresse: false, estado: "ia" });
     expect(iaPausadaSemInteresse(c)).toBe(false);
     expect(conversationPill(c)).toEqual(estadoPill("ia"));
-    expect(conversationPill(c).label).toBe("IA ativa");
+    expect(conversationPill(c).label).toBe("Sem atendente");
   });
 
-  it("sem interesse + estado ia ⇒ pausado e 'IA pausada' (nunca 'IA ativa')", () => {
+  it("sem interesse + estado ia ⇒ pausado e 'IA pausada' (nunca 'Sem atendente')", () => {
     const c = conv({ semInteresse: true, estado: "ia" });
     expect(iaPausadaSemInteresse(c)).toBe(true);
     expect(conversationPill(c)).toEqual({ tone: "muted", label: "IA pausada" });
-    expect(conversationPill(c).label).not.toBe("IA ativa");
+    expect(conversationPill(c).label).not.toBe("Sem atendente");
   });
 
   it("legado: sem interesse + estado ia + espera_desde setado ainda é 'IA pausada'", () => {
@@ -86,13 +86,13 @@ describe("conversation-format — IA pausada por sem interesse (CONV-AI-1)", () 
     expect(conversationPill(c).label).toBe("Em espera");
   });
 
-  it("configuração global inativa substitui 'IA ativa' por 'IA pausada pela igreja'", () => {
+  it("configuração global inativa substitui 'Sem atendente' por 'IA pausada pela igreja'", () => {
     const c = conv({ semInteresse: false, estado: "ia" });
     expect(conversationPill(c, "paused_by_church")).toEqual({
       tone: "muted",
       label: "IA pausada pela igreja",
     });
-    expect(conversationPill(c, "paused_by_church").label).not.toBe("IA ativa");
+    expect(conversationPill(c, "paused_by_church").label).not.toBe("Sem atendente");
   });
 
   it("falha na leitura global não presume que a IA está ativa", () => {

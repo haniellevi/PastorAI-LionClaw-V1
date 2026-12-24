@@ -234,7 +234,7 @@ function InboxSession() {
   // "unknown" quando o papel não pode ler a conexão (não-admin) — tratado como
   // operante, sem banner de degradação.
   const [connStatus, setConnStatus] = useState<ConnectionStatus | "unknown">("unknown");
-  // Fail closed in the UI: "IA ativa" is shown only after the tenant-scoped
+  // Fail closed in the UI: "Sem atendente" is shown only after the tenant-scoped
   // runtime flag has been read successfully.
   const [agentAvailability, setAgentAvailability] =
     useState<AgentAvailability>("unknown");

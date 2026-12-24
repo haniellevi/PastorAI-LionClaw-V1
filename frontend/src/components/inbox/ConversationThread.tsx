@@ -85,7 +85,8 @@ function threadCopy(
   }
   return {
     bannerClass: "active",
-    bannerText: "A IA está conduzindo este atendimento automaticamente.",
+    bannerText:
+      "A IA só responde aos telefones da equipe da igreja. Se esta pessoa precisa de resposta, assuma o atendimento.",
   };
 }
 
@@ -653,6 +654,11 @@ export function ConversationThread({
         ) : null}
         {outsideFilter ? <DsBanner kind="info">Conversa aberta fora deste filtro.</DsBanner> : null}
         <DsBanner kind="info">{isMine ? "Em atendimento por você. A IA está pausada nesta conversa." : copy.bannerText}</DsBanner>
+        {isMine && !degraded ? (
+          <DsBanner kind="warning">
+            O envio pelo painel está fechado para quem não é da equipe. A resposta sai pelo celular da igreja.
+          </DsBanner>
+        ) : null}
         {heldByOther ? (
           <DsBanner kind="warning">
             {conflict ??
