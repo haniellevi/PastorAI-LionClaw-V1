@@ -283,7 +283,8 @@ class BrevoClient:
             to=[
                 {
                     "email": to_email,
-                    "name": nome,
+                    # O Brevo só aceita até 70 letras aqui; no texto o nome vai inteiro.
+                    "name": nome[:70],
                     "contactPixelTrackingConsent": False,
                 }
             ],
