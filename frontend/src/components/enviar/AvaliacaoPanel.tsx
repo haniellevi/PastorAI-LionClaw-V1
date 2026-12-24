@@ -24,8 +24,10 @@ function corpoDaOpcao(opcao: OpcaoEscrita, detalhe: DetalheV1, motivo: string): 
   return { decisao: 'apto', origem: 'legado', motivo, retifica_avaliacao_id: detalhe.decisao_vigente!.id };
 }
 
-export function AvaliacaoPanel({ pessoaId, token, onExpired, onSaved }: {
+export function AvaliacaoPanel({ pessoaId, token, onExpired, onSaved, reloadToken = 0 }: {
   pessoaId: string; token: string; onExpired: () => void; onSaved?: () => void | Promise<void>;
+  /** Mudou: relê a consulta sem apagar o motivo digitado (a ficha gravou algo que aparece aqui). */
+  reloadToken?: number;
 }) {
   const prefix = useId();
   const [data, setData] = useState<DetalheAvaliacao | null>(null);
@@ -40,14 +42,20 @@ export function AvaliacaoPanel({ pessoaId, token, onExpired, onSaved }: {
   const load = useCallback(async () => lerDetalheAvaliacao(await getAvaliacao(token, pessoaId)), [token, pessoaId]);
   useEffect(() => {
     let active = true;
-    load().then(value => { if (active) setData(value); }).catch(err => {
+    load().then(value => {
       if (!active) return;
-      if (err instanceof SessionExpiredError) onExpired();
+      setData(value);
+      setError(prev => prev?.retry ? null : prev);
+    }).catch(err => {
+      if (!active) return;
+      if (err instanceof SessionExpiredError) { onExpired(); return; }
+      // Na releitura, o que estava à mostra pode não valer mais.
+      setData(null);
       // 5xx e rede permitem repetir; 403/404/422 ficam como alerta (404 não vira indisponível).
-      else setError({ message: err instanceof Error ? err.message : 'Não foi possível carregar a avaliação.', retry: !(err instanceof ApiError) || err.status >= 500 });
+      setError({ message: err instanceof Error ? err.message : 'Não foi possível carregar a avaliação.', retry: !(err instanceof ApiError) || err.status >= 500 });
     });
     return () => { active = false; };
-  }, [load, onExpired, attempt]);
+  }, [load, onExpired, attempt, reloadToken]);
 
   const detalhe = data?.formato === 'v1' ? data.detalhe : null;
   const recebeDecisao = detalhe ? !detalhe.pessoa.arquivada && !detalhe.pessoa.csim : false;

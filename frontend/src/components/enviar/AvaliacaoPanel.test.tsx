@@ -335,3 +335,48 @@ describe('conflito ao registrar (409)', () => {
     expect(onExpired).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('a ficha pede para reler (a marca do Reencontro mudou ao lado)', () => {
+  const detalhe = (apto_lider: boolean) => detalheV1Sintetico({
+    indicacao_administrativa: { apto_lider, prova_formacao: false, quem_altera: 'admin' }, escrita: habilitada(['nao_apto']),
+  });
+  async function montar() {
+    const el = document.createElement('div'); document.body.append(el);
+    const root = createRoot(el);
+    cleanup = () => { act(() => root.unmount()); el.remove(); };
+    const onExpired = vi.fn();
+    const ler = (reloadToken: number) => act(async () => root.render(<AvaliacaoPanel pessoaId="synthetic" token="fake" onExpired={onExpired} reloadToken={reloadToken} />));
+    await ler(0);
+    return { el, reler: () => ler(1) };
+  }
+
+  it('mostra a indicação nova e mantém o motivo já digitado', async () => {
+    api.read.mockResolvedValueOnce(detalhe(false)).mockResolvedValue(detalhe(true));
+    const { el, reler } = await montar();
+    setReason(el, 'Motivo sintético');
+    await reler();
+    expect(api.read).toHaveBeenCalledTimes(2);
+    expect(text(el)).toContain('Indicação administrativa: sim (não comprova formação)');
+    expect(el.querySelector('textarea')!.value).toBe('Motivo sintético');
+  });
+
+  it('se reler falhar, não deixa a indicação antiga à mostra e repetir recupera tudo', async () => {
+    api.read.mockResolvedValueOnce(detalhe(false)).mockRejectedValueOnce(new ApiError(503, 'Falha sintética 503')).mockResolvedValue(detalhe(true));
+    const { el, reler } = await montar();
+    setReason(el, 'Motivo sintético');
+    await reler();
+    expect(text(el)).not.toContain('Sem indicação administrativa');
+    expect(el.querySelector('[role="alert"]')?.textContent).toBe('Falha sintética 503');
+    await act(async () => [...el.querySelectorAll('button')].find(b => b.textContent === 'Repetir consulta')!.click());
+    expect(text(el)).toContain('Indicação administrativa: sim');
+    expect(el.querySelector('textarea')!.value).toBe('Motivo sintético');
+  });
+
+  it('reler com sucesso apaga o erro da consulta que tinha falhado', async () => {
+    api.read.mockRejectedValueOnce(new ApiError(503, 'Falha sintética 503')).mockResolvedValue(detalhe(true));
+    const { el, reler } = await montar();
+    await reler();
+    expect(el.querySelector('[role="alert"]')).toBeNull();
+    expect(text(el)).toContain('Indicação administrativa: sim');
+  });
+});
