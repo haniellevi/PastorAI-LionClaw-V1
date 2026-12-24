@@ -1,9 +1,10 @@
-"""CAP58c E4: GET do detalhe v1, só leitura, com dublês.
+"""CAP58c E4/E5: GET do detalhe v1, só leitura, com dublês.
 
 Sem banco, rede ou IdP: ``get_current_user`` é uma identidade fictícia e o
 banco é um dublê que responde por tenant. Isto NÃO prova RLS nem SQL real;
 prova a rota, a ordem das checagens, o filtro explícito por igreja, a pureza
-do GET, a indisponibilidade honesta e a forma aceita pelo leitor do E2.
+do GET, a indisponibilidade honesta, o que ``escrita`` oferece e a forma aceita
+pelo leitor do painel. O POST tem testes próprios em ``test_cap58c_e5_registro``.
 """
 from __future__ import annotations
 
@@ -26,6 +27,7 @@ USUARIO = UUID("cccccccc-0000-0000-0000-000000000003")
 PESSOA = UUID("dddddddd-0000-0000-0000-000000000004")
 PESSOA_B = UUID("eeeeeeee-0000-0000-0000-000000000005")
 AUTOR = UUID("ffffffff-0000-0000-0000-000000000006")
+PESSOA_DO_USUARIO = UUID("dddddddd-0000-0000-0000-000000000007")
 MOTIVO_SENSIVEL = "Motivo fictício que nunca pode ir para log"
 BASE = datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc)
 
@@ -71,12 +73,18 @@ class _Result:
     def all(self):
         return list(self._rows)
 
+    def scalar(self):
+        return self._rows[0][0] if self._rows else None
+
 
 class FakeDb:
     """Dublê por tenant: só devolve linhas da igreja passada em ``:t``."""
 
     def __init__(self):
         self.central_ativa = {IGREJA_A: True, IGREJA_B: True}
+        self.pessoa_do_usuario: UUID | None = PESSOA_DO_USUARIO
+        # Pares (autor, pessoa) com solicitação de célula ainda aberta.
+        self.solicitacoes: set[tuple[UUID, UUID]] = set()
         self.pessoas = {
             (IGREJA_A, PESSOA): {
                 "id": PESSOA, "nome": "Pessoa Fictícia", "arquivada": False,
@@ -91,17 +99,28 @@ class FakeDb:
         self.falha_decisoes: Exception | None = None
         self.executados: list[tuple[str, dict]] = []
 
+    def central(self, params):
+        assert params["u"] == USUARIO
+        if not self.central_ativa.get(params["t"]):
+            return _Result([])
+        return _Result([{"pessoa_id": self.pessoa_do_usuario, "autor_nome": "Autora Fictícia"}])
+
+    def pessoa(self, params):
+        row = self.pessoas.get((params["t"], params["p"]))
+        if row is None:
+            return _Result([])
+        return _Result([{**row, "autor_de_solicitacao":
+                         (params["ator"], params["p"]) in self.solicitacoes}])
+
     def execute(self, stmt, params=None):
         sql = str(stmt)
         params = dict(params or {})
         self.executados.append((sql, params))
         tenant = params["t"]
         if stmt is service._SQL_CENTRAL_ATIVA:
-            assert params["u"] == USUARIO
-            return _Result([(1,)] if self.central_ativa.get(tenant) else [])
+            return self.central(params)
         if stmt is service._SQL_PESSOA:
-            row = self.pessoas.get((tenant, params["p"]))
-            return _Result([row] if row else [])
+            return self.pessoa(params)
         if stmt is service._SQL_DECISOES:
             if self.falha_decisoes is not None:
                 raise self.falha_decisoes
@@ -141,7 +160,7 @@ def _url(pessoa: UUID = PESSOA) -> str:
     return f"/enviar/pessoas/{pessoa}/avaliacoes"
 
 
-# --- Leitor do E2 (frontend/src/lib/enviar-detalhe.ts, d10e4577), portado ---------
+# --- Leitor do painel (frontend/src/lib/enviar-detalhe.ts, 5cf7a892), portado -----
 
 _TIPOS = {"nao_apto_no_momento", "confirma_indicacao_administrativa"}
 _OPCOES = {"nao_apto", "reconhecer_legado", "retificar_para_confirmacao"}
@@ -221,13 +240,20 @@ def e2_reconhece(raw) -> bool:
         return False
     if e["estado"] == "fechada" and opcoes:
         return False
-    return not (e["estado"] == "habilitada" and (not opcoes or e.get("motivo") is not None))
+    if e["estado"] == "habilitada" and (not opcoes or e.get("motivo") is not None):
+        return False
+    confirmacoes = [o for o in opcoes if o != "nao_apto"]
+    if len(confirmacoes) > 1 or (confirmacoes and not ind["apto_lider"]):
+        return False
+    return "retificar_para_confirmacao" not in opcoes or bool(
+        ordenadas and ordenadas[0]["tipo"] == "nao_apto_no_momento"
+    )
 
 
 # --- Rotas --------------------------------------------------------------------
 
 
-def test_app_registra_so_o_get_do_detalhe_e_nao_as_colecoes():
+def test_app_registra_so_o_detalhe_e_o_registro_e_nao_as_colecoes():
     from app.main import create_app
 
     rotas = {
@@ -236,18 +262,16 @@ def test_app_registra_so_o_get_do_detalhe_e_nao_as_colecoes():
         for metodo in getattr(rota, "methods", ()) or ()
     }
     enviar = {(m, p) for m, p in rotas if p.startswith("/enviar")}
-    assert enviar == {("GET", "/enviar/pessoas/{pessoa_id}/avaliacoes")}
+    assert enviar == {
+        ("GET", "/enviar/pessoas/{pessoa_id}/avaliacoes"),
+        ("POST", "/enviar/pessoas/{pessoa_id}/avaliacoes"),
+    }
 
 
 @pytest.mark.parametrize("caminho", ["/enviar/pessoas", "/enviar/historico"])
 def test_colecoes_continuam_404(client_as, caminho):
     resposta = client_as("admin", banco=_UnusableDb()).get(caminho)
     assert resposta.status_code == 404
-
-
-def test_post_nao_existe_em_e4(client_as):
-    resposta = client_as("pastor", banco=_UnusableDb()).post(_url(), json={})
-    assert resposta.status_code == 405
 
 
 # --- Acesso -------------------------------------------------------------------
@@ -308,6 +332,13 @@ def test_toda_consulta_usa_o_tenant_autenticado(client_as, db):
     assert tenants == [IGREJA_B] * 3 + [IGREJA_A] * 3
 
 
+def test_solicitacao_pendente_so_conta_a_aberta_da_mesma_igreja_sobre_a_pessoa():
+    sql = " ".join(str(service._SQL_PESSOA).split())
+    assert "s.igreja_id = p.igreja_id" in sql and "s.solicitante_id = :ator" in sql
+    assert "s.status in ('aguardando', 'ajuste_solicitado')" in sql
+    assert "s.pessoa_id = p.id" in sql and "s.payload_proposto->>'novo_lider_id'" in sql
+
+
 @pytest.mark.parametrize("consulta", ["_SQL_PESSOA", "_SQL_DECISOES"])
 def test_filtro_explicito_por_igreja_alem_da_rls(consulta):
     sql = " ".join(str(getattr(service, consulta)).split())
@@ -351,16 +382,66 @@ def test_decisoes_por_ordem_do_servidor_com_motivo_para_a_central(client_as, db)
 
 @pytest.mark.parametrize(
     ("arquivada", "csim", "motivo"),
-    [(False, False, "capacidade_desligada"), (True, False, "pessoa_arquivada"),
-     (False, True, "pessoa_csim"), (True, True, "pessoa_arquivada")],
+    [(True, False, "pessoa_arquivada"), (False, True, "pessoa_csim"),
+     (True, True, "pessoa_arquivada")],
 )
-def test_escrita_sempre_fechada_sem_opcoes(client_as, db, arquivada, csim, motivo):
+def test_pessoa_fora_nao_recebe_decisao_mas_o_historico_fica(
+    client_as, db, arquivada, csim, motivo
+):
     db.pessoas[(IGREJA_A, PESSOA)].update(arquivada=arquivada, csim=csim, apto_lider=True)
     db.decisoes[(IGREJA_A, PESSOA)] = [_decisao(1)]
     corpo = client_as("pastor").get(_url()).json()
     assert corpo["escrita"] == {"estado": "fechada", "motivo": motivo, "opcoes": []}
     assert corpo["pessoa"]["arquivada"] is arquivada and corpo["pessoa"]["csim"] is csim
     assert corpo["decisoes"]  # histórico continua visível para a Central
+    assert e2_reconhece(corpo)
+
+
+@pytest.mark.parametrize(
+    ("preparo", "motivo"),
+    [
+        ({"pessoa_do_usuario": None}, "sem_vinculo_pessoa"),
+        ({"pessoa_do_usuario": PESSOA}, "autoavaliacao"),
+        ({"solicitacoes": {(PESSOA_DO_USUARIO, PESSOA)}}, "autor_de_solicitacao_pendente"),
+    ],
+)
+def test_sem_autoridade_a_leitura_fica_e_o_registro_fecha(client_as, db, preparo, motivo):
+    for campo, valor in preparo.items():
+        setattr(db, campo, valor)
+    db.decisoes[(IGREJA_A, PESSOA)] = [_decisao(1)]
+    corpo = client_as("pastor").get(_url()).json()
+    assert corpo["escrita"] == {"estado": "fechada", "motivo": motivo, "opcoes": []}
+    assert len(corpo["decisoes"]) == 1
+    assert e2_reconhece(corpo)
+
+
+def test_solicitacao_sobre_outra_pessoa_ou_de_outro_autor_nao_fecha(client_as, db):
+    db.solicitacoes = {(PESSOA_DO_USUARIO, PESSOA_B), (AUTOR, PESSOA)}
+    assert client_as("pastor").get(_url()).json()["escrita"]["estado"] == "habilitada"
+
+
+@pytest.mark.parametrize(
+    ("apto_lider", "decisoes", "opcoes"),
+    [
+        (False, [], ["nao_apto"]),
+        (False, [("nao_apto", "avaliacao")], ["nao_apto"]),
+        (True, [], ["nao_apto", "reconhecer_legado"]),
+        (True, [("apto", "legado")], ["nao_apto", "reconhecer_legado"]),
+        (True, [("nao_apto", "avaliacao")], ["nao_apto", "retificar_para_confirmacao"]),
+        (True, [("nao_apto", "avaliacao"), ("apto", "legado")],
+         ["nao_apto", "reconhecer_legado"]),
+    ],
+)
+def test_opcoes_oferecidas_sao_as_da_regra_do_registro(
+    client_as, db, apto_lider, decisoes, opcoes
+):
+    db.pessoas[(IGREJA_A, PESSOA)]["apto_lider"] = apto_lider
+    db.decisoes[(IGREJA_A, PESSOA)] = [
+        _decisao(ordem, decisao=decisao, origem=origem)
+        for ordem, (decisao, origem) in enumerate(decisoes, start=1)
+    ]
+    corpo = client_as("admin").get(_url()).json()
+    assert corpo["escrita"] == {"estado": "habilitada", "motivo": None, "opcoes": opcoes}
     assert e2_reconhece(corpo)
 
 

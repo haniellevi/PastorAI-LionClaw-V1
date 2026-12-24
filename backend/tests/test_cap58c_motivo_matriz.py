@@ -7,14 +7,19 @@ A lista de espaços é escrita à mão, de propósito: ela é a expectativa
 independente, e não a constante do módulo sob teste.
 
 NUL (U+0000) fica fora da matriz: o PostgreSQL não o armazena em ``text``, então
-o leitor nunca o recebe do banco. Recusá-lo na entrada é tarefa do futuro
-caller de escrita (E5).
+o leitor nunca o recebe do banco. Quem o recusa na entrada é ``motivo_canonico``
+(``test_cap58c_e5_regra_escrita``).
 """
 import unittest
 from datetime import datetime, timezone
 from uuid import UUID
 
-from app.domain.enviar_detalhe import DecisaoRegistrada, PessoaDetalhe, montar_detalhe
+from app.domain.enviar_detalhe import (
+    AtorDetalhe,
+    DecisaoRegistrada,
+    PessoaDetalhe,
+    montar_detalhe,
+)
 
 ESPACOS_CANONICOS = (
     0x0009, 0x000A, 0x000B, 0x000C, 0x000D, 0x001C, 0x001D, 0x001E, 0x001F,
@@ -66,6 +71,7 @@ class MatrizDoMotivoNoLeitorTest(unittest.TestCase):
             id=UUID(int=1), nome="Pessoa fictícia", arquivada=False,
             csim=False, apto_lider=False,
         )
+        ator = AtorDetalhe(pessoa_id=None, autor_de_solicitacao=False)
         for rotulo, motivo, aceito in casos_de_motivo():
             with self.subTest(rotulo):
                 registro = DecisaoRegistrada(
@@ -77,11 +83,11 @@ class MatrizDoMotivoNoLeitorTest(unittest.TestCase):
                     retifica_avaliacao_id=None,
                 )
                 if aceito:
-                    detalhe = montar_detalhe(pessoa, [registro])
+                    detalhe = montar_detalhe(pessoa, [registro], ator)
                     self.assertEqual(detalhe["decisoes"][0]["motivo"], motivo)
                 else:
                     with self.assertRaises(ValueError):
-                        montar_detalhe(pessoa, [registro])
+                        montar_detalhe(pessoa, [registro], ator)
 
 
 if __name__ == "__main__":

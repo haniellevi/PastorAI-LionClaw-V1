@@ -41,7 +41,12 @@ from sqlalchemy.orm import Session
 
 from app.db.rls import set_tenant_context
 from app.db.tenant_session import mark_tenant_scoped
-from app.domain.enviar_detalhe import DecisaoRegistrada, PessoaDetalhe, montar_detalhe
+from app.domain.enviar_detalhe import (
+    AtorDetalhe,
+    DecisaoRegistrada,
+    PessoaDetalhe,
+    montar_detalhe,
+)
 from app.services.tenant_deletion import TenantDeletionActor, delete_tenant_locally
 from scripts import migrate
 from tests.cap20_u1_cadeia import aplicar_cadeia_espelho_ci
@@ -234,6 +239,7 @@ def _detalhe(pessoa: uuid.UUID, decisoes: list[DecisaoRegistrada]) -> dict:
         PessoaDetalhe(id=pessoa, nome="Pessoa Fictícia", arquivada=False,
                       csim=False, apto_lider=False),
         decisoes,
+        AtorDetalhe(pessoa_id=None, autor_de_solicitacao=False),
     )
 
 

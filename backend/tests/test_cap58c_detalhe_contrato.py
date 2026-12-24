@@ -1,10 +1,14 @@
-"""Contrato funcional CAP58c E4: dados fictícios, sem I/O."""
+"""Contrato funcional CAP58c E4/E5: dados fictícios, sem I/O.
+
+A regra de ``escrita`` tem testes próprios em ``test_cap58c_e5_regra_escrita``.
+"""
 import unittest
 from dataclasses import replace
 from datetime import datetime, timezone
 from uuid import UUID
 
 from app.domain.enviar_detalhe import (
+    AtorDetalhe,
     DecisaoRegistrada,
     PessoaDetalhe,
     montar_detalhe,
@@ -14,6 +18,7 @@ PESSOA = PessoaDetalhe(
     id=UUID(int=1), nome="Pessoa fictícia", arquivada=False,
     csim=False, apto_lider=False,
 )
+ATOR = AtorDetalhe(pessoa_id=UUID(int=3), autor_de_solicitacao=False)
 VERSAO = "enviar-sem-criterios-v0"
 
 
@@ -33,11 +38,17 @@ def registro(ordem=1, **alteracoes):
     return replace(dados, **alteracoes)
 
 
+def montar(pessoa, decisoes, ator=ATOR):
+    return montar_detalhe(pessoa, decisoes, ator)
+
+
 class DetalheTest(unittest.TestCase):
     def test_historico_vazio_nao_e_decisao_ou_formacao(self):
-        for indicacao in (False, True):
+        for indicacao, opcoes in (
+            (False, ["nao_apto"]), (True, ["nao_apto", "reconhecer_legado"]),
+        ):
             with self.subTest(indicacao=indicacao):
-                detalhe = montar_detalhe(replace(PESSOA, apto_lider=indicacao), [])
+                detalhe = montar(replace(PESSOA, apto_lider=indicacao), [])
                 self.assertEqual(detalhe, {
                     "contrato": "enviar-detalhe-v1",
                     "pessoa": {
@@ -59,8 +70,7 @@ class DetalheTest(unittest.TestCase):
                     "decisoes": [],
                     "decisao_vigente": None,
                     "escrita": {
-                        "estado": "fechada", "motivo": "capacidade_desligada",
-                        "opcoes": [],
+                        "estado": "habilitada", "motivo": None, "opcoes": opcoes,
                     },
                 })
 
@@ -74,7 +84,7 @@ class DetalheTest(unittest.TestCase):
             autor_nome="Autor fictício",
         )
         entradas = [anterior, atual]
-        detalhe = montar_detalhe(PESSOA, entradas)
+        detalhe = montar(PESSOA, entradas)
         self.assertEqual([d["ordem"] for d in detalhe["decisoes"]], [9, 8])
         self.assertEqual(detalhe["decisoes"][0], {
             "id": str(atual.id), "ordem": 9, "decisao": "apto",
@@ -93,7 +103,15 @@ class DetalheTest(unittest.TestCase):
         })
         self.assertFalse(detalhe["indicacao_administrativa"]["apto_lider"])
         self.assertEqual(entradas, [anterior, atual])
-        self.assertEqual(detalhe["escrita"]["opcoes"], [])
+        self.assertEqual(detalhe["escrita"]["opcoes"], ["nao_apto"])
+
+    def test_escrita_usa_a_maior_ordem_e_nao_a_posicao_na_lista(self):
+        indicada = replace(PESSOA, apto_lider=True)
+        negativa, confirmada = registro(8), registro(9, decisao="apto", origem="legado")
+        for entradas in ([negativa, confirmada], [confirmada, negativa]):
+            with self.subTest(primeira=entradas[0].ordem):
+                self.assertEqual(montar(indicada, entradas)["escrita"]["opcoes"],
+                                 ["nao_apto", "reconhecer_legado"])
 
     def test_pessoa_arquivada_ou_csim_mantem_historico_sem_formulario(self):
         for pessoa, motivo in (
@@ -101,7 +119,7 @@ class DetalheTest(unittest.TestCase):
             (replace(PESSOA, csim=True), "pessoa_csim"),
         ):
             with self.subTest(motivo=motivo):
-                detalhe = montar_detalhe(pessoa, [registro()])
+                detalhe = montar(pessoa, [registro()])
                 self.assertEqual(len(detalhe["decisoes"]), 1)
                 self.assertEqual(detalhe["escrita"], {
                     "estado": "fechada", "motivo": motivo, "opcoes": [],
@@ -114,7 +132,7 @@ class DetalheTest(unittest.TestCase):
         ):
             with self.subTest(decisao=decisao, origem=origem):
                 with self.assertRaises(ValueError):
-                    montar_detalhe(PESSOA, [registro(decisao=decisao, origem=origem)])
+                    montar(PESSOA, [registro(decisao=decisao, origem=origem)])
 
     def test_ordem_ambigua_ou_identidade_duplicada_nao_gera_resposta(self):
         primeiro = registro()
@@ -124,13 +142,13 @@ class DetalheTest(unittest.TestCase):
         ):
             with self.subTest(segundo=segundo.ordem):
                 with self.assertRaises(ValueError):
-                    montar_detalhe(PESSOA, [primeiro, segundo])
+                    montar(PESSOA, [primeiro, segundo])
 
     def test_ordem_deve_ser_inteiro_positivo_representavel_no_frontend(self):
         for ordem in (False, 0, -1, 1.5, 2**53):
             with self.subTest(ordem=ordem):
                 with self.assertRaises(ValueError):
-                    montar_detalhe(PESSOA, [replace(registro(), ordem=ordem)])
+                    montar(PESSOA, [replace(registro(), ordem=ordem)])
 
     def test_retificacao_exige_registro_anterior_na_lista_completa(self):
         primeiro = registro()
@@ -142,13 +160,13 @@ class DetalheTest(unittest.TestCase):
         for entradas in historicos_invalidos:
             with self.subTest(quantidade=len(entradas)):
                 with self.assertRaises(ValueError):
-                    montar_detalhe(PESSOA, entradas)
+                    montar(PESSOA, entradas)
 
     def test_historico_nao_fornecido_nao_vira_lista_vazia(self):
         for historico in (None, "", [None]):
             with self.subTest(historico=historico):
                 with self.assertRaises(ValueError):
-                    montar_detalhe(PESSOA, historico)
+                    montar(PESSOA, historico)
 
     def test_registro_malformado_nao_e_convertido_em_decisao(self):
         for invalido in (
@@ -160,7 +178,7 @@ class DetalheTest(unittest.TestCase):
         ):
             with self.subTest(ordem=invalido.ordem):
                 with self.assertRaises(ValueError):
-                    montar_detalhe(PESSOA, [invalido])
+                    montar(PESSOA, [invalido])
 
     def test_motivo_persistido_deve_estar_canonico_sem_espaco_nas_bordas(self):
         for espaco in (" ", "\t", "\n", "\r", "\u00a0", "\u2003",
@@ -168,41 +186,49 @@ class DetalheTest(unittest.TestCase):
             for motivo in (espaco, espaco + "Registro", "Registro" + espaco):
                 with self.subTest(espaco=repr(espaco), motivo=repr(motivo)):
                     with self.assertRaises(ValueError):
-                        montar_detalhe(PESSOA, [registro(motivo=motivo)])
+                        montar(PESSOA, [registro(motivo=motivo)])
 
     def test_motivo_canonico_preserva_conteudo_e_limite(self):
         for motivo in ("x", "Registro fictício\nsegunda linha", "á" * 300):
             with self.subTest(tamanho=len(motivo)):
-                detalhe = montar_detalhe(PESSOA, [registro(motivo=motivo)])
+                detalhe = montar(PESSOA, [registro(motivo=motivo)])
                 self.assertEqual(detalhe["decisoes"][0]["motivo"], motivo)
 
     def test_confirmacao_inicial_e_indicacao_atual_seguem_independentes(self):
         confirmacao = registro(decisao="apto", origem="legado")
-        detalhe = montar_detalhe(PESSOA, [confirmacao])
+        detalhe = montar(PESSOA, [confirmacao])
         self.assertEqual(detalhe["decisao_vigente"]["tipo"],
                          "confirma_indicacao_administrativa")
-        negativo = montar_detalhe(replace(PESSOA, apto_lider=True), [registro()])
+        negativo = montar(replace(PESSOA, apto_lider=True), [registro()])
         self.assertTrue(negativo["indicacao_administrativa"]["apto_lider"])
         self.assertEqual(negativo["decisao_vigente"]["tipo"], "nao_apto_no_momento")
 
     def test_limite_de_ordem_valido_e_motivo_de_arquivo(self):
         pessoa = replace(PESSOA, arquivada=True, csim=True)
-        detalhe = montar_detalhe(pessoa, [registro(2**53 - 1)])
+        detalhe = montar(pessoa, [registro(2**53 - 1)])
         self.assertEqual(detalhe["decisoes"][0]["ordem"], 2**53 - 1)
         self.assertEqual(detalhe["escrita"]["motivo"], "pessoa_arquivada")
         self.assertEqual(detalhe["escrita"]["opcoes"], [])
 
     def test_pessoa_invalida_nao_e_corrigida_implicitamente(self):
         with self.assertRaises(ValueError):
-            montar_detalhe(replace(PESSOA, apto_lider="false"), [])
+            montar(replace(PESSOA, apto_lider="false"), [])
 
     def test_detalhes_nao_compartilham_listas_mutaveis(self):
-        primeiro = montar_detalhe(PESSOA, [registro()])
+        primeiro = montar(PESSOA, [registro()])
         primeiro["criterios"].clear()
         primeiro["escrita"]["opcoes"].append("nao_apto")
-        segundo = montar_detalhe(PESSOA, [registro()])
+        segundo = montar(PESSOA, [registro()])
         self.assertEqual(len(segundo["criterios"]), 3)
-        self.assertEqual(segundo["escrita"]["opcoes"], [])
+        self.assertEqual(segundo["escrita"]["opcoes"], ["nao_apto"])
+
+    def test_ator_invalido_nao_vira_permissao(self):
+        for ator in (
+            None, "ator", replace(ATOR, pessoa_id="3"), replace(ATOR, autor_de_solicitacao=0),
+        ):
+            with self.subTest(ator=repr(ator)):
+                with self.assertRaises(ValueError):
+                    montar(PESSOA, [], ator)
 
 
 if __name__ == "__main__":

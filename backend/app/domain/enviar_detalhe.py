@@ -1,9 +1,14 @@
-"""Projeção funcional do detalhe de Enviar (CAP58c E4).
+"""Projeção do detalhe de Enviar e regra de registro (CAP58c E4 e E5).
 
-Sem I/O, persistência, autorização ou rotas. O futuro serviço deve fornecer
-a pessoa, o conjunto completo de decisões persistidas e os autores já
-resolvidos; este módulo não comprova a origem dos dados. Uma consulta que
-falhou ou um histórico não carregado não pode virar uma lista vazia.
+Sem I/O, persistência ou rotas. O serviço fornece a pessoa, quem está pedindo,
+o conjunto completo de decisões persistidas e os autores já resolvidos; este
+módulo não comprova a origem dos dados. Uma consulta que falhou ou um histórico
+não carregado não pode virar uma lista vazia.
+
+``avaliar_escrita`` é a regra única de registro: o GET a publica em ``escrita``
+e o POST a cumpre, para a tela nunca oferecer o que o servidor recusa. Decisões
+D1-B1 (só "não apto" ou confirmação da indicação administrativa), D3 (nada muda
+``apto_lider``) e D4-R1 (corrige-se com um registro novo, ligado ao anterior).
 """
 from __future__ import annotations
 
@@ -17,8 +22,10 @@ VERSAO_REGRAS = "enviar-sem-criterios-v0"
 CONTRATO = "enviar-detalhe-v1"
 # O consumidor publicado usa Number.isSafeInteger para a ordem.
 MAX_ORDEM = 2**53 - 1
+MAX_MOTIVO = 300
 # União explícita dos espaços reconhecidos pelo trim da UI e pelo strip do Python,
 # também usada pela migration E3. O leitor rejeita motivo não canônico; não o reescreve.
+# Quem apara é só ``motivo_canonico``, na entrada do registro.
 MOTIVO_ESPACOS = (
     "\u0009\u000a\u000b\u000c\u000d\u001c\u001d\u001e\u001f\u0020\u0085\u00a0\u1680"
     "\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a"
@@ -36,6 +43,18 @@ class PessoaDetalhe:
 
 
 @dataclass(frozen=True, slots=True)
+class AtorDetalhe:
+    """Quem consulta ou registra, já resolvido pelo servidor.
+
+    ``pessoa_id`` é a pessoa vinculada ao usuário. ``autor_de_solicitacao`` diz se
+    ela tem solicitação de célula ainda aberta sobre a pessoa avaliada.
+    """
+
+    pessoa_id: UUID | None
+    autor_de_solicitacao: bool
+
+
+@dataclass(frozen=True, slots=True)
 class DecisaoRegistrada:
     id: UUID
     ordem: int
@@ -49,14 +68,94 @@ class DecisaoRegistrada:
     retifica_avaliacao_id: UUID | None
 
 
-def _projetar(registro: DecisaoRegistrada) -> dict:
+def motivo_canonico(texto: str) -> str:
+    """O motivo como fica guardado, ou ``ValueError`` com o recado para a tela.
+
+    O recado nunca repete o texto digitado.
+    """
+    motivo = texto.strip(MOTIVO_ESPACOS)
+    if not motivo:
+        raise ValueError("Informe o motivo da decisão")
+    if len(motivo) > MAX_MOTIVO:
+        raise ValueError(f"O motivo pode ter até {MAX_MOTIVO} caracteres")
+    # O banco não guarda caractere nulo nem meio emoji (par UTF-16 cortado).
+    try:
+        motivo.encode("utf-8")
+        guardavel = "\x00" not in motivo
+    except UnicodeEncodeError:
+        guardavel = False
+    if not guardavel:
+        raise ValueError(
+            "O texto tem um caractere invisível que não pode ser salvo. "
+            "Cole de novo sem formatação."
+        )
+    return motivo
+
+
+def decisao_vigente(decisoes: Sequence[DecisaoRegistrada]) -> DecisaoRegistrada | None:
+    """A de maior ``ordem`` do servidor [C3]; nunca por data nem identificador."""
+    return max(decisoes, key=lambda decisao: decisao.ordem, default=None)
+
+
+def avaliar_escrita(
+    pessoa: PessoaDetalhe, ator: AtorDetalhe, vigente: DecisaoRegistrada | None
+) -> dict:
+    """Se o ator pode registrar agora e o quê; ``escrita`` do contrato v1.
+
+    O estado da pessoa vem antes da autoridade, como na tela: numa pessoa
+    arquivada, vincular o usuário não abriria o registro.
+    """
+    motivo = None
+    if pessoa.arquivada:
+        motivo = "pessoa_arquivada"
+    elif pessoa.csim:
+        motivo = "pessoa_csim"
+    elif ator.pessoa_id is None:
+        motivo = "sem_vinculo_pessoa"
+    elif ator.pessoa_id == pessoa.id:
+        motivo = "autoavaliacao"
+    elif ator.autor_de_solicitacao:
+        motivo = "autor_de_solicitacao_pendente"
+    if motivo is not None:
+        return {"estado": "fechada", "motivo": motivo, "opcoes": []}
+
+    opcoes = ["nao_apto"]
+    if pessoa.apto_lider:
+        nao_apto_vigente = vigente is not None and vigente.decisao == "nao_apto"
+        opcoes.append(
+            "retificar_para_confirmacao" if nao_apto_vigente else "reconhecer_legado"
+        )
+    return {"estado": "habilitada", "motivo": None, "opcoes": opcoes}
+
+
+def opcao_pedida(
+    decisao: str,
+    origem: str,
+    retifica_avaliacao_id: UUID | None,
+    vigente: DecisaoRegistrada | None,
+) -> str | None:
+    """A opção de ``escrita`` a que um pedido corresponde; ``None`` se a nenhuma.
+
+    [C2] Depois de um "não apto", confirmar só vale como correção ligada a ele.
+    """
+    if (decisao, origem) == ("nao_apto", "avaliacao"):
+        return "nao_apto"
+    if (decisao, origem) != ("apto", "legado"):
+        return None
+    if vigente is None or vigente.decisao != "nao_apto":
+        return "reconhecer_legado"
+    return "retificar_para_confirmacao" if retifica_avaliacao_id == vigente.id else None
+
+
+def projetar_decisao(registro: DecisaoRegistrada) -> dict:
+    """Uma decisão no formato do contrato v1; registro incompatível é ``ValueError``."""
     if (
         not isinstance(registro, DecisaoRegistrada)
         or not isinstance(registro.id, UUID)
         or type(registro.ordem) is not int
         or not 1 <= registro.ordem <= MAX_ORDEM
         or not isinstance(registro.motivo, str)
-        or not 1 <= len(registro.motivo) <= 300
+        or not 1 <= len(registro.motivo) <= MAX_MOTIVO
         or registro.motivo != registro.motivo.strip(MOTIVO_ESPACOS)
         or not isinstance(registro.autor_id, UUID)
         or (
@@ -102,8 +201,9 @@ def _projetar(registro: DecisaoRegistrada) -> dict:
 def montar_detalhe(
     pessoa: PessoaDetalhe,
     decisoes: Sequence[DecisaoRegistrada],
+    ator: AtorDetalhe,
 ) -> dict:
-    """Monta o contrato v1 estritamente de leitura, sem recalcular decisões."""
+    """Monta o contrato v1 para quem está consultando, sem recalcular decisões."""
     if (
         not isinstance(pessoa, PessoaDetalhe)
         or not isinstance(pessoa.id, UUID)
@@ -114,12 +214,18 @@ def montar_detalhe(
         )
     ):
         raise ValueError("Pessoa incompatível com o contrato v1")
+    if (
+        not isinstance(ator, AtorDetalhe)
+        or not (ator.pessoa_id is None or isinstance(ator.pessoa_id, UUID))
+        or type(ator.autor_de_solicitacao) is not bool
+    ):
+        raise ValueError("Ator incompatível com o contrato v1")
     if not isinstance(decisoes, Sequence) or isinstance(
         decisoes, (str, bytes, bytearray)
     ):
         raise ValueError("Histórico de decisões não fornecido")
 
-    rows = [_projetar(registro) for registro in decisoes]
+    rows = [projetar_decisao(registro) for registro in decisoes]
     ordens = {row["id"]: row["ordem"] for row in rows}
     if len(ordens) != len(rows) or len(set(ordens.values())) != len(rows):
         raise ValueError("Histórico de decisões contém registros duplicados")
@@ -139,12 +245,6 @@ def montar_detalhe(
         if rows
         else None
     )
-    motivo = "capacidade_desligada"
-    if pessoa.arquivada:
-        motivo = "pessoa_arquivada"
-    elif pessoa.csim:
-        motivo = "pessoa_csim"
-
     return {
         "contrato": CONTRATO,
         "pessoa": {
@@ -166,5 +266,5 @@ def montar_detalhe(
         "efeito_operacional": "nenhum",
         "decisoes": rows,
         "decisao_vigente": vigente,
-        "escrita": {"estado": "fechada", "motivo": motivo, "opcoes": []},
+        "escrita": avaliar_escrita(pessoa, ator, decisao_vigente(decisoes)),
     }

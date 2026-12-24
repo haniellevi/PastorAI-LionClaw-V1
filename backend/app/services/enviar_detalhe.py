@@ -1,8 +1,9 @@
 """Leitura do detalhe de Enviar (CAP58c E4), contrato ``enviar-detalhe-v1``.
 
-Somente leitura: sem escrita, sem trava de linha (``for update``/``for share``),
-sem instantâneo e sem commit. A projeção é a de ``app.domain.enviar_detalhe``;
-este módulo só busca os dados no tenant autenticado e os entrega a ela.
+``carregar_detalhe`` é só leitura: sem escrita, sem trava de linha
+(``for update``/``for share``), sem instantâneo e sem commit. A projeção é a de
+``app.domain.enviar_detalhe``; este módulo busca os dados no tenant autenticado e
+os entrega a ela.
 
 - A Central ativa é revalidada no banco a cada chamada [C4], além do
   ``require_central`` da rota: usuário ``ativo`` com papel admin ou pastor.
@@ -13,7 +14,8 @@ este módulo só busca os dados no tenant autenticado e os entrega a ela.
 - Uma consulta de decisões que falhou (por exemplo, tabela ainda ausente no
   ambiente) ou um registro incompatível com o contrato vira 503, nunca lista
   vazia. Nenhum ``motivo`` é registrado em log nem vai para a mensagem de erro.
-- ``escrita`` continua fechada: a capacidade de registro (E5) não existe aqui.
+- ``escrita`` sai dos mesmos dados e da mesma regra que o registro cumpre: o POST
+  (``app.services.enviar_decisoes``) repete estas consultas, com ``travar=True``.
 """
 from __future__ import annotations
 
@@ -21,28 +23,43 @@ from uuid import UUID
 
 from fastapi import HTTPException, status
 from sqlalchemy import text
+from sqlalchemy.engine import RowMapping
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.deps import CurrentUser
-from app.domain.enviar_detalhe import DecisaoRegistrada, PessoaDetalhe, montar_detalhe
+from app.domain.enviar_detalhe import (
+    AtorDetalhe,
+    DecisaoRegistrada,
+    PessoaDetalhe,
+    montar_detalhe,
+)
 
 ACESSO_INDISPONIVEL = "Acesso à coordenação indisponível"
 PESSOA_NAO_ENCONTRADA = "Pessoa não encontrada"
 DETALHE_INDISPONIVEL = "Decisões pastorais indisponíveis no momento"
 
-_SQL_CENTRAL_ATIVA = text(
-    """select 1 from app_users u join user_roles r
-    on r.igreja_id = u.igreja_id and r.user_id = u.id
+_CENTRAL_ATIVA = """select u.pessoa_id, ap.nome as autor_nome
+    from app_users u
+    join user_roles r on r.igreja_id = u.igreja_id and r.user_id = u.id
+    left join pessoas ap on ap.igreja_id = u.igreja_id and ap.id = u.pessoa_id
     where u.igreja_id = :t and u.id = :u and u.status = 'ativo'
     and r.papel in ('admin', 'pastor') limit 1"""
-)
+_SQL_CENTRAL_ATIVA = text(_CENTRAL_ATIVA)
+_SQL_CENTRAL_ATIVA_TRAVADA = text(_CENTRAL_ATIVA + " for share of u, r")
 
-_SQL_PESSOA = text(
-    """select p.id, p.nome, p.arquivada_em is not null as arquivada,
-    p.sem_interesse as csim, p.apto_lider
+# Solicitação de célula ainda aberta, feita por quem consulta, sobre esta pessoa.
+_PESSOA = """select p.id, p.nome, p.arquivada_em is not null as arquivada,
+    p.sem_interesse as csim, p.apto_lider,
+    exists (select 1 from celula_solicitacao s
+        where s.igreja_id = p.igreja_id and s.solicitante_id = :ator
+        and s.status in ('aguardando', 'ajuste_solicitado')
+        and (s.pessoa_id = p.id
+            or s.payload_proposto->>'novo_lider_id' = cast(p.id as text))
+    ) as autor_de_solicitacao
     from pessoas p where p.igreja_id = :t and p.id = :p"""
-)
+_SQL_PESSOA = text(_PESSOA)
+_SQL_PESSOA_TRAVADA = text(_PESSOA + " for update of p")
 
 _SQL_DECISOES = text(
     """select a.id, a.ordem, a.decisao, a.origem, a.motivo, a.autor_id,
@@ -55,33 +72,51 @@ _SQL_DECISOES = text(
 )
 
 
-def _revalidar_central(db: Session, tenant: UUID, usuario: UUID) -> None:
-    ativa = db.execute(_SQL_CENTRAL_ATIVA, {"t": tenant, "u": usuario}).first()
-    if ativa is None:
+def central_ativa(
+    db: Session, tenant: UUID, usuario: UUID, *, travar: bool = False
+) -> RowMapping:
+    """``pessoa_id`` e nome de quem pede, só se ainda for da Central [C4]."""
+    consulta = _SQL_CENTRAL_ATIVA_TRAVADA if travar else _SQL_CENTRAL_ATIVA
+    linha = db.execute(consulta, {"t": tenant, "u": usuario}).mappings().first()
+    if linha is None:
         raise HTTPException(status.HTTP_403_FORBIDDEN, ACESSO_INDISPONIVEL)
+    return linha
+
+
+def pessoa_e_ator(
+    db: Session, tenant: UUID, pessoa_id: UUID, ator_id: UUID | None, *, travar: bool = False
+) -> tuple[PessoaDetalhe, AtorDetalhe]:
+    """A pessoa do tenant e a relação de quem pede com ela."""
+    consulta = _SQL_PESSOA_TRAVADA if travar else _SQL_PESSOA
+    linha = db.execute(
+        consulta, {"t": tenant, "p": pessoa_id, "ator": ator_id}
+    ).mappings().first()
+    if linha is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, PESSOA_NAO_ENCONTRADA)
+    return (
+        PessoaDetalhe(
+            id=linha["id"],
+            nome=linha["nome"],
+            arquivada=linha["arquivada"],
+            csim=linha["csim"],
+            apto_lider=linha["apto_lider"],
+        ),
+        AtorDetalhe(pessoa_id=ator_id, autor_de_solicitacao=linha["autor_de_solicitacao"]),
+    )
+
+
+def decisoes_da_pessoa(db: Session, tenant: UUID, pessoa_id: UUID) -> list[DecisaoRegistrada]:
+    registros = db.execute(_SQL_DECISOES, {"t": tenant, "p": pessoa_id}).mappings().all()
+    return [DecisaoRegistrada(**registro) for registro in registros]
 
 
 def carregar_detalhe(db: Session, user: CurrentUser, pessoa_id: UUID) -> dict:
     """Detalhe v1 de uma pessoa do tenant autenticado, estritamente de leitura."""
     tenant, usuario = UUID(user.igreja_id), UUID(user.app_user_id)
-    _revalidar_central(db, tenant, usuario)
-
-    linha = db.execute(_SQL_PESSOA, {"t": tenant, "p": pessoa_id}).mappings().first()
-    if linha is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, PESSOA_NAO_ENCONTRADA)
-
+    central = central_ativa(db, tenant, usuario)
+    pessoa, ator = pessoa_e_ator(db, tenant, pessoa_id, central["pessoa_id"])
     try:
-        registros = db.execute(_SQL_DECISOES, {"t": tenant, "p": pessoa_id}).mappings().all()
-        return montar_detalhe(
-            PessoaDetalhe(
-                id=linha["id"],
-                nome=linha["nome"],
-                arquivada=linha["arquivada"],
-                csim=linha["csim"],
-                apto_lider=linha["apto_lider"],
-            ),
-            [DecisaoRegistrada(**registro) for registro in registros],
-        )
+        return montar_detalhe(pessoa, decisoes_da_pessoa(db, tenant, pessoa_id), ator)
     except (SQLAlchemyError, ValueError, TypeError):
         # Sem encadear a exceção original: ela pode carregar parâmetros ou linhas.
         raise HTTPException(
