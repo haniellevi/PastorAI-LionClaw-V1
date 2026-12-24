@@ -581,7 +581,8 @@ def advance_stage(
     Identity gate (delta-018): only the consolidation's responsavel_id may
     confirm a stage or conclude — everyone else gets 403. Concluding is blocked
     (409) while any mandatory stage is still pending. Progress reflects the
-    confirmed mandatory stages.
+    confirmed mandatory stages. Confirming `fonovisita` also resolves the
+    person's open fonovisita queue items, in the same transaction.
     """
 
     if payload.etapa is None and not payload.concluir:
@@ -645,6 +646,8 @@ def advance_stage(
         etapa_row.confirmada_por = uuid.UUID(current_user.app_user_id)
         etapa_row.confirmada_em = dt.datetime.now(dt.timezone.utc)
         db.flush()
+        if payload.etapa == "fonovisita":
+            _resolve_fonovisita_queue_items(db, consolidacao)
 
     confirmed = db.execute(
         select(ConsolidacaoEtapa.etapa).where(
@@ -680,3 +683,30 @@ def advance_stage(
         concluida=consolidacao.concluida,
         etapasPendentes=sorted(pending_mandatory(confirmed_set)),
     )
+
+
+def _resolve_fonovisita_queue_items(db: Session, consolidacao: Consolidacao) -> None:
+    """Encerra as pendências de fonovisita da pessoa quando a etapa é confirmada.
+
+    São a que nasceu com a consolidação e a avulsa de ``queue_fonovisita``: cada
+    pessoa só tem uma consolidação aberta. ``NULL`` é um estado legado aceito pela
+    listagem da fila. Trava por id, já com a consolidação travada: a mesma ordem de
+    ``pessoa_offboarding_service.archive_pessoa``.
+    """
+
+    items = db.execute(
+        select(WorkQueueItem)
+        .where(
+            WorkQueueItem.igreja_id == consolidacao.igreja_id,
+            WorkQueueItem.pessoa_id == consolidacao.pessoa_id,
+            WorkQueueItem.tipo == "fonovisita",
+            or_(
+                WorkQueueItem.status.is_(None),
+                WorkQueueItem.status.in_(["aberto", "assumido"]),
+            ),
+        )
+        .order_by(WorkQueueItem.id)
+        .with_for_update()
+    ).scalars().all()
+    for item in items:
+        item.status = "resolvido"
