@@ -757,8 +757,9 @@ def _trocar_vinculo(
             )
     if nova == antiga:
         return
-    if antiga is not None:
-        # Trocar ou desligar não contorna o bloqueio de revogar um líder.
+    if antiga is not None and app_user.status != REVOKED_USER_STATUS:
+        # Trocar ou desligar não contorna o bloqueio de revogar um líder. A conta já
+        # revogada não dá acesso, e a Pessoa precisa ficar livre para o convite certo.
         lidera = db.execute(
             select(Celula.id)
             .where(
@@ -1022,7 +1023,9 @@ def revoke_member(
     if app_user.status == REVOKED_USER_STATUS:
         return RevokeResponse(usuarioId=str(user_uuid), status=REVOKED_USER_STATUS)
 
-    if getattr(app_user, "pessoa_id", None) is not None:
+    # Cortar um convite ainda não ativado não tira o líder do painel: ninguém entrou.
+    convite_pendente = app_user.status == "convidado" and app_user.clerk_user_id is None
+    if getattr(app_user, "pessoa_id", None) is not None and not convite_pendente:
         leads_active = db.execute(
             select(Celula.id)
             .where(

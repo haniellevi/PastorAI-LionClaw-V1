@@ -16,8 +16,12 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import text
 from sqlalchemy.exc import ProgrammingError
+from sqlalchemy.orm import Session
 
+from app.db.tenant_session import mark_cross_tenant
+from app.services.brevo import get_brevo_client
 from app.services.clerk import get_clerk_client
+from app.services.invite_identity import get_invite_identity_db
 from app.services.rate_limit import get_rate_limiter
 from tests.conftest_rls import rls_database_url  # noqa: F401
 from tests.test_cap07a_responsabilidades_pg17 import _apply, _TokenClerk
@@ -52,6 +56,8 @@ PESSOA_FORA = "Selecione uma Pessoa ativa com interesse ministerial"
 JA_LIGADA = "Esta Pessoa já está vinculada a outra conta ({}). Desvincule essa conta primeiro."
 REVOGADA = "Esta conta foi revogada e não pode ser ligada. Para dar acesso de novo, convide com outro e-mail."
 LIDERANCA = "Transfira ou encerre a liderança antes de alterar o vínculo"
+LIDERA_CELULA = "Transfira ou encerre a liderança da célula antes de revogar este acesso"
+CONVITE_INVALIDO = "Convite inválido ou expirado. Peça um novo."
 CONVITE_MUDOU = "O vínculo mudou. Atualize o convite antes de ativar o acesso."
 SEM_VINCULO = "Vincule seu usuário a um cadastro de pessoa antes de avaliar"
 A_PROPRIA = "Não é permitido avaliar a própria aptidão"
@@ -304,6 +310,9 @@ class _ClerkDeConvite(_TokenClerk):
     def __init__(self) -> None:
         self.acessos: list[str] = []
 
+    def mint_invite_token(self, conta: str) -> str:
+        return conta
+
     def verify_invite_token(self, token: str) -> str:
         return token
 
@@ -348,6 +357,85 @@ def test_vincular_e_ativar_o_convite(engine, http: TestClient, com_pessoa):  # n
         assert len(clerk.acessos) == ativou
         clerk.acessos.clear()
     assert vistos == {(200, 200), (200, 409)} | (set() if com_pessoa else {(409, 200)})
+
+
+def _convites(engine, http) -> tuple[Callable, Callable]:  # noqa: F811
+    """Convidar e ativar pelas telas, com o Clerk e o correio de mentira."""
+    clerk = _ClerkDeConvite()
+
+    def identidade():
+        with Session(engine) as db:
+            mark_cross_tenant(db, source="invite_identity_guard")
+            yield db
+
+    http.app.dependency_overrides.update({
+        get_clerk_client: lambda: clerk,
+        get_brevo_client: lambda: SimpleNamespace(send_invite=lambda **_: None),
+        get_invite_identity_db: identidade,
+        get_rate_limiter: lambda: SimpleNamespace(enforce_ip=lambda *_: None),
+    })
+
+    def convidar(quem, pessoa, email) -> dict:
+        resposta = http.post("/team/invite", json={"pessoaId": str(pessoa), "email": email},
+                             headers=quem["headers"])
+        assert resposta.status_code == 200, resposta.text
+        return {"id": resposta.json()["usuarioId"]}
+
+    def ativar(convite) -> Callable:
+        corpo = {"token": convite["id"], "password": "senha-ficticia"}
+        return lambda: http.post("/auth/activate", json=corpo)
+
+    return convidar, ativar
+
+
+def test_convite_de_quem_lidera_enviado_ao_email_errado(engine, http):  # noqa: F811
+    """Dá para cortar antes que ativem, e a Pessoa fica livre para o convite certo."""
+    convidar, ativar = _convites(engine, http)
+    igreja = _igreja(engine)
+    ana, lider = _administrador(engine, igreja), _pessoa(engine, igreja)
+    _celula(engine, igreja, lider)
+
+    errado = convidar(ana, lider, "errado@example.invalid")
+    assert _resposta(_tela_da_equipe(http, ana, "remover_acesso", errado)()) == (200, "")
+    assert _resposta(ativar(errado)()) == (400, CONVITE_INVALIDO)
+    assert _conta_agora(engine, errado) == (lider, "revogado", ["membro"])
+
+    assert _resposta(_vincular(http, ana, errado, None)()) == (200, "")
+    certo = convidar(ana, lider, "certo@example.invalid")
+    assert _resposta(ativar(certo)()) == (200, "")
+    assert _conta_agora(engine, certo) == (lider, "ativo", ["lider_celula", "membro"])
+
+
+@pytest.mark.parametrize(("status", "com_login"), [("ativo", True), ("ativo", False), ("convidado", True), (None, True)],
+                         ids=["ativa", "ativa_sem_login", "ja_ativada", "antiga"])
+def test_conta_que_entra_no_painel_continua_presa_a_lideranca(engine, http, status, com_login):  # noqa: F811
+    igreja = _igreja(engine)
+    ana, conta = _administrador(engine, igreja), _conta(
+        engine, igreja, "membro", pessoa=_pessoa(engine, igreja), status=status)
+    if not com_login:
+        _executar(engine, "update app_users set clerk_user_id = null where id = :u", u=conta["id"])
+    _celula(engine, igreja, conta["pessoa"])
+    assert _resposta(_tela_da_equipe(http, ana, "remover_acesso", conta)()) == (409, LIDERA_CELULA)
+    assert _conta_agora(engine, conta)[:2] == (conta["pessoa"], status)
+
+
+def test_cortar_o_convite_de_quem_lidera_enquanto_ativam(engine, http):  # noqa: F811
+    """Um dos dois vence: ou o convite não vale mais, ou a conta já é de quem lidera."""
+    convidar, ativar = _convites(engine, http)
+
+    def preparar():
+        igreja = _igreja(engine)
+        ana, lider = _administrador(engine, igreja), _pessoa(engine, igreja)
+        _celula(engine, igreja, lider)
+        convite = convidar(ana, lider, f"{lider.hex}@example.invalid")
+        return _tela_da_equipe(http, ana, "remover_acesso", convite), ativar(convite), convite
+
+    vistos = set()
+    for corte, ativacao, convite in _nas_duas_ordens(engine, preparar):
+        respostas = _resposta(corte), _resposta(ativacao)
+        vistos.add(respostas)
+        assert _conta_agora(engine, convite)[1] == ("revogado" if corte.status_code == 200 else "ativo")
+    assert vistos == {((200, ""), (400, CONVITE_INVALIDO)), ((409, LIDERA_CELULA), (200, ""))}
 
 
 @pytest.mark.parametrize("sobre", ["outra_pessoa", "a_pessoa_do_vinculo"])
