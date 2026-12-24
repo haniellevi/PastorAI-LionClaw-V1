@@ -102,7 +102,7 @@ export function ReencontroPanel({ contact, arquivada, token, onExpired, onSaved 
         }
       >
         {pedido === false && contact.liderDeCelula ? (
-          <p>{contact.nome} continua líder da célula atual. Sem a marca, não pode ser escolhida de novo.</p>
+          <p>{contact.nome} continua líder da célula atual. Sem a marca, a pessoa não pode ser escolhida de novo.</p>
         ) : null}
         {error ? (
           <div className="error-banner" role="alert">
