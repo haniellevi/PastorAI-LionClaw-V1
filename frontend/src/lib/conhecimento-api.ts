@@ -26,7 +26,7 @@ export function colecaoIndisponivel(error: unknown): boolean {
   return error instanceof ApiError && error.status === 404;
 }
 export const PUBLICOS: Record<string, string> = {
-  institucional_publico: 'Público institucional (inclui visitantes)', membros: 'Pessoas com vínculo ativo de membro',
+  institucional_publico: 'Público institucional (inclui visitantes)', membros: 'Membros, discípulos, líderes e pastores',
   'papel:admin': 'Administradores', 'papel:pastor': 'Pastores', 'papel:lider_g12': 'Líderes G12',
   'papel:lider_consol': 'Líderes de consolidação', 'papel:lider_celula': 'Líderes de célula',
   'papel:lider_mult': 'Líderes de multiplicação', 'papel:operador': 'Operadores', 'papel:membro': 'Papel de membro',

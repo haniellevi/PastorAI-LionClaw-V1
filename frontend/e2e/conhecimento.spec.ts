@@ -19,15 +19,15 @@ test('admin cria, envia, revisa, publica, substitui e revoga com público explí
     const path = new URL(route.request().url()).pathname;
     if (route.request().method() === 'GET') {
       if (path === '/conhecimento/documentos') {
-        const actions = state === 'rascunho' ? ['editar', 'enviar-revisao', 'revogar'] : state === 'em_revisao' ? ['revisar', 'publicar', 'revogar'] : state === 'publicada' ? ['editar', 'revogar'] : [];
-        await json(route, { pode_criar: true, responsavel_id: userId, documentos: state ? [{ id: documentId, titulo: title, assunto: 'Institucional', vigente_id: current, versoes: [...history, { id, numero: history.length + 1, estado: state, publicos: audiences, criada_em: '2026-10-19T12:00:00Z', vigente: state === 'publicada', pode_ler: state !== 'revogada', acoes: actions }] }] : [] });
+        const actions = state === 'rascunho' ? ['editar', 'enviar-revisao', 'revogar'] : state === 'em_revisao' ? ['revisar', 'publicar', 'revogar'] : state === 'publicada' ? ['editar', 'revogar'] : ['editar'];
+        await json(route, { pode_criar: true, responsavel_id: userId, documentos: state ? [{ id: documentId, titulo: title, assunto: 'Institucional', vigente_id: current, versoes: [...history, { id, numero: history.length + 1, estado: state, publicos: audiences, criada_em: '2026-10-19T12:00:00Z', vigente: state === 'publicada', pode_ler: true, acoes: actions }] }] : [] });
       } else await json(route, { titulo: title, conteudo: content, origem: 'Manual institucional sintético', estado: state, publicos: audiences });
       return;
     }
     const input = route.request().postDataJSON();
     expect(input.operacao_id).toBeTruthy();
     if (path === '/conhecimento/documentos' || path.endsWith('/rascunhos')) {
-      if (state) history.push({ id, numero: 1, estado: 'substituida', publicos: audiences, criada_em: '2026-10-19T12:00:00Z', vigente: false, pode_ler: false, acoes: [] });
+      if (state) history.push({ id, numero: 1, estado: 'substituida', publicos: audiences, criada_em: '2026-10-19T12:00:00Z', vigente: false, pode_ler: true, acoes: [] });
       title = input.titulo ?? title; content = input.conteudo; audiences = input.publicos; id = input.versao_id; state = 'rascunho';
       expect(input.responsavel_id ?? userId).toBe(userId);
     } else if (path.endsWith('/enviar-revisao')) state = 'em_revisao';
@@ -76,6 +76,79 @@ test('admin cria, envia, revisa, publica, substitui e revoga com público explí
   await page.getByRole('button', { name: 'Confirmar revogar versão' }).click();
   await expand();
   await expect(article).toContainText('Revogada');
+  await article.getByRole('button', { name: 'Criar nova versão' }).click();
+  await expect(page.getByLabel('Texto do documento')).toHaveValue('Segunda orientação oficial fictícia.');
+  expectCleanBrowser(safety);
+});
+
+for (const tela of [{ nome: 'computador', width: 1366, height: 768 }, { nome: 'celular', width: 390, height: 844 }, { nome: 'celular pequeno', width: 360, height: 640 }]) {
+  test(`${tela.nome}: motivo de não salvar fica à vista e nada do que foi digitado some`, async ({ page }) => {
+    const safety = await armBrowserSafety(page);
+    const falhas = ['sem rede', 'outra pessoa salvou antes'];
+    await page.route(`${API_URL}/conhecimento/**`, async route => {
+      if (route.request().method() === 'OPTIONS') { await route.fulfill({ status: 204, headers: cors }); return; }
+      if (route.request().method() === 'GET') { await json(route, { pode_criar: true, responsavel_id: userId, documentos: [] }); return; }
+      if (falhas.shift() === 'sem rede') await route.abort('internetdisconnected');
+      else await route.fulfill({ status: 409, headers: cors, contentType: 'application/json', body: JSON.stringify({ detail: 'A versão mudou; atualize o documento' }) });
+    });
+    await loginThroughUi(page);
+    await page.setViewportSize({ width: tela.width, height: tela.height });
+    await page.goto('/#conhecimento');
+    await page.getByRole('button', { name: 'Criar rascunho', exact: true }).click();
+    await page.getByLabel('Título', { exact: true }).fill('Guia sintético');
+    await page.getByLabel('Assunto', { exact: true }).fill('Institucional');
+    await page.getByLabel('Pastores', { exact: true }).check();
+    const origem = page.getByLabel('Origem oficial'); const texto = page.getByLabel('Texto do documento');
+    const salvar = page.getByRole('button', { name: 'Salvar rascunho', exact: true });
+    await texto.fill('Texto longo digitado.');
+
+    const motivo = page.getByText('Este campo só tem espaço. Escreva algo para salvar.');
+    for (const [campo, valor] of [[origem, 'Manual sintético'], [texto, 'Texto longo digitado.']] as const) {
+      await campo.fill('   ');
+      await salvar.click();
+      await expect(campo).toBeFocused(); await expect(motivo).toBeInViewport({ ratio: 1 });
+      await campo.fill(valor);
+      await expect(motivo).toHaveCount(0);
+    }
+    expect(falhas).toHaveLength(2);
+
+    await salvar.click();
+    const alerta = page.locator('.conhecimento-screen').getByRole('alert'); const repetir = page.getByRole('button', { name: 'Repetir operação' });
+    await expect(alerta).toHaveText('Falha de conexão. Verifique sua internet e tente novamente.');
+    await expect(alerta).toBeFocused(); await expect(alerta).toBeInViewport({ ratio: 1 }); await expect(repetir).toBeInViewport({ ratio: 1 });
+
+    await repetir.click();
+    await expect(alerta).toContainText('copie antes de tocar em Atualizar');
+    await expect(alerta).toBeFocused(); await expect(alerta).toBeInViewport({ ratio: 1 });
+    await expect(page.getByLabel('Título', { exact: true })).toHaveValue('Guia sintético');
+    await expect(page.getByLabel('Assunto', { exact: true })).toHaveValue('Institucional');
+    await expect(origem).toHaveValue('Manual sintético');
+    await expect(texto).toHaveValue('Texto longo digitado.');
+    await expect(page.getByLabel('Pastores', { exact: true })).toBeChecked();
+    const esperado = /^Failed to load resource: (net::ERR_INTERNET_DISCONNECTED|the server responded with a status of 409\b)/;
+    expect(safety.consoleErrors.filter(texto => esperado.test(texto))).toHaveLength(2);
+    expectCleanBrowser({ ...safety, consoleErrors: safety.consoleErrors.filter(texto => !esperado.test(texto)) });
+  });
+}
+
+test('link longo em Origem não alarga a leitura no celular', async ({ page }) => {
+  const safety = await armBrowserSafety(page);
+  const link = 'https://docs.google.com/document/d/1SinteticoSinteticoSinteticoSinteticoSintetico/edit?usp=sharing&ouid=000000000000000000000&rtpof=true&sd=true';
+  await page.route(`${API_URL}/conhecimento/**`, async route => {
+    if (route.request().method() === 'OPTIONS') { await route.fulfill({ status: 204, headers: cors }); return; }
+    if (new URL(route.request().url()).pathname.endsWith('/documentos')) await json(route, { pode_criar: false, responsavel_id: null, documentos: [{ id: documentId, titulo: 'Guia sintético', assunto: 'Institucional', vigente_id: null, vigente_numero: 1, versoes: [{ id: versionId, numero: 1, estado: 'publicada', publicos: [], criada_em: '2026-10-19T12:00:00Z', publicada_em: '2026-10-20T12:00:00Z', vigente: true, pode_ler: true, acoes: [] }] }] });
+    else await json(route, { titulo: 'Guia sintético', assunto: 'Institucional', estado: 'publicada', conteudo: 'Texto oficial fictício.', origem: link, publicos: [] });
+  });
+  await loginThroughUi(page);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/#conhecimento');
+  await page.getByText('Versões e histórico').click();
+  await page.getByRole('button', { name: 'Ler versão 1' }).click();
+  await expect(page.getByText(link)).toBeVisible();
+  for (const width of [360, 390, 412]) {
+    await page.setViewportSize({ width, height: 844 });
+    expect(await page.locator('.conhecimento-screen').evaluate(el => el.scrollWidth - el.clientWidth), `sobra em ${width}px`).toBe(0);
+  }
   expectCleanBrowser(safety);
 });
 

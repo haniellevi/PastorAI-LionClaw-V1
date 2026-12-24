@@ -9,5 +9,5 @@
 .conhecimento-actions input { flex: 1 1 200px; }
 .conhecimento-check { display: flex; align-items: center; gap: 10px; padding-block: 8px; }
 .conhecimento-text { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.7; }
-.conhecimento-detail { scroll-margin-block: 24px; }
+.conhecimento-detail { min-width: 0; overflow-wrap: anywhere; scroll-margin-block: 24px; }
 .conhecimento-screen :focus-visible { outline: 3px solid var(--primary, #2563eb); outline-offset: 3px; }

@@ -10,6 +10,13 @@ import './conhecimento.css';
 type Editor = { doc?: Documento; versao?: Versao; conteudo: string; origem: string; publicos: string[] };
 type Operacao = { path: string; payload: object; criada?: boolean };
 const ACTIONS: Record<string, string> = { editar: 'Criar nova versão', 'enviar-revisao': 'Enviar para revisão', revisar: 'Registrar revisão', publicar: 'Aprovar e publicar', revogar: 'Revogar versão', excluir: 'Excluir documento' };
+const RASCUNHO_RESTRITO = 'só aparece para quem escreveu e para o administrador, até ser enviado para revisão.';
+const NAO_SALVO = 'O rascunho não foi salvo. Seu texto continua no fim da página: copie antes de tocar em Atualizar.';
+const SEM_LEITURA: Record<string, string> = {
+  publicada: 'Você não está no público desta versão, por isso não pode ler o texto.',
+  substituida: 'Texto substituído por uma versão mais nova. Só o administrador e quem escreveu podem abrir.',
+  revogada: 'Texto retirado. Só o administrador e quem escreveu podem abrir.',
+};
 const date = (value: string) => new Date(value).toLocaleString('pt-BR');
 
 export function ConhecimentoScreen() {
@@ -28,6 +35,8 @@ export function PainelConhecimento({ token, onExpired }: { token: string; onExpi
   const [consulta, setConsulta] = useState('');
   const [erro, setErro] = useState('');
   const [aviso, setAviso] = useState('');
+  // Só espaço passa pelo `required` do navegador, e o servidor recusa. Objeto novo a cada tentativa: o foco volta ao campo.
+  const [semTexto, setSemTexto] = useState<{ campo: string } | null>(null);
   const [busy, setBusy] = useState(false);
   // F0: 404 da coleção (primeira página) ou da busca = indisponível nesta versão.
   const [documentosIndisponiveis, setDocumentosIndisponiveis] = useState(false);
@@ -37,8 +46,10 @@ export function PainelConhecimento({ token, onExpired }: { token: string; onExpi
   const controller = useRef<AbortController | null>(null);
   const active = useRef(true);
   const detailRef = useRef<HTMLElement>(null);
+  const erroRef = useRef<HTMLParagraphElement>(null);
   const returnFocus = useRef<HTMLElement | null>(null);
   function rememberFocus() { returnFocus.current = document.activeElement as HTMLElement | null; }
+  function openEditor(value: Editor) { setSemTexto(null); setEditor(value); }
   function closeDetail() {
     setLeitura(null); setEditor(null); setConfirmacao(null);
     if (returnFocus.current?.isConnected) returnFocus.current.focus();
@@ -60,7 +71,7 @@ export function PainelConhecimento({ token, onExpired }: { token: string; onExpi
     if (e instanceof SessionExpiredError) { onExpired(); return; }
     if (e instanceof ApiError && [403, 404].includes(e.status)) {
       setLeitura(null); setResultados(null);
-      if (e.status === 403) { setPainel(null); setEditor(null); setConfirmacao(null); setRecibo(null); }
+      if (e.status === 403) { setPainel(null); setConfirmacao(null); setRecibo(null); }
     }
     setErro(e instanceof ApiError ? e.message : 'Não foi possível conectar. Tente novamente.');
   }, [onExpired]);
@@ -76,10 +87,12 @@ export function PainelConhecimento({ token, onExpired }: { token: string; onExpi
   useEffect(() => {
     if (isReading || isEditing || isConfirming) detailRef.current?.focus();
   }, [isReading, isEditing, isConfirming]);
+  useEffect(() => { if (erro) erroRef.current?.focus(); }, [erro]);
+  useEffect(() => { if (semTexto) document.getElementById(`conhecimento-${semTexto.campo}`)?.focus(); }, [semTexto]);
 
   async function run(task: (signal: AbortSignal) => Promise<void>) {
     if (locked.current) return;
-    locked.current = true; setBusy(true); setErro('');
+    locked.current = true; setBusy(true); setErro(''); setAviso('');
     controller.current?.abort();
     const abort = new AbortController(); controller.current = abort;
     try { await task(abort.signal); } catch (e) { failure(e); }
@@ -88,22 +101,28 @@ export function PainelConhecimento({ token, onExpired }: { token: string; onExpi
   async function mutate(operation: Operacao) {
     await run(async signal => {
       setRetry(operation);
-      try {
-        const receipt = await conhecimento<Recibo>(token, operation.path, operation.payload, signal);
-        if (!active.current) return;
-        setRetry(null); setEditor(null); setConfirmacao(null); setLeitura(null); setResultados(null);
-        setRecibo(operation.criada ? receipt : null);
-        setAviso(operation.criada ? 'Rascunho criado. Envie para revisão para disponibilizá-lo ao pastor responsável.' : 'Operação concluída. A lista foi atualizada.');
-        setPainel(null);
-        await load(signal);
-      } catch (e) {
-        if (e instanceof ApiError && e.status === 422) setRetry(null);
-        if (e instanceof ApiError && [403, 404, 409].includes(e.status)) {
-          setRetry(null); setEditor(null); setConfirmacao(null); setLeitura(null); setPainel(null); setResultados(null);
-          await load(signal);
+      let receipt: Recibo;
+      try { receipt = await conhecimento<Recibo>(token, operation.path, operation.payload, signal); }
+      catch (e) {
+        if (!(e instanceof ApiError) || ![403, 404, 409, 422].includes(e.status)) throw e;
+        setRetry(null);
+        if (e.status !== 422) {
+          // O editor fica aberto: o que a pessoa digitou só existe ali.
+          setConfirmacao(null); setLeitura(null); setPainel(null); setResultados(null);
+          await load(signal).catch(failure);
         }
-        throw e;
+        throw operation.criada ? new ApiError(e.status, `${e.message.replace(/\.$/, '')}. ${NAO_SALVO}`) : e;
       }
+      if (!active.current) return;
+      setRetry(null); setEditor(null); setConfirmacao(null); setLeitura(null); setResultados(null);
+      setRecibo(operation.criada ? receipt : null);
+      setPainel(null);
+      try { await load(signal); }
+      catch (e) {
+        if (e instanceof SessionExpiredError) throw e;
+        throw new ApiError(e instanceof ApiError ? e.status : 0, `${operation.criada ? 'O rascunho foi salvo' : 'A operação foi feita'}, mas a lista não carregou. Toque em Atualizar.`);
+      }
+      setAviso(operation.criada ? `Rascunho salvo. Ele ${RASCUNHO_RESTRITO}` : 'Operação concluída. A lista foi atualizada.');
     });
   }
   function openVersion(id: string, editing?: { doc: Documento; versao: Versao }) {
@@ -112,7 +131,7 @@ export function PainelConhecimento({ token, onExpired }: { token: string; onExpi
     void run(async signal => {
       const data = await conhecimento<Leitura>(token, `versoes/${encodeURIComponent(id)}`, undefined, signal);
       if (!active.current) return;
-      if (editing) setEditor({ ...editing, conteudo: data.conteudo, origem: data.origem, publicos: data.publicos });
+      if (editing) openEditor({ ...editing, conteudo: data.conteudo, origem: data.origem, publicos: data.publicos });
       else setLeitura(data);
     });
   }
@@ -120,6 +139,9 @@ export function PainelConhecimento({ token, onExpired }: { token: string; onExpi
     event.preventDefault();
     if (!editor || !painel?.responsavel_id) return;
     const fields = new FormData(event.currentTarget);
+    const textos = { titulo: fields.get('titulo'), assunto: fields.get('assunto'), origem: editor.origem, texto: editor.conteudo };
+    const campo = Object.entries(textos).find(([, valor]) => typeof valor === 'string' && !valor.trim())?.[0];
+    if (campo) { setErro(''); setAviso(''); setSemTexto({ campo }); return; }
     const payload = {
       operacao_id: crypto.randomUUID(), versao_id: crypto.randomUUID(),
       conteudo: editor.conteudo, origem: editor.origem, publicos: editor.publicos,
@@ -139,6 +161,9 @@ export function PainelConhecimento({ token, onExpired }: { token: string; onExpi
     } });
   }
 
+  const barrado = (campo: string) => semTexto?.campo === campo ? { 'aria-invalid': true, 'aria-describedby': 'conhecimento-sem-texto' } : {};
+  // No campo de texto o motivo vem antes da caixa: ela é mais alta que a tela do celular.
+  const motivo = (campo: string) => semTexto?.campo === campo && <p id="conhecimento-sem-texto" role="alert" className="ds-field-error">Este campo só tem espaço. Escreva algo para salvar.</p>;
   const pending = [...(painel?.pendentes ?? [])];
   if (recibo && !pending.some(p => p.versao_id === recibo.versao_id)) pending.unshift(recibo);
 
@@ -146,8 +171,8 @@ export function PainelConhecimento({ token, onExpired }: { token: string; onExpi
     <div className="screen-head"><div className="titles"><h2>Conhecimento oficial</h2><p>Documentos aprovados pela igreja, com versão e público definidos.</p></div>
       <button className="btn" disabled={busy || !!retry} onClick={() => { setPainel(null); setLeitura(null); setResultados(null); setEditor(null); setConfirmacao(null); setDocumentosIndisponiveis(false); setBuscaIndisponivel(false); void run(load); }}>Atualizar</button>
     </div>
-    <p>Conversas e mensagens privadas nunca são convertidas em conhecimento oficial. A revisão é opcional; somente o administrador aprova e publica.</p>
-    {erro && <p role="alert">{erro}</p>}
+    <p>Conversas e mensagens privadas nunca são convertidas em conhecimento oficial. Para publicar, é preciso enviar para revisão. Registrar a revisão é opcional. Só o administrador publica.</p>
+    {erro && <p ref={erroRef} tabIndex={-1} className="error-banner" role="alert">{erro}</p>}
     {aviso && <p role="status">{aviso}</p>}
     {retry && <section className="card card-pad"><p>O resultado ainda não foi confirmado. Repita a mesma operação com segurança para consultar o recibo.</p><button className="btn" disabled={busy} onClick={() => void mutate(retry)}>Repetir operação</button></section>}
     <fieldset disabled={busy || !!retry} className="conhecimento-controls">
@@ -164,8 +189,8 @@ export function PainelConhecimento({ token, onExpired }: { token: string; onExpi
       {buscaIndisponivel && <p role="status">Busca indisponível nesta versão do servidor.</p>}
       {resultados && <section aria-label="Resultados da busca"><h3>Resultados</h3>{resultados.length === 0 && <p role="status">Nenhum trecho autorizado encontrado. Consulte o responsável se faltar informação oficial.</p>}
         <ul>{resultados.map((r, i) => <li key={i}><button className="btn" onClick={() => openVersion(r.versao_id)}>{r.titulo}</button><p>{r.trecho}</p></li>)}</ul></section>}
-      {painel?.pode_criar && <button className="btn btn-primary" onClick={() => { rememberFocus(); setEditor({ conteudo: '', origem: '', publicos: [] }); setLeitura(null); setConfirmacao(null); }}>Criar rascunho</button>}
-      {pending.map((p, i) => <section key={p.versao_id} className="card card-pad"><h3>Rascunho pendente {i + 1}</h3><p>O rascunho é restrito ao administrador até o envio para revisão. Você pode retomar o envio após voltar ao painel.</p><button className="btn" onClick={() => void mutate({ path: `documentos/${p.documento_id}/enviar-revisao`, payload: { operacao_id: crypto.randomUUID(), versao_id: p.versao_id } })}>Enviar rascunho salvo para revisão</button></section>)}
+      {painel?.pode_criar && <button className="btn btn-primary" onClick={() => { rememberFocus(); openEditor({ conteudo: '', origem: '', publicos: [] }); setLeitura(null); setConfirmacao(null); }}>Criar rascunho</button>}
+      {pending.map((p, i) => <section key={p.versao_id} className="card card-pad"><h3>Rascunho pendente {i + 1}</h3><p>O rascunho {RASCUNHO_RESTRITO} Se você sair da tela, o envio fica em “Versões e histórico”.</p><button className="btn" onClick={() => void mutate({ path: `documentos/${p.documento_id}/enviar-revisao`, payload: { operacao_id: crypto.randomUUID(), versao_id: p.versao_id } })}>Enviar rascunho salvo para revisão</button></section>)}
       {documentosIndisponiveis && <p role="status">Conhecimento oficial não está disponível nesta versão do servidor.</p>}
       {!painel && !erro && !documentosIndisponiveis && <p role="status">Carregando documentos…</p>}
       {painel && <section aria-label="Documentos"><h3>Documentos disponíveis</h3>{painel.documentos.length === 0 && <p>Nenhum documento disponível para seu acesso.</p>}
@@ -179,11 +204,11 @@ export function PainelConhecimento({ token, onExpired }: { token: string; onExpi
               {v.acoes.map(a => <button className="btn" key={a} disabled={a === 'publicar' && !v.publicos.length} onClick={() => {
                 if (a === 'editar') {
                   if (v.pode_ler) openVersion(v.id, { doc, versao: v });
-                  else { rememberFocus(); setLeitura(null); setConfirmacao(null); setEditor({ doc, versao: v, conteudo: '', origem: '', publicos: v.publicos }); }
+                  else { rememberFocus(); setLeitura(null); setConfirmacao(null); openEditor({ doc, versao: v, conteudo: '', origem: '', publicos: v.publicos }); }
                 }
                 else { rememberFocus(); setEditor(null); setLeitura(null); setConfirmacao({ doc, versao: v, acao: a }); }
               }}>{ACTIONS[a]}</button>)}</div>
-            {!v.pode_ler && <p>Conteúdo indisponível. O histórico não concede acesso ao texto retirado.</p>}
+            {!v.pode_ler && <p>{SEM_LEITURA[v.estado] ?? 'Você não pode ler este texto.'}</p>}
           </li>)}</ol></details>
         </article>)}
       </section>}
@@ -194,16 +219,16 @@ export function PainelConhecimento({ token, onExpired }: { token: string; onExpi
       {(leitura || editor || confirmacao) && <section ref={detailRef} tabIndex={-1} className="card card-pad conhecimento-detail" aria-label="Documento selecionado">
         <button className="btn" onClick={closeDetail}>Fechar documento</button>
         {leitura && <><h3>{leitura.titulo}</h3><p>{ESTADOS[leitura.estado]}</p>{!publicoOculto(leitura) && <p>Público-alvo: {publicoTexto(leitura.publicos)}</p>}<p>Origem: {leitura.origem}</p><div className="conhecimento-text">{leitura.conteudo}</div></>}
-        {editor && <form onSubmit={save}><h3>{editor.doc ? `Nova versão de ${editor.doc.titulo}` : 'Novo documento'}</h3>
-          <p>Novos documentos ficam sob sua responsabilidade. Alterar texto ou público cria uma nova versão que exige aprovação.</p>
-          {editor.versao && !editor.versao.pode_ler && <p>Você pode propor uma substituição, mas não tem acesso ao texto vigente. Redija a nova versão sem copiar o conteúdo restrito.</p>}
-          {!editor.doc && <><label htmlFor="conhecimento-titulo">Título</label><input id="conhecimento-titulo" name="titulo" required maxLength={200} /><label htmlFor="conhecimento-assunto">Assunto</label><input id="conhecimento-assunto" name="assunto" required maxLength={120} /></>}
-          <label htmlFor="conhecimento-origem">Origem oficial</label><input id="conhecimento-origem" required maxLength={500} value={editor.origem} onChange={e => setEditor({ ...editor, origem: e.target.value })} />
-          <label htmlFor="conhecimento-texto">Texto do documento</label><textarea id="conhecimento-texto" required maxLength={100000} rows={12} value={editor.conteudo} onChange={e => setEditor({ ...editor, conteudo: e.target.value })} />
+        {editor && <form onSubmit={save} onInput={() => setSemTexto(null)}><h3>{editor.doc ? `Nova versão de ${editor.doc.titulo}` : 'Novo documento'}</h3>
+          <p>{editor.doc ? 'Alterar texto ou público cria uma nova versão que exige aprovação.' : 'O documento só aparece para o público escolhido depois que o administrador publicar.'}</p>
+          {editor.versao && !editor.versao.pode_ler && <p>Você não tem acesso ao texto anterior. Escreva a nova versão do zero.</p>}
+          {!editor.doc && <><label htmlFor="conhecimento-titulo">Título</label><input id="conhecimento-titulo" name="titulo" required maxLength={200} {...barrado('titulo')} />{motivo('titulo')}<label htmlFor="conhecimento-assunto">Assunto</label><input id="conhecimento-assunto" name="assunto" required maxLength={120} {...barrado('assunto')} />{motivo('assunto')}</>}
+          <label htmlFor="conhecimento-origem">Origem oficial</label><input id="conhecimento-origem" required maxLength={500} value={editor.origem} onChange={e => setEditor({ ...editor, origem: e.target.value })} {...barrado('origem')} />{motivo('origem')}
+          <label htmlFor="conhecimento-texto">Texto do documento</label>{motivo('texto')}<textarea id="conhecimento-texto" required maxLength={100000} rows={12} value={editor.conteudo} onChange={e => setEditor({ ...editor, conteudo: e.target.value })} {...barrado('texto')} />
           <fieldset><legend>Público-alvo explícito</legend><p>Selecione quem poderá ler após a publicação. Sem seleção, não é possível publicar.</p>{Object.entries(PUBLICOS).map(([value, label]) => <label key={value} className="conhecimento-check"><input type="checkbox" checked={editor.publicos.includes(value)} onChange={e => setEditor({ ...editor, publicos: e.target.checked ? [...editor.publicos, value] : editor.publicos.filter(p => p !== value) })} />{label}</label>)}</fieldset>
-          <button className="btn btn-primary" type="submit">Salvar rascunho</button></form>}
+          <button className="btn btn-primary" type="submit" disabled={!painel?.responsavel_id}>Salvar rascunho</button></form>}
         {confirmacao && <><h3>{ACTIONS[confirmacao.acao]}</h3>{confirmacao.acao === 'excluir' ? <><p>{confirmacao.doc.titulo}</p><p>Assunto: {confirmacao.doc.assunto}</p><p>{confirmacao.doc.total_versoes ?? confirmacao.doc.versoes.length} {(confirmacao.doc.total_versoes ?? confirmacao.doc.versoes.length) === 1 ? 'versão' : 'versões'}</p><label htmlFor="conhecimento-confirmar-titulo">Digite o título para confirmar</label><input id="conhecimento-confirmar-titulo" value={tituloConfirmado} onChange={e => setTituloConfirmado(e.target.value)} autoComplete="off" /></> : <><p>{confirmacao.doc.titulo} · Versão {confirmacao.versao.numero}</p><p>Público-alvo: {publicoTexto(confirmacao.versao.publicos)}</p></>}
-          <p>{confirmacao.acao === 'excluir' ? 'Todas as versões e trechos serão apagados definitivamente, incluindo os índices de busca. O recibo e o histórico de auditoria sem conteúdo serão preservados. Esta ação não pode ser desfeita.' : confirmacao.acao === 'publicar' ? 'Esta aprovação publica o texto para os públicos selecionados e substitui a versão vigente, se houver.' : confirmacao.acao === 'revogar' ? 'O texto deixará de estar disponível para novas leituras e buscas imediatamente.' : confirmacao.acao === 'revisar' ? 'Registra sua revisão deste texto. A publicação depende do administrador.' : 'O pastor responsável poderá ler esta versão. O envio não publica o documento.'}</p>
+          <p>{confirmacao.acao === 'excluir' ? 'Todas as versões e trechos serão apagados definitivamente, incluindo os índices de busca. O recibo e o histórico de auditoria sem conteúdo serão preservados. Esta ação não pode ser desfeita.' : confirmacao.acao === 'publicar' ? 'Esta aprovação publica o texto para os públicos selecionados e substitui a versão vigente, se houver.' : confirmacao.acao === 'revogar' ? 'O texto deixa de aparecer para todos, menos para o administrador e para quem escreveu. O administrador pode criar uma nova versão do documento.' : confirmacao.acao === 'revisar' ? 'Registra sua revisão deste texto. A publicação depende do administrador.' : 'O administrador e o pastor responsável por Conhecimento oficial poderão ler esta versão. O envio não publica o documento.'}</p>
           <button className="btn btn-primary" disabled={confirmacao.acao === 'excluir' && tituloConfirmado !== confirmacao.doc.titulo} onClick={confirm}>Confirmar {(ACTIONS[confirmacao.acao] ?? 'operação').toLocaleLowerCase('pt-BR')}</button></>}
       </section>}
     </fieldset>

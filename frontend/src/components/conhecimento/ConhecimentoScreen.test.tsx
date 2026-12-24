@@ -33,6 +33,7 @@ async function mount() {
 it('leitor usa ações do servidor, texto seguro e nenhum ID visível', async () => {
  const { el, click } = await mount();
  expect(el.textContent).toContain('Versão vigente: versão 2');
+ expect(el.textContent).toContain('Para publicar, é preciso enviar para revisão. Registrar a revisão é opcional. Só o administrador publica.');
  expect(el.textContent).not.toContain('Criar rascunho'); expect(el.textContent).not.toContain('internal-');
  mocks.api.mockResolvedValueOnce({ titulo: doc.titulo, conteudo: '<script>não executar</script>', origem: 'Manual aprovado', estado: 'publicada', publicos: ['institucional_publico'] });
  await click('Ler versão 2');
@@ -79,6 +80,9 @@ it('busca mostra trecho e revalida a leitura de resultado revogado', async () =>
 it('cria com responsável do servidor e envia recibo sem reler rascunho', async () => {
  mocks.api.mockResolvedValue(panel(true));
  const { el, click, input } = await mount(); await click('Criar rascunho');
+ const formulario = el.querySelector('.conhecimento-detail form')!.textContent;
+ expect(formulario).toContain('O documento só aparece para o público escolhido depois que o administrador publicar.');
+ expect(formulario).toContain('Membros, discípulos, líderes e pastores');
  await input('#conhecimento-titulo', 'Título fictício'); await input('#conhecimento-assunto', 'Assunto');
  await input('#conhecimento-origem', 'Documento aprovado'); await input('#conhecimento-texto', 'Conteúdo fictício');
  mocks.api.mockResolvedValueOnce({ documento_id: 'new-doc', versao_id: 'new-version' }).mockResolvedValueOnce(panel(true));
@@ -86,12 +90,16 @@ it('cria com responsável do servidor e envia recibo sem reler rascunho', async 
  const created = mocks.api.mock.calls.find(call => call[1] === 'documentos' && call[2]);
  expect(created?.[2]).toMatchObject({ titulo: 'Título fictício', conteudo: 'Conteúdo fictício', responsavel_id: 'internal-user', publicos: [] });
  expect(mocks.api.mock.calls.some(call => String(call[1]).startsWith('versoes/'))).toBe(false);
+ const restrito = 'só aparece para quem escreveu e para o administrador, até ser enviado para revisão.';
+ expect(statusText(el)).toContain(`Rascunho salvo. Ele ${restrito}`);
+ expect(cartaoPendente(el)).toContain(`O rascunho ${restrito} Se você sair da tela, o envio fica em “Versões e histórico”.`);
  mocks.api.mockResolvedValueOnce({}).mockResolvedValueOnce(panel(true)); await click('Enviar rascunho salvo para revisão');
  expect(mocks.api.mock.calls.some(call => call[1] === 'documentos/new-doc/enviar-revisao' && call[2].versao_id === 'new-version')).toBe(true);
 });
 it('confirma substituição com público e vigência e repete payload idempotente', async () => {
- const editable = panel(true); editable.documentos = [{ ...doc, versoes: [{ ...doc.versoes[0]!, estado: 'em_revisao', vigente: false, acoes: ['publicar'] }] }];
+ const editable = panel(true); editable.documentos = [{ ...doc, versoes: [{ ...doc.versoes[0]!, estado: 'em_revisao', vigente: false, acoes: ['enviar-revisao', 'publicar'] }] }];
  mocks.api.mockResolvedValue(editable); const { el, click } = await mount();
+ await click('Enviar para revisão'); expect(el.textContent).toContain('O administrador e o pastor responsável por Conhecimento oficial poderão ler esta versão. O envio não publica o documento.');
  await click('Aprovar e publicar'); expect(el.textContent).toContain('substitui a versão vigente');
  expect(mocks.api.mock.calls.filter(c => c[2])).toHaveLength(0);
  mocks.api.mockRejectedValueOnce(new TypeError('offline')); await click('Confirmar aprovar e publicar');
@@ -103,6 +111,7 @@ it('confirma substituição com público e vigência e repete payload idempotent
 it('recusa por papel remove conteúdo e capacidades antigos', async () => {
  const editable = panel(true); editable.documentos = [{ ...doc, versoes: [{ ...doc.versoes[0]!, acoes: ['revogar'] }] }];
  mocks.api.mockResolvedValue(editable); const { el, click } = await mount(); await click('Revogar versão');
+ expect(el.textContent).toContain('O texto deixa de aparecer para todos, menos para o administrador e para quem escreveu. O administrador pode criar uma nova versão do documento.');
  mocks.api.mockRejectedValueOnce(new ApiError(403, 'Sem permissão editorial')).mockResolvedValueOnce({ pode_criar: false, responsavel_id: null, documentos: [] });
  await click('Confirmar revogar versão'); expect(el.textContent).not.toContain('Criar rascunho'); expect(el.textContent).not.toContain('Orientação sintética');
  expect(el.querySelector('[role=alert]')?.textContent).toContain('Sem permissão editorial');
@@ -113,8 +122,10 @@ it('substitui publicação restrita com texto novo sem consultar conteúdo não 
  editable.documentos = [{ ...doc, versoes: [{ ...doc.versoes[0]!, pode_ler: false, acoes: ['editar', 'revogar'] }] }];
  mocks.api.mockResolvedValue(editable);
  const { el, click } = await mount();
+ expect(el.querySelector('article')?.textContent).toContain('Você não está no público desta versão, por isso não pode ler o texto.');
  await click('Criar nova versão');
- expect(el.textContent).toContain('não tem acesso ao texto vigente');
+ expect(el.textContent).toContain('Você não tem acesso ao texto anterior. Escreva a nova versão do zero.');
+ expect(el.textContent).toContain('Alterar texto ou público cria uma nova versão que exige aprovação.');
  expect((el.querySelector('#conhecimento-texto') as HTMLTextAreaElement).value).toBe('');
  expect(mocks.api.mock.calls.some(call => String(call[1]).startsWith('versoes/'))).toBe(false);
 });
@@ -132,10 +143,14 @@ it('retoma envio depois de recarregar sem revelar o rascunho nem seus IDs', asyn
 it('carrega outra página e preserva versões já recebidas sem duplicar documentos', async () => {
  mocks.api.mockResolvedValue({ ...panel(), pagina: 1, tem_mais: true });
  const { el, click } = await mount();
- mocks.api.mockResolvedValueOnce({ ...panel(), documentos: [{ ...doc, versoes: [{ ...doc.versoes[0]!, id: 'older-version', numero: 1, estado: 'substituida', vigente: false, pode_ler: false }] }], pagina: 2, tem_mais: false });
+ mocks.api.mockResolvedValueOnce({ ...panel(), documentos: [{ ...doc, versoes: [{ ...doc.versoes[0]!, id: 'older-version', numero: 1, estado: 'substituida', vigente: false, pode_ler: false }, { ...doc.versoes[0]!, id: 'withdrawn-version', numero: 3, estado: 'revogada', vigente: false, pode_ler: false }] }], pagina: 2, tem_mais: false });
  await click('Carregar mais documentos e versões');
  expect(el.querySelectorAll('article')).toHaveLength(1);
  expect(el.textContent).toContain('Versão 1'); expect(el.textContent).toContain('Versão 2');
+ const [substituida, vigente, retirada] = [...el.querySelectorAll('article li')].map(n => n.textContent);
+ expect(substituida).toContain('Texto substituído por uma versão mais nova. Só o administrador e quem escreveu podem abrir.');
+ expect(retirada).toContain('Texto retirado. Só o administrador e quem escreveu podem abrir.');
+ expect(vigente).not.toContain('podem abrir');
  expect(el.textContent).not.toContain('Carregar mais documentos e versões');
 });
 
@@ -157,6 +172,137 @@ it('exclui documento só com capacidade do servidor e confirmação explícita',
  await click('Confirmar excluir documento');
  expect(mocks.api.mock.calls.find(c => c[1].endsWith('/excluir'))?.[2]).toMatchObject({ confirmacao: 'EXCLUIR DOCUMENTO' });
  expect(el.textContent).not.toContain(doc.titulo);
+});
+
+// Falha ao salvar: nada do que a pessoa digitou pode sumir, e o motivo precisa ficar à vista.
+const CAMPOS = ['titulo', 'assunto', 'origem', 'texto'];
+const DIGITADO = ['Título digitado', 'Assunto digitado', 'Origem digitada', 'Texto longo digitado'];
+const campo = (el: HTMLElement, nome: string) => el.querySelector(`#conhecimento-${nome}`) as HTMLInputElement | null;
+const digitado = (el: HTMLElement) => CAMPOS.map(nome => campo(el, nome)?.value);
+const alerta = (el: HTMLElement) => el.querySelector('[role=alert]');
+const cartaoPendente = (el: HTMLElement) => [...el.querySelectorAll('section')].find(s => s.querySelector('h3')?.textContent?.startsWith('Rascunho pendente'))?.textContent;
+const salvar = (el: HTMLElement) => act(async () => el.querySelector<HTMLFormElement>('.conhecimento-detail form')!.requestSubmit());
+const enviados = () => mocks.api.mock.calls.filter(call => call[2]);
+async function escrever({ el, click, input }: Awaited<ReturnType<typeof mount>>) {
+ await click('Criar rascunho');
+ for (const [i, nome] of CAMPOS.entries()) await input(`#conhecimento-${nome}`, DIGITADO[i]!);
+ await act(async () => el.querySelector<HTMLInputElement>('.conhecimento-check input')!.click());
+}
+it.each([
+ [409, 'A versão mudou; atualize o documento'],
+ [403, 'Sem responsabilidade editorial vigente'],
+ [404, 'Documento não encontrado'],
+])('salvar recusado com %s mantém o que foi digitado e manda copiar antes de Atualizar', async (status, motivo) => {
+ mocks.api.mockResolvedValue(panel(true));
+ const tela = await mount(); const { el } = tela; await escrever(tela);
+ mocks.api.mockRejectedValueOnce(new ApiError(status, motivo));
+ await salvar(el);
+ expect(digitado(el)).toEqual(DIGITADO);
+ expect(el.querySelector<HTMLInputElement>('.conhecimento-check input')!.checked).toBe(true);
+ expect(el.querySelector('fieldset')!.disabled).toBe(false);
+ expect(alerta(el)?.textContent).toBe(`${motivo}. O rascunho não foi salvo. Seu texto continua no fim da página: copie antes de tocar em Atualizar.`);
+});
+it('nova versão recusada porque outra pessoa salvou antes continua com a correção digitada', async () => {
+ const editavel = panel(true); editavel.documentos = [{ ...doc, versoes: [{ ...doc.versoes[0]!, acoes: ['editar'] }] }];
+ mocks.api.mockResolvedValue(editavel); const { el, click, input } = await mount();
+ mocks.api.mockResolvedValueOnce({ titulo: doc.titulo, conteudo: 'Texto atual', origem: 'Manual', estado: 'publicada', publicos: ['membros'] });
+ await click('Criar nova versão'); await input('#conhecimento-texto', 'Correção longa digitada');
+ mocks.api.mockRejectedValueOnce(new ApiError(409, 'A versão mudou; atualize o documento'));
+ await salvar(el);
+ expect(el.querySelector('.conhecimento-detail h3')?.textContent).toBe(`Nova versão de ${doc.titulo}`);
+ expect(campo(el, 'texto')?.value).toBe('Correção longa digitada'); expect(campo(el, 'origem')?.value).toBe('Manual');
+ expect(alerta(el)?.textContent).toContain('copie antes de tocar em Atualizar');
+});
+it('salvar recusado explica o motivo mesmo se a lista também falhar', async () => {
+ mocks.api.mockResolvedValue(panel(true));
+ const tela = await mount(); const { el } = tela; await escrever(tela);
+ mocks.api.mockRejectedValueOnce(new ApiError(409, 'A versão mudou; atualize o documento')).mockRejectedValueOnce(new TypeError('offline'));
+ await salvar(el);
+ expect(digitado(el)).toEqual(DIGITADO);
+ expect(alerta(el)?.textContent).toContain('A versão mudou'); expect(alerta(el)?.textContent).toContain('copie antes de tocar em Atualizar');
+});
+it('recusa dos dados pelo servidor também manda copiar, porque a mensagem dele manda atualizar', async () => {
+ mocks.api.mockResolvedValue(panel(true));
+ const tela = await mount(); const { el } = tela; await escrever(tela);
+ mocks.api.mockRejectedValueOnce(new ApiError(422, 'Não foi possível concluir. Atualize e tente novamente.'));
+ await salvar(el);
+ expect(digitado(el)).toEqual(DIGITADO);
+ expect(alerta(el)?.textContent).toBe('Não foi possível concluir. Atualize e tente novamente. O rascunho não foi salvo. Seu texto continua no fim da página: copie antes de tocar em Atualizar.');
+});
+it('sem permissão para salvar, o botão fica desligado em vez de não responder', async () => {
+ mocks.api.mockResolvedValue(panel(true));
+ const tela = await mount(); const { el } = tela; await escrever(tela);
+ const botao = () => el.querySelector<HTMLButtonElement>('.conhecimento-detail [type=submit]')!;
+ expect(botao().disabled).toBe(false);
+ mocks.api.mockRejectedValueOnce(new ApiError(403, 'Sem responsabilidade editorial vigente'));
+ await salvar(el);
+ expect(botao().disabled).toBe(true);
+});
+it('aviso e erro antigos somem assim que começa outra ação e nunca aparecem juntos', async () => {
+ const editavel = panel(true); editavel.documentos = [{ ...doc, versoes: [{ ...doc.versoes[0]!, acoes: ['revogar'] }] }];
+ mocks.api.mockResolvedValue(editavel); const { el, click, input } = await mount();
+ const concluir = async () => { await click('Revogar versão'); await click('Confirmar revogar versão'); expect(statusText(el)).toContain('Operação concluída'); };
+ await concluir();
+ let recusar: (e: unknown) => void = () => {};
+ mocks.api.mockReturnValueOnce(new Promise((_ok, erro) => { recusar = erro; }));
+ await click('Ler versão 2');
+ expect(el.textContent).not.toContain('Operação concluída');
+ await act(async () => recusar(new ApiError(404, 'Versão não encontrada')));
+ expect(alerta(el)?.textContent).toBe('Versão não encontrada'); expect(el.textContent).not.toContain('Operação concluída');
+ // Campo barrado na própria tela também é outra ação; o motivo não passa para o formulário seguinte.
+ const barrar = async () => {
+  await click('Criar rascunho'); expect(el.textContent).not.toContain('só tem espaço');
+  for (const nome of CAMPOS) await input(`#conhecimento-${nome}`, ' ');
+  await salvar(el);
+  expect([...el.querySelectorAll('[role=alert]')].map(n => n.textContent)).toEqual(['Este campo só tem espaço. Escreva algo para salvar.']);
+ };
+ await barrar();
+ await concluir(); await barrar();
+ expect(el.textContent).not.toContain('Operação concluída');
+});
+it.each([
+ ['Salvar rascunho', 'O rascunho foi salvo, mas a lista não carregou. Toque em Atualizar.'],
+ ['Revogar versão', 'A operação foi feita, mas a lista não carregou. Toque em Atualizar.'],
+])('%s que deu certo com a lista fora do ar mostra uma mensagem só, sem dizer que falhou', async (acao, mensagem) => {
+ const editavel = panel(true); editavel.documentos = [{ ...doc, versoes: [{ ...doc.versoes[0]!, acoes: ['revogar'] }] }];
+ mocks.api.mockResolvedValue(editavel); const tela = await mount(); const { el, click } = tela;
+ if (acao === 'Salvar rascunho') await escrever(tela); else await click(acao);
+ mocks.api.mockResolvedValueOnce({ documento_id: 'new-doc', versao_id: 'new-version' }).mockRejectedValueOnce(new TypeError('offline'));
+ if (acao === 'Salvar rascunho') await salvar(el); else await click('Confirmar revogar versão');
+ expect(alerta(el)?.textContent).toBe(mensagem); expect(statusText(el)).toBe('');
+ expect(el.textContent).not.toContain('não foi salvo');
+});
+it('o erro recebe o foco sempre que aparece, mesmo repetido, para ficar à vista', async () => {
+ mocks.api.mockResolvedValue(panel(true));
+ const tela = await mount(); const { el, click } = tela; await escrever(tela);
+ mocks.api.mockRejectedValueOnce(new TypeError('offline'));
+ await salvar(el);
+ expect(alerta(el)?.textContent).toBe('Não foi possível conectar. Tente novamente.');
+ expect(document.activeElement).toBe(alerta(el));
+ expect(alerta(el)?.className).toBe('error-banner'); // Sem a faixa das outras telas, o erro parece parte do parágrafo de cima.
+ const repetir = [...el.querySelectorAll('button')].find(b => b.textContent === 'Repetir operação')!;
+ repetir.focus(); expect(document.activeElement).toBe(repetir);
+ mocks.api.mockRejectedValueOnce(new TypeError('offline'));
+ await click('Repetir operação');
+ expect(document.activeElement).toBe(alerta(el));
+});
+it.each(CAMPOS)('campo %s só com espaço é barrado antes de enviar, com o motivo junto dele e sem limpar nada', async nome => {
+ mocks.api.mockResolvedValue(panel(true));
+ const tela = await mount(); const { el, input } = tela; await escrever(tela);
+ await input(`#conhecimento-${nome}`, '   ');
+ const antes = digitado(el);
+ el.querySelector<HTMLButtonElement>('.conhecimento-detail [type=submit]')!.focus();
+ await salvar(el);
+ expect(enviados()).toHaveLength(0); expect(digitado(el)).toEqual(antes);
+ const barrado = campo(el, nome)!;
+ expect(document.activeElement).toBe(barrado); expect(barrado.getAttribute('aria-invalid')).toBe('true');
+ expect(document.getElementById(barrado.getAttribute('aria-describedby') ?? '')?.textContent).toBe('Este campo só tem espaço. Escreva algo para salvar.');
+ expect(el.querySelectorAll('[role=alert]')).toHaveLength(1);
+ await input(`#conhecimento-${nome}`, 'Agora com texto');
+ expect(alerta(el)).toBeNull(); expect(barrado.hasAttribute('aria-invalid')).toBe(false);
+ mocks.api.mockResolvedValueOnce({ documento_id: 'new-doc', versao_id: 'new-version' });
+ await salvar(el);
+ expect(enviados()).toHaveLength(1);
 });
 
 // CAP20/21 F0: o backend publicado ainda não tem /conhecimento. Só o 404 das
