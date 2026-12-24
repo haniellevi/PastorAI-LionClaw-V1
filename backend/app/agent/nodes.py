@@ -471,8 +471,8 @@ def onboarding_node(
     """onboarding (US-10/RF-13/#1): flag CSIM, then drive the turn.
 
     Reached only after consent is in place. Detects CSIM (a contact with no
-    ministerial link) and records it in ``intake_update`` for the runtime to
-    persist; a CSIM contact gets a polite close and leaves the funnel. The
+    ministerial link), who gets a polite close when the LLM is unavailable. The
+    signal stays in ``intake_update`` but the runtime no longer persists it. The
     ``contato → visitante`` transition is NOT decided here — it happens through a
     real event (leader cadastro, consolidation handoff, church check-in), never
     from a self-declared "I went to church" in chat.

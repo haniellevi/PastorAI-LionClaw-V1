@@ -195,9 +195,10 @@ class Settings(BaseSettings):
     # AUTOMÁTICO — o agente responde e os avisos automáticos podem sair. Vazio =
     # nenhuma (só ingestão). O envio real ainda depende de ALLOW_REAL_SENDS.
     whatsapp_piloto_igreja_ids: str = Field(default="")
-    # Telefones da equipe interna (separados por vírgula): os únicos que recebem
-    # WhatsApp, do robô ou do painel, e só da igreja que está no piloto acima.
-    # Vazio, ausente ou com QUALQUER entrada inválida = ninguém recebe.
+    # Celulares da equipe interna, separados por vírgula, 13 algarismos cada (55 +
+    # DDD + 9 + número): os únicos que recebem WhatsApp, do robô ou do painel, e
+    # só da igreja que está no piloto acima. Vazio, ausente ou com QUALQUER
+    # entrada diferente disso = ninguém recebe.
     # repr=False: a configuração impressa num log ou erro não mostra telefones.
     whatsapp_equipe_telefones: str = Field(default="", repr=False)
     # Cobranças/escalações de SLA por WhatsApp (cron). Desligado por padrão
@@ -215,17 +216,21 @@ class Settings(BaseSettings):
 
     @property
     def whatsapp_equipe(self) -> frozenset[str]:
-        """Telefones da equipe em forma única; lista com erro vale como vazia.
+        """Celulares da equipe; lista vazia ou com erro não libera ninguém.
+
+        Cada entrada precisa dos 13 algarismos (55 + DDD + 9 + número). Com um a
+        menos, ``exact_br_phone`` completaria com o 9 e liberaria outra pessoa.
 
         Não levanta: um erro de digitação aqui não pode derrubar o serviço nem
         aparecer (com telefone) numa mensagem de erro.
         """
-        if not self.whatsapp_equipe_telefones.strip():
-            return frozenset()
-        phones = {
-            exact_br_phone(item) for item in self.whatsapp_equipe_telefones.split(",")
-        }
-        return frozenset() if None in phones else frozenset(phones)
+        phones: set[str] = set()
+        for item in self.whatsapp_equipe_telefones.split(","):
+            phone = exact_br_phone(item, require_country=True)
+            if phone is None or len(re.sub(r"\D", "", item)) != 13:
+                return frozenset()
+            phones.add(phone)
+        return frozenset(phones)
 
     def whatsapp_destino(self, igreja_id: object, telefone: str | None) -> str | None:
         """Número a discar se igreja E telefone estão liberados; senão ``None``.

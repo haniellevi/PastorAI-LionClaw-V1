@@ -88,6 +88,19 @@ def test_is_acceptance_rejects_qualified_replies_even_with_known_phrase(reply: s
     assert not consent.is_acceptance(reply)
 
 
+@pytest.mark.parametrize(
+    "reply",
+    ["Aceito?", "ok??", "Sim, aceito?!", "aceito？", "ok ❓", "ok 👎", "👎🏽 sim", "Aceito ❌", "🚫 ok"],
+)
+def test_is_acceptance_rejects_questions_and_refusal_signs(reply: str) -> None:
+    assert not consent.is_acceptance(reply)
+
+
+@pytest.mark.parametrize("reply", ["Aceito", "ok...", "ok 👍", "👍🏽 sim", "Aceito! 🙏"])
+def test_is_acceptance_keeps_dots_and_friendly_emojis(reply: str) -> None:
+    assert consent.is_acceptance(reply)
+
+
 # ---- opt-out (US-32 / RNF-06) ---------------------------------------------
 def test_optout_request_detection() -> None:
     assert consent.is_optout_request("quero SAIR da lista")

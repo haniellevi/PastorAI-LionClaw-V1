@@ -16,7 +16,7 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
-from sqlalchemy import select, update
+from sqlalchemy import event, select, update
 
 from app.agent import runtime as agent_runtime
 from app.config import get_settings
@@ -106,6 +106,7 @@ class _Conversa:
         self.saidas: list[tuple[str, str]] = []
         self.prompts: list[str] = []
         self.evolution_fora_do_ar = False
+        self.conexao_cai_depois_do_envio = False
         self._relogio = time.time()
         self._numero = 0
 
@@ -160,6 +161,8 @@ class _Conversa:
             return httpx.Response(503)
         corpo = json.loads(request.content)
         self.saidas.append((corpo["number"], corpo["text"]))
+        if self.conexao_cai_depois_do_envio:
+            raise httpx.RemoteProtocolError("simulada", request=request)
         return httpx.Response(201, json={})
 
     def chega(
@@ -251,6 +254,11 @@ class _Conversa:
                 )
             )
 
+    def provas_do_termo(self) -> int:
+        with self.banco() as sessao:
+            eventos = sessao.scalars(select(AgentConversationLog.evento)).all()
+        return eventos.count(f"consent_term_delivered:{_versao()}")
+
     def guardar_aceite(self, versao: str) -> None:
         """Um registro de consentimento feito fora da conversa."""
         with self.banco() as sessao:
@@ -295,9 +303,7 @@ def test_equipe_le_o_termo_aceita_e_conversa(conversar, versao: str) -> None:
     assert conversa.chega("sim") == [_IA]  # depois do aceite é conversa comum
     assert conversa.aceites() == [versao]
     assert {numero for numero, _ in conversa.saidas} == {_EQUIPE}
-    with conversa.banco() as sessao:  # só os dois termos viram prova de entrega
-        eventos = sessao.scalars(select(AgentConversationLog.evento)).all()
-    assert eventos.count(f"consent_term_delivered:{versao}") == 2
+    assert conversa.provas_do_termo() == 2  # só os dois termos viram prova
 
 
 def test_ok_solto_antes_do_termo_nao_vale_e_nao_responde(conversar) -> None:
@@ -323,9 +329,20 @@ def test_termo_que_a_evolution_nao_entregou_nao_conta(conversar) -> None:
     conversa.evolution_fora_do_ar = True
     assert conversa.chega("oi") == []
     conversa.evolution_fora_do_ar = False
-    assert conversa.chega("aceito") == []
+    assert conversa.chega("aceito") == [conversa.termo]
     assert conversa.aceites() == []
+    assert conversa.chega("aceito") == [_OBRIGADO]
+
+
+def test_termo_sem_confirmacao_da_evolution_e_mostrado_de_novo(conversar) -> None:
+    """A conexão caiu logo depois do envio: a pessoa leu, mas não há prova."""
+    conversa = conversar()
+    conversa.conexao_cai_depois_do_envio = True
     assert conversa.chega("oi") == [conversa.termo]
+    conversa.conexao_cai_depois_do_envio = False
+    assert conversa.provas_do_termo() == 0
+    assert conversa.chega("aceito") == [conversa.termo]
+    assert conversa.aceites() == [] and conversa.provas_do_termo() == 1
     assert conversa.chega("aceito") == [_OBRIGADO]
 
 
@@ -340,9 +357,8 @@ def test_termo_de_antes_do_sair_nao_vale_depois_de_reativar(conversar) -> None:
         sessao.execute(update(Pessoa).values(optout=False))
         sessao.commit()
     conversa.guardar_aceite(f"reoptin:{_versao()}")
-    assert conversa.chega("sim") == []
+    assert conversa.chega("sim") == [conversa.termo]
     assert _versao() not in conversa.aceites()
-    assert conversa.chega("oi") == [conversa.termo]
     assert conversa.chega("sim") == [_OBRIGADO]
 
 
@@ -350,9 +366,8 @@ def test_sim_a_uma_pergunta_do_celular_da_igreja_nao_e_aceite(conversar) -> None
     conversa = conversar()
     assert conversa.chega("oi") == [conversa.termo]
     assert conversa.chega("Você vem domingo?", da_igreja=True) == []
-    assert conversa.chega("sim") == []
+    assert conversa.chega("sim") == [conversa.termo]
     assert conversa.aceites() == []
-    assert conversa.chega("oi") == [conversa.termo]
     assert conversa.chega("sim") == [_OBRIGADO]
 
 
@@ -379,6 +394,16 @@ def test_anotacao_interna_da_equipe_nao_chega_a_ia(conversar) -> None:
     assert "recado do celular" in conversa.prompts[-1]
 
 
+def test_falar_de_boleto_ou_empresa_nao_marca_nem_cala_a_pessoa(conversar) -> None:
+    conversa = conversar()
+    assert conversa.chega("oi") == [conversa.termo]
+    assert conversa.chega("aceito") == [_OBRIGADO]
+    assert conversa.chega("como pago o boleto do encontro?") == [_IA]
+    assert conversa.chega("e o orçamento da empresa do som?") == [_IA]
+    with conversa.banco() as sessao:
+        assert sessao.scalars(select(Pessoa)).one().sem_interesse is False
+
+
 def test_termo_de_uma_pessoa_nao_vale_para_outra(conversar) -> None:
     conversa = conversar(whatsapp_equipe_telefones=f"{_EQUIPE},{_FORA}")
     assert conversa.chega("oi") == [conversa.termo]
@@ -390,8 +415,10 @@ def test_aceite_so_vale_para_a_versao_do_termo_que_a_pessoa_leu(conversar) -> No
     conversa = conversar(agent_term_version="v1")
     assert conversa.chega("oi") == [conversa.termo]
     get_settings().agent_term_version = "v2"
-    assert conversa.chega("aceito") == []
+    assert conversa.chega("aceito") == [term_text("v2", "Igreja igreja-a")]
     assert conversa.aceites() == []
+    assert conversa.chega("aceito") == [_OBRIGADO]
+    assert conversa.aceites() == ["v2"]
 
 
 def test_termo_visto_em_uma_igreja_nao_vale_na_outra(conversar) -> None:
@@ -493,3 +520,60 @@ def test_quem_esta_fora_so_fica_guardado_no_painel(
         assert sessao.scalars(select(Conversation)).one().nao_lidas == 2
     for telefone in (_EQUIPE, _FORA, "123456789012345"):
         assert telefone not in caplog.text
+
+
+@pytest.mark.parametrize("caminho", ["agente", "plano pronto"])
+def test_erro_inesperado_no_turno_nao_prende_a_fila(
+    conversar, monkeypatch, caminho: str
+) -> None:
+    """Quem isola o turno usa outra conexão e espera a conversa ser solta.
+
+    Com a sessão que falhou ainda aberta, a fila esperaria por ela mesma, e o
+    PostgreSQL não vê impasse nisso. O limite de 2 s é só deste teste.
+    """
+    conversa = conversar()
+    assert conversa.chega("oi") == [conversa.termo]
+    assert conversa.chega("aceito") == [_OBRIGADO]
+    recebidas: list[queue_worker.IngestionOutcome] = []
+    conversa.worker._agent_runner = lambda _fabrica, recebida, *_a: recebidas.append(
+        recebida
+    )
+    conversa.chega("me ajuda?")
+    event.listen(
+        conversa.banco.kw["bind"],
+        "begin",
+        lambda conexao: conexao.exec_driver_sql("set local lock_timeout = '2s'"),
+    )
+
+    def quebrar(*_args) -> None:  # o provedor respondeu sem nenhuma opção
+        raise IndexError("simulado")
+
+    def aplicar(sessao) -> None:
+        sessao.execute(select(Conversation).with_for_update()).all()
+        quebrar()
+
+    if caminho == "agente":
+        monkeypatch.setattr(agent_runtime.LLMClient, "complete", quebrar)
+        rodar = partial(
+            queue_worker.run_agent_for_message, evolution_client=conversa.evolution
+        )
+    else:
+        rodar = partial(
+            queue_worker._complete_tier_a_reply_intent,
+            provider_message_id=queue_worker._agent_reply_idempotency_key(recebidas[0]),
+            runtime_session_factory=conversa.banco,
+            uses_dedicated_agent_session=False,
+            apply=aplicar,
+            ownership_guard=None,
+            evolution_client=conversa.evolution,
+        )
+    with pytest.raises(IndexError):
+        rodar(conversa.banco, recebidas[0])
+
+    with conversa.banco() as sessao:
+        estados = sessao.scalars(
+            select(Message.agent_reply_state)
+            .where(Message.agent_reply_state.is_not(None))
+            .order_by(Message.criado_em)
+        ).all()
+    assert estados == ["ia", "ia", "ia_execucao_ambigua"]

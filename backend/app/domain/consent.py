@@ -42,6 +42,9 @@ _ACCEPT_PHRASES: frozenset[str] = frozenset(
     }
 )
 
+# "Aceito?" é pergunta e "ok 👎" é recusa, mesmo com a palavra certa.
+_NOT_ACCEPT_SIGNS: frozenset[str] = frozenset("?❓❔👎❌🚫")
+
 # Opt-out request phrases (US-32). Generic verbs such as "sair", "parar",
 # "cancelar" and "remover" are intentionally accepted only when they refer to
 # messages, communications or a recipient list. This avoids interpreting normal
@@ -100,6 +103,8 @@ def is_acceptance(text: str | None) -> bool:
         char for char in unicodedata.normalize("NFKD", text.casefold())
         if not unicodedata.combining(char)
     )
+    if _NOT_ACCEPT_SIGNS.intersection(unaccented):
+        return False
     words = re.findall(r"\w+", unaccented)
     if {"mas", "porem", "nao"}.intersection(words):
         return False

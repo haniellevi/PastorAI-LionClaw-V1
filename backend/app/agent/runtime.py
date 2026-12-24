@@ -295,6 +295,36 @@ def _term_was_delivered(
     return all(consent_rules.is_term_text(texto, version) for texto in sent_later)
 
 
+def _term_was_presented(
+    session: Session,
+    *,
+    igreja_id: uuid.UUID,
+    conversation_id: uuid.UUID,
+    sent_at: dt.datetime | None,
+) -> bool:
+    """O robô já tinha respondido com algum termo quando a pessoa escreveu?
+
+    Não prova que ele chegou, por isso não vale como aceite. Só diz que o "ok"
+    responde a algo, e que vale a pena mostrar o termo de novo.
+    """
+    if sent_at is None:
+        return False
+    return (
+        session.execute(
+            select(AgentConversationLog.id)
+            .where(
+                AgentConversationLog.igreja_id == igreja_id,
+                AgentConversationLog.conversation_id == conversation_id,
+                AgentConversationLog.evento == "consent_presented",
+                # A hora do WhatsApp vem em segundos inteiros.
+                AgentConversationLog.created_at < sent_at + dt.timedelta(seconds=1),
+            )
+            .limit(1)
+        ).first()
+        is not None
+    )
+
+
 def _resolve_privilege(
     session: Session, igreja_id: uuid.UUID, pessoa: Pessoa
 ) -> PrivilegeContext:
@@ -400,20 +430,17 @@ def _build_trusted_context(
 
 
 def _apply_intake(pessoa: Pessoa, update: dict) -> None:
-    """Backfill person basics + CSIM flag (US-09 / #1).
+    """Backfill person basics (US-09).
 
-    The CSIM flag is only written when the classifier produced an explicit
-    signal — a neutral turn never clears a previously set flag. The
-    contato → visitante transition is event-driven elsewhere (leader cadastro,
-    consolidation handoff, church check-in), not here.
+    The contato → visitante transition is event-driven elsewhere (leader
+    cadastro, consolidation handoff, church check-in), not here.
     """
+    # ``sem_interesse`` não é gravado: por ora só a equipe fala com o robô, e a
+    # palavra "boleto" calava até líder de célula. Rever ao abrir para o público.
     if update.get("origem") and not pessoa.origem:
         pessoa.origem = update["origem"]
     if update.get("set_primeiro_contato") and pessoa.primeiro_contato is None:
         pessoa.primeiro_contato = dt.datetime.now(dt.timezone.utc)
-    if "sem_interesse" in update:
-        pessoa.sem_interesse = bool(update["sem_interesse"])
-        pessoa.sem_interesse_motivo = update.get("sem_interesse_motivo") or None
 
 
 def _apply_optout(pessoa: Pessoa, igreja_id: uuid.UUID, session: Session, current_version: str) -> None:
@@ -1855,10 +1882,9 @@ def process_inbound_message(
             reason="handoff_requested",
         )
 
-    # CSIM/Fora da igreja (Missão 7B-3): uma vez classificado sem_interesse, o
-    # agente nunca mais auto-engaja — mesma forma do opt-out. A classificação em
-    # si (1ª vez) ainda roda pelo grafo: aqui `pessoa.sem_interesse` só é True
-    # depois que um turno anterior já persistiu o flag.
+    # CSIM/Fora da igreja (Missão 7B-3): com a pessoa marcada sem_interesse, o
+    # agente nunca mais auto-engaja — mesma forma do opt-out. Só o painel marca;
+    # o robô não grava mais isso (ver ``_apply_intake``).
     if pessoa.sem_interesse:
         if not stage_tier_a_terminal(handoff=False):
             return AgentTurnResult(handled=False, reason="conversation_not_found")
@@ -2073,8 +2099,9 @@ def process_inbound_message(
             plan=plan,
         )
 
-    # "Ok" e "sim" só são aceite se o termo já tinha saído. Senão, silêncio: a
-    # mensagem fica no painel e nada é registrado como consentimento.
+    # "Ok" e "sim" só são aceite se o termo já tinha saído. Senão, nada é
+    # registrado como consentimento: quem já viu o termo recebe ele de novo, e
+    # para quem nunca viu é silêncio, com a mensagem guardada no painel.
     accepting = effects["apply_consent_version"]
     if accepting and not _term_was_delivered(
         session,
@@ -2091,12 +2118,20 @@ def process_inbound_message(
             payload={"termoVersao": accepting},
             conversation_id=conv_uuid,
         )
+        term_again = None
+        if _term_was_presented(
+            session,
+            igreja_id=igreja_id,
+            conversation_id=conv_uuid,
+            sent_at=sent_at,
+        ):
+            term_again = consent_rules.term_text(accepting, context.igreja_nome)
         session.commit()
         return AgentTurnResult(
             handled=True,
             route=route,
-            response=None,
-            suppressed=True,
+            response=term_again,
+            suppressed=term_again is None,
             reason="aceite_sem_termo",
         )
 

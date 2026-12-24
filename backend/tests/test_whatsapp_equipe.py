@@ -147,9 +147,20 @@ def test_lista_ausente_ou_vazia_nao_libera_ninguem() -> None:
 
 def test_lista_valida_guarda_um_telefone_por_pessoa() -> None:
     settings = _settings(
-        whatsapp_equipe_telefones=" 11 8888-7777 , +55" + " 11 98888-7777,1133334444"
+        whatsapp_equipe_telefones=f" {_EQUIPE} , +55" + f" (11) 98888-7777,{_FORA}"
     )
-    assert settings.whatsapp_equipe == {_EQUIPE, _FIXO}
+    assert settings.whatsapp_equipe == {_EQUIPE, _FORA}
+
+
+def test_telefone_com_um_numero_a_menos_nao_libera_outra_pessoa() -> None:
+    faltando = _EQUIPE[:-1]
+    outra_pessoa = exact_br_phone(faltando)  # ganha o 9 e vira um celular inteiro
+    assert outra_pessoa not in (None, _EQUIPE)
+    settings = _settings(
+        whatsapp_equipe_telefones=faltando, whatsapp_piloto_igreja_ids=_PILOTO
+    )
+    assert settings.whatsapp_equipe == frozenset()
+    assert settings.whatsapp_destino(_PILOTO, outra_pessoa) is None
 
 
 @pytest.mark.parametrize(
@@ -159,6 +170,10 @@ def test_lista_valida_guarda_um_telefone_por_pessoa() -> None:
         f",{_EQUIPE}",
         f"{_EQUIPE},,{_FORA}",
         f"{_EQUIPE},abc",
+        f"{_EQUIPE},{_EQUIPE_SEM_NONO}",
+        f"{_EQUIPE},{_FORA[2:]}",  # sem o 55
+        f"{_EQUIPE},{_FIXO}",
+        f"{_EQUIPE},{_FORA}0",
         f"{_EQUIPE},5511",
         f"{_EQUIPE},123456789012345",
         f"{_EQUIPE};{_FORA}",
@@ -637,7 +652,14 @@ _TERMO = term_text(_VERSAO, "Igreja Fictícia")
 _RELATORIO = "Relatório: 10 presentes, 2 visitantes, 1 decisão"
 
 
-def _turno(monkeypatch, texto: str, *, termo_saiu: bool = False, lider: bool = False):
+def _turno(
+    monkeypatch,
+    texto: str,
+    *,
+    termo_saiu: bool = False,
+    termo_visto: bool = False,
+    lider: bool = False,
+):
     """Roda o turno real do robô, sem IA; devolve (resultado, termos aceitos)."""
     turno = _build_isolated_turn(
         accepted_consent_version=None,
@@ -649,6 +671,9 @@ def _turno(monkeypatch, texto: str, *, termo_saiu: bool = False, lider: bool = F
     eventos, _ = _setup_runtime_fakes(monkeypatch, client_cls=_ForbiddenLLMClient)
     monkeypatch.setattr(
         agent_runtime, "_term_was_delivered", lambda *_a, **_k: termo_saiu
+    )
+    monkeypatch.setattr(
+        agent_runtime, "_term_was_presented", lambda *_a, **_k: termo_visto
     )
     resultado = agent_runtime.process_inbound_message(
         turno.session,
@@ -697,6 +722,19 @@ def test_aceite_antes_do_termo_nao_vale_e_nao_tem_resposta(
     assert [e["evento"] for e in eventos] == ["consent_acceptance_without_term"]
 
 
+@pytest.mark.parametrize("lider", [False, True], ids=["contato", "lider"])
+@pytest.mark.parametrize("texto", ["ok", "Sim!", "ACEITO", "claro que sim"])
+def test_aceite_sem_prova_de_entrega_nao_vale_e_mostra_o_termo_de_novo(
+    monkeypatch, texto, lider
+) -> None:
+    resultado, aceites, eventos = _turno(
+        monkeypatch, texto, termo_visto=True, lider=lider
+    )
+    assert resultado.response == _TERMO and not resultado.suppressed
+    assert aceites == []
+    assert [e["evento"] for e in eventos] == ["consent_acceptance_without_term"]
+
+
 @pytest.mark.parametrize("texto", ["ok", "Sim!", "ACEITO", "claro que sim"])
 def test_aceite_depois_do_termo_vale(monkeypatch, texto) -> None:
     resultado, aceites, _ = _turno(monkeypatch, texto, termo_saiu=True)
@@ -712,5 +750,11 @@ def test_aceite_sem_a_hora_da_mensagem_nao_vale() -> None:
         conversation_id=uuid.uuid4(),
         pessoa_id=uuid.uuid4(),
         version=_VERSAO,
+        sent_at=None,
+    )
+    assert not agent_runtime._term_was_presented(
+        None,
+        igreja_id=uuid.UUID(_PILOTO),
+        conversation_id=uuid.uuid4(),
         sent_at=None,
     )

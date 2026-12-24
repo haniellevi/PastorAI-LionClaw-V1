@@ -3681,6 +3681,9 @@ def _complete_tier_a_reply_intent(
                     )
                     result = apply(session)
                 except BaseException:
+                    # Solta a conversa antes: a quarentena espera por ela em
+                    # outra conexão e, com esta aberta, pararia a fila inteira.
+                    session.close()
                     _quarantine_agent_execution(session_factory, outcome, intent)
                     raise
                 finally:
@@ -4484,6 +4487,9 @@ def run_agent_for_message(
                 except BaseException:
                     # A process failure after ``ia_executando`` may have crossed
                     # a non-transactional tool boundary.  Do not re-run it.
+                    # Solta a conversa antes: a quarentena espera por ela em
+                    # outra conexão e, com esta aberta, pararia a fila inteira.
+                    session.close()
                     _quarantine_agent_execution(session_factory, outcome, intent)
                     raise
                 finally:
