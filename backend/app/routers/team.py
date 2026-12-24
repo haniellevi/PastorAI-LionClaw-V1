@@ -735,22 +735,25 @@ def _trocar_vinculo(
                 "Selecione uma Pessoa ativa com interesse ministerial",
             )
         outra_conta = db.execute(
-            select(AppUser.id)
+            select(AppUser.email, AppUser.nome)
             .where(
                 AppUser.igreja_id == igreja_uuid,
                 AppUser.pessoa_id == nova,
                 AppUser.id != usuario_id,
             )
             .limit(1)
-        ).scalar_one_or_none()
+        ).one_or_none()
         if outra_conta is not None:
             raise HTTPException(
-                status.HTTP_409_CONFLICT, "Esta Pessoa já está vinculada a outro usuário"
+                status.HTTP_409_CONFLICT,
+                "Esta Pessoa já está vinculada a outra conta "
+                f"({outra_conta.email or outra_conta.nome}). Desvincule essa conta primeiro.",
             )
         if app_user.status == REVOKED_USER_STATUS:
             raise HTTPException(
                 status.HTTP_409_CONFLICT,
-                "Reative o acesso do usuário antes de vincular uma Pessoa",
+                "Esta conta foi revogada e não pode ser ligada. "
+                "Para dar acesso de novo, convide com outro e-mail.",
             )
     if nova == antiga:
         return

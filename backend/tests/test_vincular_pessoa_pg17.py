@@ -49,8 +49,8 @@ pytestmark = pytest.mark.rls_integration
 
 MIGRATION = "20261025_100000_team_pessoa.sql"
 PESSOA_FORA = "Selecione uma Pessoa ativa com interesse ministerial"
-JA_LIGADA = "Esta Pessoa já está vinculada a outro usuário"
-REVOGADA = "Reative o acesso do usuário antes de vincular uma Pessoa"
+JA_LIGADA = "Esta Pessoa já está vinculada a outra conta ({}). Desvincule essa conta primeiro."
+REVOGADA = "Esta conta foi revogada e não pode ser ligada. Para dar acesso de novo, convide com outro e-mail."
 LIDERANCA = "Transfira ou encerre a liderança antes de alterar o vínculo"
 CONVITE_MUDOU = "O vínculo mudou. Atualize o convite antes de ativar o acesso."
 SEM_VINCULO = "Vincule seu usuário a um cadastro de pessoa antes de avaliar"
@@ -72,6 +72,12 @@ def _conta_agora(engine, conta) -> tuple:  # noqa: F811
     return tuple(_executar(
         engine, "select u.pessoa_id, u.status, (select array_agg(r.papel::text order by r.papel::text) "
         "from user_roles r where r.user_id = u.id) from app_users u where u.id = :u", u=conta["id"])[0])
+
+
+def _ja_ligada(engine, conta) -> tuple[int, str]:  # noqa: F811
+    """A recusa diz qual conta já usa a Pessoa: o e-mail ou, sem ele, o nome."""
+    return 409, JA_LIGADA.format(_executar(
+        engine, "select coalesce(nullif(email, ''), nome) from app_users where id = :u", u=conta["id"])[0][0])
 
 
 def _eventos(engine, conta) -> list[tuple]:  # noqa: F811
@@ -131,6 +137,23 @@ def test_a_conta_ligada_registra_decisao_no_enviar(engine, http):  # noqa: F811
     assert _resposta(_decidir(http, ana, alvo)()) == (201, "")
 
 
+def test_desligar_a_conta_nao_esconde_quem_decidiu_no_enviar(engine, http):  # noqa: F811
+    igreja = _igreja(engine)
+    ana, alvo = _administrador(engine, igreja), _pessoa(engine, igreja)
+    _executar(engine, "update pessoas set nome = 'Nome da Ficha' where id = :p", p=ana["pessoa"])
+    _executar(engine, "update app_users set nome = 'Nome da Conta' where id = :u", u=ana["id"])
+    assert _resposta(_decidir(http, ana, alvo)()) == (201, "")
+
+    def responsaveis() -> list[dict]:
+        resposta = http.get(_url(alvo), headers=ana["headers"])
+        assert resposta.status_code == 200, resposta.text
+        return [decisao["autor"] for decisao in resposta.json()["decisoes"]]
+
+    assert responsaveis() == [{"id": str(ana["id"]), "nome": "Nome da Ficha"}]
+    assert _status(_vincular(http, ana, ana, None)()) == [(200, "")]
+    assert responsaveis() == [{"id": str(ana["id"]), "nome": "Nome da Conta"}]
+
+
 @pytest.mark.parametrize("ativa", [True, False], ids=["celula_ativa", "celula_encerrada"])
 def test_ligar_a_quem_ja_lidera_celula_da_o_papel_de_lider(engine, http, ativa):  # noqa: F811
     igreja = _igreja(engine)
@@ -148,7 +171,8 @@ RECUSAS = {
     "pessoa_de_outra_igreja": (404, "Pessoa não encontrada"),
     "pessoa_arquivada": (409, PESSOA_FORA),
     "pessoa_sem_interesse": (409, PESSOA_FORA),
-    "pessoa_de_outra_conta": (409, JA_LIGADA),
+    "pessoa_de_outra_conta": None,  # a recusa traz o e-mail: ver _ja_ligada
+    "pessoa_de_outra_conta_sem_email": None,
     "conta_revogada": (409, REVOGADA),
     "trocar_quem_lidera_celula": (409, LIDERANCA),
     "desligar_quem_lidera_celula": (409, LIDERANCA),
@@ -169,11 +193,15 @@ def test_recusa_explica_e_nao_grava_nada(engine, http, caso):  # noqa: F811
         _celula(engine, igreja, conta["pessoa"])
     if caso == "pessoa_sem_interesse":
         _executar(engine, "update pessoas set sem_interesse = true where id = :p", p=pessoa)
-    if caso == "pessoa_de_outra_conta":
-        _conta(engine, igreja, "membro", pessoa=pessoa, status="revogado")
+    esperado = RECUSAS[caso]
+    if caso.startswith("pessoa_de_outra_conta"):
+        dona = _conta(engine, igreja, "membro", pessoa=pessoa, status="revogado")
+        if caso.endswith("sem_email"):
+            _executar(engine, "update app_users set email = '' where id = :u", u=dona["id"])
+        esperado = _ja_ligada(engine, dona)
     antes = _retrato(engine)
     pedido = _vincular(http, quem, conta, None if caso.startswith("desligar") else pessoa)
-    assert _resposta(pedido()) == RECUSAS[caso]
+    assert _resposta(pedido()) == esperado
     assert _retrato(engine) == antes
 
 
@@ -358,10 +386,11 @@ def test_duas_contas_disputando_a_mesma_pessoa_so_uma_fica(engine, http):  # noq
         igreja = _igreja(engine)
         contas = [_conta(engine, igreja, "pastor", pessoa=_pessoa(engine, igreja)) for _ in range(2)]
         nova = _pessoa(engine, igreja)
-        return (*(_vincular(http, _administrador(engine, igreja), conta, nova) for conta in contas), nova)
+        return (*(_vincular(http, _administrador(engine, igreja), conta, nova) for conta in contas), contas, nova)
 
-    for um, dois, nova in _encontros(engine, preparar):
-        assert sorted([_resposta(um), _resposta(dois)]) == [(200, ""), (409, JA_LIGADA)]
+    for um, dois, contas, nova in _encontros(engine, preparar):
+        ficou = contas[0] if um.status_code == 200 else contas[1]
+        assert sorted([_resposta(um), _resposta(dois)]) == [(200, ""), _ja_ligada(engine, ficou)]
         assert _executar(engine, "select count(*) from app_users where pessoa_id = :p", p=nova) == [(1,)]
 
 
@@ -382,7 +411,7 @@ def test_trocas_cruzadas_travam_as_pessoas_na_mesma_ordem(engine, http):  # noqa
                              p=menor) == []  # já está com a troca
         finally:
             ficha.release()
-        assert _resposta(troca.outcome()) == (409, JA_LIGADA)
+        assert _resposta(troca.outcome()) == _ja_ligada(engine, outra)
 
 
 def test_choque_de_travas_pede_para_tentar_de_novo(engine, http):  # noqa: F811
@@ -418,7 +447,7 @@ def test_ligacao_feita_fora_do_app_tambem_vira_aviso(engine, http):  # noqa: F81
     finally:
         fora.release(commit=True)
     assert _resposta(chamada.outcome()) == (409, OUTRA_ALTERACAO)
-    assert _resposta(pedido()) == (409, JA_LIGADA)
+    assert _resposta(pedido()) == _ja_ligada(engine, outra)
 
 
 # --------------------------------------------------------------------------
