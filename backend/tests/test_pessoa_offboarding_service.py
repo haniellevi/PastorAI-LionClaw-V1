@@ -1039,9 +1039,9 @@ def test_preflight_um_app_user_inalterado(factory: sessionmaker) -> None:
 def test_bloqueio_whatsapp_oficial(factory: sessionmaker) -> None:
     session = factory()
     ctx = _base(session)
-    numero = "+55 89 99431-5927"
+    numero = "+55 20 99999-0000"
     # mesmo número, formatação DIFERENTE — prova normalize_phone (não string==).
-    pessoa_id = _mk_pessoa(session, ctx["igreja_id"], telefone="558994315927")
+    pessoa_id = _mk_pessoa(session, ctx["igreja_id"], telefone="552099990000")
     session.add(
         WhatsappConnection(igreja_id=ctx["igreja_id"], numero=numero, status="online")
     )

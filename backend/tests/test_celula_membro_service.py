@@ -698,8 +698,8 @@ def test_ensure_active_membro_recusa_lider_ativo_de_outra_celula() -> None:
 
 def test_ensure_active_membro_recusa_numero_conectado_ao_whatsapp() -> None:
     # O telefone da pessoa == número conectado (mesmo com +55 / 9º dígito).
-    pessoa = _pessoa(tipo="contato", telefone="+55 (89) 99431-5927")
-    conn = _whatsapp_conn(numero="558994315927")  # mesma linha, forma WhatsApp
+    pessoa = _pessoa(tipo="contato", telefone="+55 (20) 99999-0000")
+    conn = _whatsapp_conn(numero="552099990000")  # mesma linha, forma WhatsApp
     session = _Session(
         cells=[_cell(_CELULA_ID, igreja_id=_IGREJA_A)],
         pessoas=[pessoa],
@@ -719,7 +719,7 @@ def test_ensure_active_membro_aceita_quando_numero_whatsapp_e_diferente() -> Non
     # Conexão existe, mas o número é de OUTRA linha → não bloqueia; discípulo
     # normal entra e é promovido a membro.
     pessoa = _pessoa(tipo="contato", telefone="11988887777")
-    conn = _whatsapp_conn(numero="558994315927")
+    conn = _whatsapp_conn(numero="552099990000")
     session = _Session(
         cells=[_cell(_CELULA_ID, igreja_id=_IGREJA_A)],
         pessoas=[pessoa],
@@ -739,8 +739,8 @@ def test_ensure_active_membro_conexao_whatsapp_de_outro_tenant_nao_bloqueia() ->
     # A conexão com o número está numa igreja DIFERENTE (B); o vínculo é criado no
     # escopo da igreja A. _phone_matches_active_whatsapp filtra por igreja_id, então
     # a conexão de B não é enxergada e o discípulo de A entra normalmente.
-    pessoa = _pessoa(tipo="contato", telefone="+55 (89) 99431-5927")
-    conn_outro_tenant = _whatsapp_conn(igreja_id=_IGREJA_B, numero="558994315927")
+    pessoa = _pessoa(tipo="contato", telefone="+55 (20) 99999-0000")
+    conn_outro_tenant = _whatsapp_conn(igreja_id=_IGREJA_B, numero="552099990000")
     session = _Session(
         cells=[_cell(_CELULA_ID, igreja_id=_IGREJA_A)],
         pessoas=[pessoa],

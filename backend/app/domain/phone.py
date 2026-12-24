@@ -33,8 +33,8 @@ def normalize_phone(raw: str) -> str:
       - drops the `55` country code (present on WhatsApp JIDs / E.164 input);
       - re-inserts the 9th digit that WhatsApp frequently omits on mobiles.
 
-    So `89 99431-5927`, `+55 89 99431-5927` and the WhatsApp JID `558994315927`
-    all reduce to the same key `89994315927`. Returns "" when no digit present.
+    So `20 99999-0000`, `+55 20 99999-0000` and the WhatsApp JID `552099990000`
+    all reduce to the same key `20999990000`. Returns "" when no digit present.
 
     Note: a 10-digit local number is treated as a mobile missing the 9th digit
     (the dominant case for this WhatsApp-first product); 8-digit landlines are
