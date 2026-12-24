@@ -28,7 +28,7 @@ import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from sqlalchemy import or_, select
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
@@ -188,31 +188,26 @@ def _already_dispatched(session: Session, igreja_id: uuid.UUID, evento: str) -> 
 
 
 def _user_phone(session: Session, user_id: uuid.UUID | None) -> str | None:
+    """Phone of an active account (its linked pessoa); None for any other account."""
     if user_id is None:
         return None
     app_user = session.get(AppUser, user_id)
-    if app_user is None or app_user.pessoa_id is None:
+    if (
+        app_user is None
+        or app_user.status not in {None, "ativo"}
+        or app_user.pessoa_id is None
+    ):
         return None
     pessoa = session.get(Pessoa, app_user.pessoa_id)
-    return pessoa.telefone if pessoa else None
-
-
-def _pessoa_phone(session: Session, pessoa_id: uuid.UUID | None) -> str | None:
-    if pessoa_id is None:
-        return None
-    pessoa = session.get(Pessoa, pessoa_id)
     return pessoa.telefone if pessoa else None
 
 
 def _coordination_phones(session: Session, igreja_id: uuid.UUID) -> list[str]:
     """Phones of active coordination accounts (pastor / lider_g12) in the igreja."""
     user_ids = session.execute(
-        select(UserRole.user_id)
-        .join(AppUser, AppUser.id == UserRole.user_id)
-        .where(
+        select(UserRole.user_id).where(
             UserRole.igreja_id == igreja_id,
             UserRole.papel.in_(COORDINATION_ROLES),
-            or_(AppUser.status.is_(None), AppUser.status == "ativo"),
         )
     ).scalars().all()
     phones: list[str] = []
@@ -376,9 +371,8 @@ class SlaEngine:
                 evento=_coordination_item_event_name(breach),
             )
         elif whatsapp_allowed:
-            phone = _user_phone(session, breach.responsavel_user_id) or _pessoa_phone(
-                session, breach.pessoa_id
-            )
+            # Só o responsável: a pessoa cuidada nunca recebe cobrança da equipe.
+            phone = _user_phone(session, breach.responsavel_user_id)
             recipients = [phone] if phone else []
             texto = _charge_text(breach)
 
