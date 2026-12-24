@@ -122,7 +122,8 @@ export function AlertRecipientsCard() {
         <Icon name="bell" /> Destinatários dos avisos
       </div>
       <p className="sub" style={{ color: "var(--muted)", margin: "var(--s2) 0 var(--s3)" }}>
-        Receberá avisos internos da Agenda por WhatsApp.
+        Guarde aqui quem vai receber os avisos da Agenda por WhatsApp. Por enquanto, nenhum aviso é
+        enviado.
       </p>
 
       {error ? (
@@ -165,7 +166,7 @@ export function AlertRecipientsCard() {
         </ul>
       ) : (
         <p className="sub" style={{ color: "var(--muted)", marginBottom: "var(--s3)" }}>
-          Nenhum destinatário configurado. Sem destinatário, a Agenda não envia avisos.
+          Nenhum destinatário configurado.
         </p>
       )}
 

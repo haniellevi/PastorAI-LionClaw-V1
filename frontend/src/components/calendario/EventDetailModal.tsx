@@ -184,8 +184,8 @@ export function EventDetailModal({
 
         {!canManage && event.status === "a_confirmar" ? (
           <p className="sub" style={{ margin: 0 }}>
-            Este evento ainda será confirmado pela liderança. Você será avisado
-            quando estiver definido.
+            Este evento ainda será confirmado pela liderança. O sistema ainda não avisa
+            quando isso acontece: acompanhe por aqui, na Agenda.
           </p>
         ) : null}
       </div>

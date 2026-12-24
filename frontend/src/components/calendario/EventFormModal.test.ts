@@ -45,10 +45,12 @@ function render(busy: boolean, event?: EventItem) {
   });
 }
 
-function setValue(element: HTMLInputElement | HTMLSelectElement, value: string) {
+function setValue(element: HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement, value: string) {
   const prototype = element instanceof HTMLSelectElement
     ? HTMLSelectElement.prototype
-    : HTMLInputElement.prototype;
+    : element instanceof HTMLTextAreaElement
+      ? HTMLTextAreaElement.prototype
+      : HTMLInputElement.prototype;
   const setter = Object.getOwnPropertyDescriptor(prototype, "value")?.set;
   act(() => {
     setter?.call(element, value);
@@ -179,5 +181,61 @@ describe("EventFormModal — migração DsDialog", () => {
     expect(container.querySelector('input[type="checkbox"]')?.getAttribute("aria-invalid"))
       .toBe("true");
     expect(onSubmit).not.toHaveBeenCalled();
+  });
+});
+
+describe("EventFormModal — o que o servidor ainda não faz", () => {
+  const salvo: EventItem = {
+    id: "ev-1",
+    titulo: "Culto de domingo",
+    data: "2026-11-01",
+    hora: "18:00",
+    descricao: "Traga a família",
+    googleEventId: null,
+    sincronizado: false,
+  };
+
+  it("diz que o lembrete ainda não é enviado nem guardado, com os campos à mostra", () => {
+    render(false);
+    const janela = container.querySelector<HTMLSelectElement>('select[id$="-reminder-window"]');
+    const grupo = container.querySelector("fieldset");
+    const ajuda = (el: Element | null | undefined) =>
+      container.querySelector("#" + el?.getAttribute("aria-describedby"))?.textContent;
+
+    expect(ajuda(janela)).toBe(
+      "O lembrete ainda não é enviado, e o que você escolher aqui não fica guardado.",
+    );
+    expect(ajuda(grupo)).toBe("Vale para o lembrete acima, que ainda não é enviado.");
+    expect(grupo?.querySelectorAll('input[type="checkbox"]')).toHaveLength(4);
+  });
+
+  it("apagar a descrição de um evento salvo manda o texto vazio, que o servidor aceita", () => {
+    render(false, salvo);
+    setValue(container.querySelector("textarea")!, "");
+    submitForm();
+    expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ hora: "18:00", descricao: "" }));
+  });
+
+  it("apagar a hora de um evento salvo avisa no campo em vez de fingir que salvou", () => {
+    render(false, salvo);
+    const hora = container.querySelector<HTMLInputElement>('input[type="time"]')!;
+    setValue(hora, "");
+    submitForm();
+
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(hora.getAttribute("aria-invalid")).toBe("true");
+    expect(document.getElementById(hora.getAttribute("aria-describedby")!)?.textContent).toBe(
+      "Ainda não dá para apagar a hora de um evento já salvo. Informe a hora para salvar.",
+    );
+
+    setValue(hora, "19:30");
+    submitForm();
+    expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ hora: "19:30" }));
+  });
+
+  it("evento que nunca teve hora continua salvando sem hora", () => {
+    render(false, { ...salvo, hora: null, descricao: null });
+    submitForm();
+    expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ hora: null }));
   });
 });

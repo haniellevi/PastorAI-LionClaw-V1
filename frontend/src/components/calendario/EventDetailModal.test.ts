@@ -43,11 +43,11 @@ const onEdit = vi.fn();
 const onDelete = vi.fn();
 const onConfirm = vi.fn();
 
-function render(canManage: boolean, busy = false) {
+function render(canManage: boolean, busy = false, patch: Partial<EventItem> = {}) {
   act(() => {
     root.render(
       h(EventDetailModal, {
-        event,
+        event: { ...event, ...patch },
         canManage,
         busy,
         error: null,
@@ -101,6 +101,14 @@ describe("EventDetailModal — migração DsDialog", () => {
   it("canManage=false: sem rodapé de ações", () => {
     render(false);
     expect(container.querySelector(".ds-dialog-foot")).toBeNull();
+  });
+
+  it("evento a confirmar não promete aviso a quem só consulta a Agenda", () => {
+    render(false, false, { status: "a_confirmar" });
+    expect(container.textContent).toContain(
+      "Este evento ainda será confirmado pela liderança. O sistema ainda não avisa quando isso acontece: acompanhe por aqui, na Agenda.",
+    );
+    expect(container.textContent).not.toContain("Você será avisado");
   });
 
   it("canManage=true: rodapé com Editar/Excluir", () => {
