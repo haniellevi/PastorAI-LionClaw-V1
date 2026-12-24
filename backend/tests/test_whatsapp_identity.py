@@ -24,7 +24,7 @@ _P_LIDER = uuid.UUID("00000000-0000-0000-0000-0000000000d2")
 _P_MEMBRO = uuid.UUID("00000000-0000-0000-0000-0000000000d3")
 _P_CONTATO = uuid.UUID("00000000-0000-0000-0000-0000000000d4")
 
-_NUMERO = "558994315927"  # forma WhatsApp (com 55, sem 9º dígito local)
+_NUMERO = "552099990000"  # forma WhatsApp (com 55, sem 9º dígito local)
 
 
 def _eq_predicates(statement) -> dict[str, str]:
@@ -89,7 +89,7 @@ class _Session:
         return _Result()
 
 
-def _pessoa(pessoa_id, *, tipo="contato", telefone="558994315927", igreja=_IGREJA):
+def _pessoa(pessoa_id, *, tipo="contato", telefone="552099990000", igreja=_IGREJA):
     return SimpleNamespace(
         id=pessoa_id, igreja_id=igreja, nome="Fulano", tipo=tipo, telefone=telefone
     )
@@ -148,7 +148,7 @@ def test_numero_de_linha_diferente_nao_casa() -> None:
 def test_casa_apesar_de_mais_55_e_nono_digito() -> None:
     # Pessoa cadastrada com máscara/9º dígito; número conectado na forma WhatsApp.
     session = _Session(
-        pessoas=[_pessoa(_P_PASTOR, tipo="pastor", telefone="+55 (89) 99431-5927")]
+        pessoas=[_pessoa(_P_PASTOR, tipo="pastor", telefone="+55 (20) 99999-0000")]
     )
     conflitos = find_ministerial_conflicts(session, igreja_id=_IGREJA, numero=_NUMERO)
     assert len(conflitos) == 1

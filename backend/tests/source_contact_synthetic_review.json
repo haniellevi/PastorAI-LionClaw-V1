@@ -31,17 +31,13 @@
       "contact_set_sha256": "47be2d67b342370ef2518e2851c8b39f803b7d2010321afd7423e21cf9a56b22",
       "occurrences": 6
     },
-    "backend/tests/test_backfill_whatsapp_numero_tipo.py": {
-      "contact_set_sha256": "d0e4e26af530245e36669e338a66a79bf2bb34170af1fe111305ac3505980d92",
-      "occurrences": 3
-    },
     "backend/tests/test_billing_complimentary_concurrency.py": {
       "contact_set_sha256": "eb142a1617cc1a849de0036c9509fe75d20db43cf2b8971286d112ce5c9f7d11",
       "occurrences": 1
     },
     "backend/tests/test_broadcast_delivery.py": {
-      "contact_set_sha256": "0ea27e355d203870f4d5100cdedf3e8ddbfe1164048813ebfbc9146c64161091",
-      "occurrences": 11
+      "contact_set_sha256": "1e0067ca7b7e78528f583f93f59ff2b6bf4d5ca50812b4906c0287a332732680",
+      "occurrences": 5
     },
     "backend/tests/test_calendar_oauth.py": {
       "contact_set_sha256": "1c77080dda0a7a7097293700a01ab8c7763d8d411c963c458614fe27c790e4fd",
@@ -86,10 +82,6 @@
     "backend/tests/test_cells_scope.py": {
       "contact_set_sha256": "46e874905cded0657dcabbcfcc799963b4aa08b3b384af1b37c62e24d58f2bf8",
       "occurrences": 1
-    },
-    "backend/tests/test_celula_membro_service.py": {
-      "contact_set_sha256": "0f80d5405105d5ce54b442828e48ab75cd5b7d771baeaafadc378df668d3a41e",
-      "occurrences": 5
     },
     "backend/tests/test_contacts_dedup_tenant.py": {
       "contact_set_sha256": "4aef458ae6abb8d761195486c91b0d56d2e5e6c04749fb0d76ec2ec0de4b9806",
@@ -136,8 +128,8 @@
       "occurrences": 1
     },
     "backend/tests/test_domain_logic.py": {
-      "contact_set_sha256": "97a03ac26c9a26c58f960b7e6e2b8ab1748a51ee54454048e26e166257df2e2d",
-      "occurrences": 4
+      "contact_set_sha256": "34faf19ca0ee2c7d8f454fd883358aee8965f11c01a1108fa1a2677f1562969c",
+      "occurrences": 1
     },
     "backend/tests/test_event_notify_evt7.py": {
       "contact_set_sha256": "8ab71fdcf07272cc91f745d1ebdc52c65945cdefedf71ac4ae5dd0fd5aa6d2b3",
@@ -176,8 +168,8 @@
       "occurrences": 1
     },
     "backend/tests/test_pessoa_offboarding_service.py": {
-      "contact_set_sha256": "916c214b689772f75c40ebcedfb4dd9fdefb0b579cf3c38cdc2aa0b7b268848f",
-      "occurrences": 14
+      "contact_set_sha256": "f075bee5fc7c27fbd1929c67841c5cc67c55259a4621672e7f59bd73d2481910",
+      "occurrences": 12
     },
     "backend/tests/test_pessoa_telefone_unique_concurrency.py": {
       "contact_set_sha256": "f497c063f477116a18612a0a794d7724451257aba42fd3336ee7efa2a0e226ee",
@@ -251,17 +243,13 @@
       "contact_set_sha256": "623b324d861de2b5e18b3b6cccf32ba01fd09a23606f8b1044168b9f00f5a29f",
       "occurrences": 1
     },
-    "backend/tests/test_whatsapp_identity.py": {
-      "contact_set_sha256": "6d2352601a7e658fccbd822ed54818ca875f9203c76c2f4cf599bc0ce59baf90",
-      "occurrences": 3
-    },
     "backend/tests/test_whatsapp_routers.py": {
-      "contact_set_sha256": "e1586733bf4dfb7d2b78354cf69bcc864c50689facfa364b9539fb7d1a899b22",
-      "occurrences": 19
+      "contact_set_sha256": "51b856eb12f1ab5a8cdae1cecc959cab9530cf98956f8b021b7e31883e1381ea",
+      "occurrences": 11
     },
     "backend/tests/test_whatsapp_worker.py": {
-      "contact_set_sha256": "a09050fbc1ff127caca4f3e4a9a0d4f2bfe582e936533bf6319af53aa7be4a5d",
-      "occurrences": 34
+      "contact_set_sha256": "c16fc6376150a8efd384bf7d6809c03e3aab88edb9ac2213014ff555f1d75a4d",
+      "occurrences": 22
     },
     "backend/tests/test_work_queue_assign.py": {
       "contact_set_sha256": "6b4612cf9f417ad033af1d97c6592f52a9198098117e9d340849435cb16eafc9",
