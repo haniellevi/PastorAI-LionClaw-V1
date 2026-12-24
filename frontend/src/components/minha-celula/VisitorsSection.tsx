@@ -39,11 +39,23 @@ export function VisitorsSection({
   onChanged: () => void;
 }) {
   const [person, setPerson] = useState<VisitPerson | null>(null);
-  const loadPeople = useCallback((q: string, page: number, signal: AbortSignal) => lookupVisitorPeople(token,reuniaoId,{q,page,signal}),[token,reuniaoId]);
+  // O servidor pode ainda não ter a busca de pessoas da visita. Sem ela, o
+  // registro segue só pelo nome, que ele já aceita.
+  const [searchMissing, setSearchMissing] = useState(false);
+  const loadPeople = useCallback(async (q: string, page: number, signal: AbortSignal) => {
+    try {
+      return await lookupVisitorPeople(token,reuniaoId,{q,page,signal});
+    } catch (err) {
+      if (!signal.aborted && err instanceof ApiError && err.status === 404) setSearchMissing(true);
+      throw err;
+    }
+  },[token,reuniaoId]);
   const [expectedPeople, setExpectedPeople] = useState<Record<string, VisitPerson | null>>({});
-  const [mode, setMode] = useState("person");
+  const [chosenMode, setMode] = useState("person");
+  const mode = searchMissing ? "name" : chosenMode;
   const [name, setName] = useState("");
   useEffect(() => {
+    setSearchMissing(false);
     setPerson(null);
     setExpectedPeople({});
     setName("");
@@ -138,10 +150,10 @@ export function VisitorsSection({
                 </div>
                 {!locked ? (
                   <div>
-                    <PaginatedLookup<VisitPerson> loadPage={loadPeople} selected={expectedPeople[e.id] ?? null}
+                    {searchMissing ? null : <PaginatedLookup<VisitPerson> loadPage={loadPeople} selected={expectedPeople[e.id] ?? null}
                       onSelect={p => setExpectedPeople(prev => ({...prev, [e.id]: p}))}
                       label={`Pessoa para ${e.nome_visitante} (opcional)`} inputId={`visit-expected-${e.id}`}
-                      getLabel={p=>p.nome} getDescription={p=>p.telefone} disabled={busy || pendingId !== null} allowClear />
+                      getLabel={p=>p.nome} getDescription={p=>p.telefone} disabled={busy || pendingId !== null} allowClear />}
                     <DsButton
                       variant="secondary"
                       onClick={() => void confirmExpected(e)}
@@ -193,11 +205,11 @@ export function VisitorsSection({
             }}
           >
             <div className="subhead">Registrar visitante presente</div>
-            <fieldset disabled={busy || pendingId !== null}>
+            {searchMissing ? <p className="muted-note">Visitante novo: fica registrado só pelo nome e não muda a etapa.</p> : <fieldset disabled={busy || pendingId !== null}>
               <legend>Como registrar</legend>
               <label><input type="radio" name={`visit-mode-${reuniaoId}`} value="person" checked={mode === "person"} onChange={() => setMode("person")} /> Pessoa já cadastrada</label>
               <label><input type="radio" name={`visit-mode-${reuniaoId}`} value="name" checked={mode === "name"} onChange={() => setMode("name")} /> Visitante novo (só nome, não muda a etapa)</label>
-            </fieldset>
+            </fieldset>}
             {mode === "person" ? <>
               <PaginatedLookup<VisitPerson> loadPage={loadPeople} selected={person} onSelect={setPerson}
                 label="Buscar pessoa por nome ou telefone (mínimo 3 caracteres)" inputId={`visit-person-${reuniaoId}`}

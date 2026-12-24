@@ -7,6 +7,7 @@ vi.mock('@/lib/cell-meetings-api', async importOriginal => ({
   ...await importOriginal<typeof import('@/lib/cell-meetings-api')>(), ...api,
 }));
 const {VisitorsSection} = await import('./VisitorsSection');
+const {ApiError} = await import('@/lib/dashboard-api');
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 let root: Root, container: HTMLDivElement;
 beforeEach(() => {
@@ -68,4 +69,29 @@ it('registers a new visitor by name and observation without a Person ID', async 
   expect(api.registerVisitor).toHaveBeenCalledWith('synthetic','meeting',{
     nome_visitante:'Nova Sintética',observacao:'Primeira visita',
   });
+});
+it('sem a busca no servidor, abre em Visitante novo, só com o nome e sem erro', async () => {
+  api.lookupVisitorPeople.mockRejectedValue(new ApiError(404,'Não foi possível buscar as pessoas desta visita.'));
+  await renderSection();
+  expect(container.querySelector('[role="alert"]')).toBeNull();
+  expect(container.querySelector('input[type="search"]')).toBeNull();
+  expect(container.querySelector('input[type="radio"]')).toBeNull();
+  expect(container.textContent).toContain('Visitante novo');
+  expect(container.textContent).not.toContain('Pessoa já cadastrada');
+  await fill(container.querySelector('input[id="vis-name-meeting"]')!,'Nova Sintética');
+  await act(async () => container.querySelector('form')!.dispatchEvent(new Event('submit',{bubbles:true,cancelable:true})));
+  expect(api.registerVisitor).toHaveBeenCalledWith('synthetic','meeting',{nome_visitante:'Nova Sintética',observacao:null});
+});
+it('sem a busca no servidor, o visitante esperado ainda pode ser confirmado pelo nome', async () => {
+  api.lookupVisitorPeople.mockRejectedValue(new ApiError(404,'Não foi possível buscar as pessoas desta visita.'));
+  await renderSection();
+  const confirm = Array.from(container.querySelectorAll('button')).find(b=>b.textContent?.includes('Confirmar Maria Sintética só pelo nome'))!;
+  await act(async () => confirm.click());
+  expect(api.registerVisitor).toHaveBeenCalledWith('synthetic','meeting',{nome_visitante:'Maria Sintética',expectativa_id:'exp'});
+});
+it('outra falha na busca continua com o erro e o tentar novamente', async () => {
+  api.lookupVisitorPeople.mockRejectedValue(new ApiError(500,'Não foi possível buscar as pessoas desta visita.'));
+  await renderSection();
+  expect(container.querySelector('[role="alert"]')?.textContent).toContain('Tentar novamente');
+  expect(container.textContent).toContain('Pessoa já cadastrada');
 });
