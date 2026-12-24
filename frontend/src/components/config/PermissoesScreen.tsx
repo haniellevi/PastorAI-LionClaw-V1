@@ -119,6 +119,7 @@ function isScreenLocked(role: Exclude<Role, "admin">, screen: string): boolean {
 }
 
 const INBOX_LOCK_TEXT = "Restrito aos papéis de atendimento";
+const UNSAVED_QUESTION = "Há permissões não salvas. Descartar alterações e sair desta tela?";
 
 export function PermissoesScreen() {
   const { token, expireSession } = useAuth();
@@ -212,11 +213,14 @@ export function PermissoesScreen() {
     const currentIndex = getHashRouteHistoryIndex();
     let acceptedUrl: string | null = null;
     let restoring = false;
+    let leaving = false;
     const onLeave = (event: BeforeUnloadEvent) => {
       event.preventDefault();
       event.returnValue = "";
     };
     const onRouteLeave = (event: Event): boolean => {
+      if (leaving) return true;
+      if (event.type === "logout") return (leaving = window.confirm(UNSAVED_QUESTION));
       const destination = window.location.href;
       if (restoring) {
         event.stopImmediatePropagation();
@@ -228,7 +232,7 @@ export function PermissoesScreen() {
         acceptedUrl = null;
         return true;
       }
-      if (window.confirm("Há permissões não salvas. Descartar alterações e sair desta tela?")) {
+      if (window.confirm(UNSAVED_QUESTION)) {
         if (event.type === "popstate") acceptedUrl = destination;
         return true;
       }
