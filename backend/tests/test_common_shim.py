@@ -13,9 +13,10 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 import pytest
+from sqlalchemy.exc import DBAPIError
 
 from app.db.tenant_session import TENANT_IGREJA_KEY, TenantScopeError
-from app.routers._common import ensure_tenant_context
+from app.routers._common import choque_vira_aviso, ensure_tenant_context
 
 IGREJA_A = "0a0a0a0a-0000-0000-0000-00000000000a"
 IGREJA_B = "0b0b0b0b-0000-0000-0000-00000000000b"
@@ -57,3 +58,17 @@ def test_shim_raises_when_marked_other_tenant() -> None:
 
     with pytest.raises(TenantScopeError):
         ensure_tenant_context(session, _user(IGREJA_A))
+
+
+@pytest.mark.parametrize("pgcode", ["55P03", "23505", None])
+def test_so_o_choque_de_travas_vira_aviso(pgcode) -> None:
+    """Outro erro do banco continua subindo; o 40P01 é provado em PostgreSQL real."""
+    erro = DBAPIError(None, None, type("ErroDoBanco", (Exception,), {"pgcode": pgcode})())
+
+    @choque_vira_aviso
+    def rota() -> None:
+        raise erro
+
+    with pytest.raises(DBAPIError) as subiu:
+        rota()
+    assert subiu.value is erro

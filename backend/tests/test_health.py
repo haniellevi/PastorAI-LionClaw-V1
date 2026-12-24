@@ -63,6 +63,33 @@ def test_unhandled_500_keeps_observability_headers() -> None:
     assert response.headers["server-timing"].startswith("app;dur=")
 
 
+def test_erro_500_chega_ao_painel_como_as_outras_respostas() -> None:
+    """Sem os cabeçalhos de CORS o navegador esconde o erro e o painel culpa a internet."""
+    from app.config import get_settings
+    from app.main import create_app
+
+    local_app = create_app()
+
+    @local_app.get("/_test/unhandled-error")
+    def _boom() -> None:
+        raise RuntimeError("test failure")
+
+    client = TestClient(local_app, raise_server_exceptions=False)
+
+    def cors(rota: str, **pedido) -> dict[str, str]:
+        resposta = client.get(rota, headers=pedido)
+        assert resposta.status_code == (500 if "error" in rota else 200)
+        return {nome: valor for nome, valor in resposta.headers.items()
+                if nome == "vary" or nome.startswith("access-control-")}
+
+    for origem in get_settings().cors_origins:
+        no_erro = cors("/_test/unhandled-error", Origin=origem)
+        assert no_erro["access-control-allow-origin"] == origem
+        assert no_erro == cors("/health", Origin=origem)
+    assert cors("/_test/unhandled-error", Origin="https://outro.example.invalid") == {}
+    assert cors("/_test/unhandled-error") == {}
+
+
 def test_openapi_exposes_login_route(app) -> None:
     client = TestClient(app)
     schema = client.get("/openapi.json").json()

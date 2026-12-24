@@ -9,8 +9,8 @@ os entrega a ela.
   ``require_central`` da rota: usuário ``ativo`` com papel admin ou pastor.
 - Toda consulta filtra ``igreja_id`` do contexto autenticado (defesa em
   profundidade sobre a RLS); pessoa de outra igreja ou inexistente é o mesmo 404.
-- ``autor.nome`` vem da pessoa vinculada ao autor na mesma igreja; fica ``None``
-  se não puder ser resolvido.
+- ``autor.nome`` vem da pessoa vinculada ao autor na mesma igreja; sem pessoa
+  vinculada, é o nome da conta. Fica ``None`` se não puder ser resolvido.
 - Uma consulta de decisões que falhou (por exemplo, tabela ainda ausente no
   ambiente) ou um registro incompatível com o contrato vira 503, nunca lista
   vazia. Nenhum ``motivo`` é registrado em log nem vai para a mensagem de erro.
@@ -73,7 +73,8 @@ _SQL_PESSOA_TRAVADA = text("set local lock_timeout = '300ms'; " + _PESSOA + " fo
 
 _SQL_DECISOES = text(
     """select a.id, a.ordem, a.decisao, a.origem, a.motivo, a.autor_id,
-    ap.nome as autor_nome, a.criada_em, a.versao_regras, a.retifica_avaliacao_id
+    coalesce(ap.nome, u.nome) as autor_nome, a.criada_em, a.versao_regras,
+    a.retifica_avaliacao_id
     from enviar_avaliacoes a
     left join app_users u on u.igreja_id = a.igreja_id and u.id = a.autor_id
     left join pessoas ap on ap.igreja_id = u.igreja_id and ap.id = u.pessoa_id

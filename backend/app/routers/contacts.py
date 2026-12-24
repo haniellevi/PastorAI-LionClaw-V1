@@ -1169,8 +1169,9 @@ def archive_contact(
     Revalida o preflight DENTRO da transação travada (SEC-4B): qualquer
     bloqueador reverte e devolve 409 com a lista estruturada (mesmo formato do
     GET preflight). Pessoa já arquivada é idempotente (200, sem duplicar
-    efeito). Única mutação em cascata: uma consolidação individual aberta da
-    própria pessoa é encerrada como "abandonada" na mesma transação.
+    efeito). Únicas mutações em cascata, na mesma transação: uma consolidação
+    individual aberta da própria pessoa é encerrada como "abandonada", e as
+    pendências da fila que nasceram da consolidação dela são resolvidas.
     """
     pessoa = _get_pessoa_or_404(db, pessoa_id)
     pessoa, ja_arquivada = pessoa_offboarding_service.archive_pessoa(

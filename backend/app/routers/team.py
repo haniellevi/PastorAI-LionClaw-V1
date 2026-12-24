@@ -3,6 +3,7 @@
 Endpoints (RF-40 / RF-04 / F3):
   - POST   /team/invite           create a convidado app_user + Brevo activation
   - PUT    /team/{usuarioId}/roles  edit accumulated roles (union)
+  - PUT    /team/{usuarioId}/pessoa  link, swap or unlink the account's Pessoa
   - DELETE /team/{usuarioId}      revoke access (soft: status -> 'revogado')
 
 A duplicate e-mail anywhere in the platform is rejected (409), matching Clerk's
@@ -16,10 +17,12 @@ from __future__ import annotations
 
 import logging
 import uuid
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, or_, select, text
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session, joinedload
 
 from app.config import get_settings
@@ -34,10 +37,10 @@ from app.deps import (
 )
 from app.domain.conversations import INBOX_ROLES, can_access_inbox
 from app.domain.work_queue import TIPO_RESOLVER_ROLES, resolvable_tipos
-from app.routers._common import Page, PaginationParams
+from app.routers._common import Page, PaginationParams, choque_vira_aviso
 from app.services.brevo import BrevoClient, BrevoError, get_brevo_client
 from app.services.clerk import ClerkClient, get_clerk_client
-from app.services.cell_leadership import resolve_effective_access
+from app.services.cell_leadership import resolve_effective_access, sync_role_after_activation
 from app.services.frontend_auth_links import build_frontend_auth_link
 from app.services.invite_identity import (
     assert_invite_email_available,
@@ -62,6 +65,12 @@ VALID_ROLES = {
 # Papel atribuído automaticamente a quem é convidado: convites não escolhem
 # papéis — somente pessoas já cadastradas têm os papéis editados (delta-049).
 MEMBRO_ROLE = "membro"
+
+# Papéis de coordenação do Enviar: os que têm acesso padrão à tela, mais
+# lider_consol, explicitamente incluído no pré-requisito de vínculo.
+ENVIAR_COORDINATION_ROLES = frozenset({
+    "admin", "pastor", "lider_consol", "lider_g12", "lider_celula", "lider_mult",
+})
 
 
 class InviteRequest(BaseModel):
@@ -146,6 +155,18 @@ class TeamMemberOut(BaseModel):
     pessoaId: str | None = None  # noqa: N815 - liga ao registro de Pessoa
 
 
+class TeamListMemberOut(TeamMemberOut):
+    """Status do vínculo exposto somente ao admin na lista de equipe."""
+
+    pessoaVinculo: Literal["ativa", "sem_vinculo", "pessoa_inativa"] | None = None  # noqa: N815
+
+
+class TeamListOut(Page[TeamListMemberOut]):
+    """Lista de equipe com resumo administrativo opcional."""
+
+    sem_pessoa_ativa_coordenacao: int | None = None
+
+
 class TeamLookupOut(TeamMemberOut):
     """Minimal assignment-picker projection with server-derived capabilities."""
 
@@ -190,16 +211,79 @@ def _active_admin_user_ids(db: Session, igreja_id: uuid.UUID) -> set[uuid.UUID]:
     return set(rows)
 
 
+def _pessoa_ativa_para_vinculo(pessoa: Pessoa | None) -> bool:
+    """Repete a regra de elegibilidade do vínculo administrativo."""
+
+    return pessoa is not None and pessoa.arquivada_em is None and not pessoa.sem_interesse
+
+
+def _convite_pendente(conta: AppUser) -> bool:
+    """Convite ainda não ativado: ninguém entrou no painel com esta conta."""
+
+    return conta.status == "convidado" and conta.clerk_user_id is None
+
+
+def _pessoa_ativa_query_conditions(pessoa_model=Pessoa):
+    """Predicados SQL equivalentes a ``_pessoa_ativa_para_vinculo``."""
+
+    return (pessoa_model.arquivada_em.is_(None), pessoa_model.sem_interesse.is_(False))
+
+
+def _pessoas_ativas_para_vinculo(
+    db: Session, igreja_id: uuid.UUID, pessoa_ids: set[uuid.UUID]
+) -> set[uuid.UUID]:
+    if not pessoa_ids:
+        return set()
+    pessoas = db.scalars(
+        select(Pessoa).where(
+            Pessoa.igreja_id == igreja_id,
+            Pessoa.id.in_(pessoa_ids),
+        )
+    ).all()
+    return {pessoa.id for pessoa in pessoas if _pessoa_ativa_para_vinculo(pessoa)}
+
+
+def _count_coordenacao_sem_pessoa_ativa(db: Session, igreja_id: uuid.UUID) -> int:
+    pessoa_ativa = (
+        select(Pessoa.id)
+        .where(
+            Pessoa.igreja_id == AppUser.igreja_id,
+            Pessoa.id == AppUser.pessoa_id,
+            *_pessoa_ativa_query_conditions(),
+        )
+        .correlate(AppUser)
+        .exists()
+    )
+    coordination_user_ids = select(UserRole.user_id).where(
+        UserRole.igreja_id == igreja_id,
+        UserRole.papel.in_(tuple(sorted(ENVIAR_COORDINATION_ROLES))),
+    )
+    count = db.scalar(
+        select(func.count(AppUser.id)).where(
+            AppUser.igreja_id == igreja_id,
+            or_(AppUser.status.is_(None), AppUser.status == "ativo"),
+            AppUser.id.in_(coordination_user_ids),
+            or_(AppUser.pessoa_id.is_(None), ~pessoa_ativa),
+        )
+    )
+    return int(count or 0)
+
+
 def _lock_target_identity(
     db: Session, *, igreja_id: uuid.UUID, app_user: AppUser
 ) -> AppUser:
-    """Serializa gestão de acesso/papéis com atribuição de liderança.
+    """Serializa gestão de acesso/papéis com a ficha e a liderança da pessoa.
 
-    O caller já deve ter travado a Igreja. A ordem comum das mutações
-    administrativas é Igreja -> Pessoa -> AppUser -> UserRole. Dentro da
-    identidade, Pessoa -> AppUser também coincide com ``cell_leadership``.
-    Assim revoke/roles não podem observar "sem liderança" e commitar depois que
-    outra transação criou uma célula ativa para a mesma pessoa.
+    Ordem: Pessoa -> Igreja -> AppUser -> UserRole. Toda gravação em ``pessoas``
+    trava a Pessoa e, pelo gatilho de cobrança, a Igreja; na ordem contrária as
+    duas telas esperavam uma pela outra e o PostgreSQL derrubava uma delas.
+    Pessoa -> AppUser também coincide com ``cell_leadership``: revoke/roles não
+    podem observar "sem liderança" e commitar depois que outra transação criou
+    uma célula ativa para a mesma pessoa.
+
+    O caller já segura a Igreja com ``share=True``. Isso faz a exclusão da igreja,
+    que trava Igreja -> Pessoa, esperar antes da primeira Pessoa. As travas são
+    NO KEY para conviver com a chave estrangeira de quem grava outra ficha.
     """
 
     pessoa_id = getattr(app_user, "pessoa_id", None)
@@ -207,33 +291,46 @@ def _lock_target_identity(
         pessoa_exists = db.execute(
             select(Pessoa.id)
             .where(Pessoa.id == pessoa_id, Pessoa.igreja_id == igreja_id)
-            .with_for_update()
+            .with_for_update(key_share=True)
         ).scalar_one_or_none()
         if pessoa_exists is None:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail="O acesso possui um vínculo de pessoa inconsistente",
             )
+    _lock_admin_floor(db, igreja_id)
     locked = db.execute(
         select(AppUser)
         .where(AppUser.id == app_user.id, AppUser.igreja_id == igreja_id)
-        .with_for_update(of=AppUser)
+        .with_for_update(of=AppUser, key_share=True)
         .execution_options(populate_existing=True)
     ).scalar_one_or_none()
     if locked is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="Usuário não encontrado"
         )
+    if getattr(locked, "pessoa_id", None) != pessoa_id:
+        # O vínculo mudou antes das travas: a Pessoa travada não é mais a da conta.
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Outra alteração estava em andamento. Tente de novo.",
+        )
     return locked
 
 
-def _lock_admin_floor(db: Session, igreja_id: uuid.UUID) -> None:
-    """Serializa por igreja antes de recontar e reduzir administradores."""
+def _lock_admin_floor(
+    db: Session, igreja_id: uuid.UUID, *, share: bool = False
+) -> None:
+    """Serializa por igreja antes de recontar e reduzir administradores.
+
+    ``share`` só faz esperar quem trava a Igreja inteira (checkout, painel master
+    e exclusão); as fichas e outras gestões de acesso seguem.
+    """
 
     locked = db.execute(
         select(Igreja.id)
         .where(Igreja.id == igreja_id)
-        .with_for_update()
+        .with_for_update(read=share, key_share=True)
     ).scalar_one_or_none()
     if locked is None:
         raise HTTPException(
@@ -242,14 +339,18 @@ def _lock_admin_floor(db: Session, igreja_id: uuid.UUID) -> None:
         )
 
 
-@router.get("", response_model=Page[TeamMemberOut])
+@router.get(
+    "",
+    response_model=TeamListOut,
+    response_model_exclude_unset=True,
+)
 def list_members(
     pagination: PaginationParams = Depends(),
     db: Session = Depends(get_db),
     current_user: CurrentUser = Depends(
         require_role(["admin", "pastor", "lider_g12"])
     ),
-) -> Page[TeamMemberOut]:
+) -> TeamListOut:
     """List tenant members with e-mail and accumulated roles (F3).
 
     Restrita a quem enxerga a tela Equipe (admin/pastor/lider_g12): a resposta
@@ -257,6 +358,7 @@ def list_members(
     sem e-mail) para resolver nomes — não este endpoint. Paginado (RNF-09).
     """
 
+    igreja_id = uuid.UUID(current_user.igreja_id)
     total = db.execute(
         select(func.count()).select_from(AppUser)
     ).scalar_one()
@@ -274,22 +376,43 @@ def list_members(
     for user_id, papel in role_rows:
         roles_by_user.setdefault(user_id, []).append(papel)
 
-    return Page[TeamMemberOut](
-        items=[
-            TeamMemberOut(
-                usuarioId=str(u.id),
-                nome=u.nome,
-                email=u.email,
-                status=u.status,
-                papeis=sorted(roles_by_user.get(u.id, [])),
-                pessoaId=str(u.pessoa_id) if u.pessoa_id else None,
+    is_admin = ADMIN_ROLE in current_user.roles
+    active_pessoa_ids: set[uuid.UUID] = set()
+    missing_active_coordination = 0
+    if is_admin:
+        page_pessoa_ids = {u.pessoa_id for u in users if u.pessoa_id is not None}
+        active_pessoa_ids = _pessoas_ativas_para_vinculo(db, igreja_id, page_pessoa_ids)
+        missing_active_coordination = _count_coordenacao_sem_pessoa_ativa(db, igreja_id)
+
+    items = []
+    for user in users:
+        item = dict(
+            usuarioId=str(user.id),
+            nome=user.nome,
+            email=user.email,
+            status=user.status,
+            papeis=sorted(roles_by_user.get(user.id, [])),
+            pessoaId=str(user.pessoa_id) if user.pessoa_id else None,
+        )
+        if is_admin:
+            item["pessoaVinculo"] = (
+                "sem_vinculo"
+                if user.pessoa_id is None
+                else "ativa"
+                if user.pessoa_id in active_pessoa_ids
+                else "pessoa_inativa"
             )
-            for u in users
-        ],
+        items.append(TeamListMemberOut(**item))
+
+    response = TeamListOut(
+        items=items,
         page=pagination.page,
         pageSize=pagination.page_size,
         total=int(total),
     )
+    if is_admin:
+        response.sem_pessoa_ativa_coordenacao = missing_active_coordination
+    return response
 
 
 @router.get("/lookup", response_model=Page[TeamLookupOut])
@@ -539,7 +662,156 @@ def invite_member(
     )
 
 
+class PessoaLinkRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    pessoaId: uuid.UUID | None  # noqa: N815 - null explícito para desvincular
+
+
+class PessoaLinkResponse(BaseModel):
+    usuarioId: str  # noqa: N815
+    pessoaId: str | None  # noqa: N815
+
+
+@router.put("/{usuario_id}/pessoa", response_model=PessoaLinkResponse)
+def link_pessoa(
+    usuario_id: uuid.UUID,
+    payload: PessoaLinkRequest,
+    db: Session = Depends(get_db),
+    current_user: CurrentUser = Depends(require_role(["admin"])),
+) -> PessoaLinkResponse:
+    """Liga a conta a uma Pessoa, troca ou desliga (``pessoaId`` nulo).
+
+    Repetir o pedido não grava nada. Acesso e papéis ficam como estão; só o derivado
+    ``lider_celula`` entra, quando a Pessoa nova já lidera célula ativa.
+    """
+    try:
+        _trocar_vinculo(db, current_user, usuario_id=usuario_id, nova=payload.pessoaId)
+        db.commit()
+    except DBAPIError as exc:
+        # Travas cruzadas com quem trava a conta antes da Pessoa (Enviar), ou outra
+        # conta ligada à Pessoa por quem não a trava: aí quem recusa é o índice único.
+        if getattr(exc.orig, "pgcode", None) not in ("40P01", "23505"):
+            raise
+        raise HTTPException(
+            status.HTTP_409_CONFLICT, "Outra alteração estava em andamento. Tente de novo."
+        ) from exc
+    return PessoaLinkResponse(
+        usuarioId=str(usuario_id),
+        pessoaId=str(payload.pessoaId) if payload.pessoaId else None,
+    )
+
+
+def _trocar_vinculo(
+    db: Session, current_user: CurrentUser, *, usuario_id: uuid.UUID, nova: uuid.UUID | None
+) -> None:
+    """Confere e grava o vínculo na ordem de travas de ``_lock_target_identity``.
+
+    A Pessoa nova é travada junto com a antiga, por id: duas trocas cruzadas fazem
+    fila em vez de uma esperar pela outra.
+    """
+    igreja_uuid = uuid.UUID(current_user.igreja_id)
+    _lock_admin_floor(db, igreja_uuid, share=True)
+    app_user = db.execute(
+        select(AppUser).where(
+            AppUser.id == usuario_id, AppUser.igreja_id == igreja_uuid
+        )
+    ).scalar_one_or_none()
+    if app_user is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Usuário não encontrado")
+    antiga = app_user.pessoa_id
+    pessoas = db.execute(
+        select(Pessoa)
+        .where(
+            Pessoa.igreja_id == igreja_uuid, Pessoa.id.in_({antiga, nova} - {None})
+        )
+        .order_by(Pessoa.id)
+        .with_for_update(key_share=True)
+        .execution_options(populate_existing=True)
+    ).scalars().all()
+    app_user = _lock_target_identity(db, igreja_id=igreja_uuid, app_user=app_user)
+
+    if nova is not None:
+        pessoa = next((p for p in pessoas if p.id == nova), None)
+        if pessoa is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "Pessoa não encontrada")
+        if not _pessoa_ativa_para_vinculo(pessoa):
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                "Selecione uma Pessoa ativa com interesse ministerial",
+            )
+        outra_conta = db.execute(
+            select(AppUser)
+            .where(
+                AppUser.igreja_id == igreja_uuid,
+                AppUser.pessoa_id == nova,
+                AppUser.id != usuario_id,
+            )
+            .limit(1)
+        ).scalar_one_or_none()
+        if outra_conta is not None:
+            # Só desvincular um convite deixaria valendo o link que já foi enviado.
+            passo = (
+                "É um convite ainda não ativado: revogue e depois desvincule."
+                if _convite_pendente(outra_conta)
+                else "Desvincule essa conta primeiro."
+            )
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                "Esta Pessoa já está vinculada a outra conta "
+                f"({outra_conta.email or outra_conta.nome}). {passo}",
+            )
+        if app_user.status == REVOKED_USER_STATUS:
+            passo = "desvincule a Pessoa e " if nova == antiga else ""
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                "Esta conta foi revogada e não pode ser ligada. "
+                f"Para dar acesso de novo, {passo}convide com outro e-mail.",
+            )
+    if nova == antiga:
+        return
+    if antiga is not None and app_user.status != REVOKED_USER_STATUS:
+        # Trocar ou desligar não contorna o bloqueio de revogar um líder. A conta já
+        # revogada não dá acesso, e a Pessoa precisa ficar livre para o convite certo.
+        lidera = db.execute(
+            select(Celula.id)
+            .where(
+                Celula.igreja_id == igreja_uuid,
+                Celula.lider_id == antiga,
+                Celula.ativo.is_(True),
+            )
+            .limit(1)
+        ).scalar_one_or_none()
+        if lidera is not None:
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                "Revogue o convite antes de desvincular a Pessoa"
+                if _convite_pendente(app_user)
+                else "Transfira ou encerre a liderança antes de alterar o vínculo",
+            )
+
+    app_user.pessoa_id = nova
+    sync_role_after_activation(db, app_user=app_user)
+    for operacao, pessoa_id in (("desvincular", antiga), ("vincular", nova)):
+        if pessoa_id is not None:
+            db.execute(
+                text(
+                    "insert into team_pessoa_eventos"
+                    "(igreja_id, actor_id, usuario_id, pessoa_id, operacao) "
+                    "values (:igreja, :ator, :usuario, :pessoa, :operacao)"
+                ),
+                {
+                    "igreja": igreja_uuid,
+                    "ator": uuid.UUID(current_user.app_user_id),
+                    "usuario": usuario_id,
+                    "pessoa": pessoa_id,
+                    "operacao": operacao,
+                },
+            )
+
+
 @router.put("/{usuario_id}/roles", response_model=RolesResponse)
+@choque_vira_aviso
 def update_roles(
     usuario_id: str,
     payload: RolesRequest,
@@ -564,10 +836,10 @@ def update_roles(
             status_code=status.HTTP_404_NOT_FOUND, detail="Usuário não encontrado"
         ) from exc
 
-    # Ordem global das mutações de admin/owner: Igreja -> identidade -> papel.
-    # Além de serializar o piso do último admin, a trava faz set_dono observar
-    # sempre a mesma versão das roles/status deste acesso.
-    _lock_admin_floor(db, igreja_uuid)
+    # Ordem das travas em _lock_target_identity. Além de serializar o piso do
+    # último admin, a da Igreja faz set_dono observar sempre a mesma versão das
+    # roles/status deste acesso.
+    _lock_admin_floor(db, igreja_uuid, share=True)
     app_user = db.execute(
         select(AppUser).where(
             AppUser.id == user_uuid, AppUser.igreja_id == igreja_uuid
@@ -697,7 +969,7 @@ def resend_invite(
             status_code=status.HTTP_404_NOT_FOUND, detail="Usuário não encontrado"
         )
 
-    if app_user.status != "convidado" or app_user.clerk_user_id is not None:
+    if not _convite_pendente(app_user):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="Somente convites pendentes podem ser reenviados",
@@ -722,6 +994,7 @@ def resend_invite(
 
 
 @router.delete("/{usuario_id}", response_model=RevokeResponse)
+@choque_vira_aviso
 def revoke_member(
     usuario_id: str,
     db: Session = Depends(get_db),
@@ -746,8 +1019,8 @@ def revoke_member(
             status_code=status.HTTP_404_NOT_FOUND, detail="Usuário não encontrado"
         ) from exc
 
-    # Mesma ordem de update_roles e platform_admin: Igreja -> identidade -> papel.
-    _lock_admin_floor(db, igreja_uuid)
+    # Mesma ordem de update_roles.
+    _lock_admin_floor(db, igreja_uuid, share=True)
     app_user = db.execute(
         select(AppUser).where(
             AppUser.id == user_uuid, AppUser.igreja_id == igreja_uuid
@@ -765,7 +1038,8 @@ def revoke_member(
     if app_user.status == REVOKED_USER_STATUS:
         return RevokeResponse(usuarioId=str(user_uuid), status=REVOKED_USER_STATUS)
 
-    if getattr(app_user, "pessoa_id", None) is not None:
+    # Cortar um convite pendente não tira o líder do painel.
+    if getattr(app_user, "pessoa_id", None) is not None and not _convite_pendente(app_user):
         leads_active = db.execute(
             select(Celula.id)
             .where(

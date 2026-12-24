@@ -1102,13 +1102,13 @@ def test_get_connection_fails_closed_on_ministerial_conflict(app) -> None:
         igreja_id="00000000-0000-0000-0000-000000000001",
         nome="Pastor Raniel",
         tipo="pastor",
-        telefone="+55 (89) 99431-5927",
+        telefone="+55 (20) 99999-0000",
     )
     session = _ConnSession(
         app_user=make_app_user(), roles=["admin"], conn=conn, pessoas=[pastor]
     )
     evo = _FakeEvoStatusDisconnect(
-        ConnectionResult(status="online", numero="558994315927")
+        ConnectionResult(status="online", numero="552099990000")
     )
     app.dependency_overrides[get_db] = lambda: session
     app.dependency_overrides[get_clerk_client] = lambda: FakeClerk()
@@ -1137,7 +1137,7 @@ def test_get_connection_no_conflict_keeps_normal_qr_flow(app) -> None:
         app_user=make_app_user(), roles=["admin"], conn=conn, pessoas=[]
     )
     evo = _FakeEvoStatusDisconnect(
-        ConnectionResult(status="online", numero="558994315927")
+        ConnectionResult(status="online", numero="552099990000")
     )
     app.dependency_overrides[get_db] = lambda: session
     app.dependency_overrides[get_clerk_client] = lambda: FakeClerk()
@@ -1146,7 +1146,7 @@ def test_get_connection_no_conflict_keeps_normal_qr_flow(app) -> None:
 
     resp = client.get("/whatsapp/connection", headers=_AUTH)
     assert resp.status_code == 200
-    assert conn.numero == "558994315927"  # persistido
+    assert conn.numero == "552099990000"  # persistido
     assert evo.disconnected == []  # nada desconectado
 
 
@@ -1234,7 +1234,7 @@ def test_post_connection_blocks_ministerial_conflict(app) -> None:
         igreja_id="00000000-0000-0000-0000-000000000001",
         nome="Pastor Raniel",
         tipo="pastor",
-        telefone="+55 (89) 99431-5927",
+        telefone="+55 (20) 99999-0000",
     )
     session = _ConnSession(
         app_user=make_app_user(), roles=["admin"], conn=conn, pessoas=[pastor]
@@ -1247,7 +1247,7 @@ def test_post_connection_blocks_ministerial_conflict(app) -> None:
 
     resp = client.post(
         "/whatsapp/connection",
-        json={"action": "connect", "numero": "558994315927"},
+        json={"action": "connect", "numero": "552099990000"},
         headers=_AUTH,
     )
     assert resp.status_code == 409
@@ -1278,12 +1278,12 @@ def test_post_connection_allows_when_no_conflict(app) -> None:
 
     resp = client.post(
         "/whatsapp/connection",
-        json={"action": "connect", "numero": "558994315927"},
+        json={"action": "connect", "numero": "552099990000"},
         headers=_AUTH,
     )
     assert resp.status_code == 200
     assert resp.json()["pairingCode"] == "ABCD"
-    assert evo.calls == [("reconnect", "igreja-x", "558994315927")]
+    assert evo.calls == [("reconnect", "igreja-x", "552099990000")]
 
 
 def test_get_connection_falls_back_when_evolution_down(app) -> None:

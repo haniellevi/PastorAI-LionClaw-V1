@@ -52,7 +52,7 @@ from app.domain.cell_requests import (
     referenced_pessoa_ids,
     validate_payload,
 )
-from app.routers._common import Page, PaginationParams
+from app.routers._common import Page, PaginationParams, choque_vira_aviso
 from app.services import cell_requests_service
 from app.services.celula_membro import assert_pessoas_nao_arquivadas
 
@@ -548,6 +548,7 @@ def cancel_cell_request(
     response_model=CellRequestOut,
     dependencies=[Depends(_require_requests_enabled)],
 )
+@choque_vira_aviso
 def approve_cell_request(
     request_id: str,
     body: ApproveRequest | None = None,

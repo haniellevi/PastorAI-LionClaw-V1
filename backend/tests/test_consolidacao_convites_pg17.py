@@ -36,6 +36,7 @@ from app.db.models import (
     Igreja,
     Pessoa,
     UserRole,
+    WorkQueueItem,
 )
 from app.db.session import get_db
 from app.deps import CurrentUser
@@ -124,6 +125,7 @@ _PLAIN_MODELS = (
     Conversation,
     Consolidacao,
     ConsolidacaoEtapa,
+    WorkQueueItem,
 )
 
 
@@ -198,6 +200,7 @@ def env(rls_database_url: str, monkeypatch) -> Iterator[SimpleNamespace]:
                 "consolidacoes",
                 "consolidacao_etapas",
                 "consolidacao_convites",
+                "work_queue_items",
             ):
                 conn.exec_driver_sql(f"ALTER TABLE {name} ENABLE ROW LEVEL SECURITY")
                 conn.exec_driver_sql(f"ALTER TABLE {name} FORCE ROW LEVEL SECURITY")

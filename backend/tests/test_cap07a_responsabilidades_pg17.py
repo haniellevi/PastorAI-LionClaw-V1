@@ -128,6 +128,13 @@ def _apply(libpq_url: str, name: str) -> None:
         assert migrate.main(argv) == 0
 
 
+def _apply_between(libpq_url: str) -> None:
+    """Completa a cadeia entre o alvo e o complemento, na ordem dos nomes."""
+    for name in migrate.migration_files():
+        if TARGET < name < COMPLEMENT:
+            _apply(libpq_url, name)
+
+
 @contextmanager
 def _disposable_database(rls_url: str, label: str) -> Iterator[tuple[Engine, str]]:
     name = f"cap07a_{label}_{uuid.uuid4().hex[:8]}"
@@ -205,6 +212,7 @@ def lab(rls_database_url: str, request) -> Iterator[dict]:  # noqa: F811
             with engine.connect() as conn:
                 assert conn.scalar(text("select count(*) from responsabilidades_setor")) == 0
             _seed(engine)
+        _apply_between(libpq)
         # O código candidato exige o complemento de retificação, aplicado sozinho, depois.
         _apply(libpq, COMPLEMENT)
         yield {"engine": engine, "libpq": libpq, "mode": request.param, "before": before}

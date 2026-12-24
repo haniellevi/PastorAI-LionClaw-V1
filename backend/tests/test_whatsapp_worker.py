@@ -647,13 +647,13 @@ def test_ingest_active_person_wins_over_archived_equivalent() -> None:
     archived = Pessoa(
         igreja_id=_IGREJA,
         nome="Cadastro arquivado",
-        telefone="+55 (89) 99431-5927",
+        telefone="+55 (20) 99999-0000",
         arquivada_em=object(),
     )
     active = Pessoa(
         igreja_id=_IGREJA,
         nome="Cadastro ativo",
-        telefone="89994315927",
+        telefone="20999990000",
         tipo="membro",
     )
     conversation = Conversation(
@@ -669,7 +669,7 @@ def test_ingest_active_person_wins_over_archived_equivalent() -> None:
         conversation=conversation,
     )
     payload = _parsed_payload("ACTIVE-WINS")
-    payload["data"]["key"]["remoteJid"] = "558994315927@s.whatsapp.net"
+    payload["data"]["key"]["remoteJid"] = "552099990000@s.whatsapp.net"
 
     outcome = ingest_message_event_ex(session, parse_message_event(payload))
 
@@ -683,7 +683,7 @@ def test_ingest_archived_equivalent_does_not_block_new_active_person() -> None:
     archived = Pessoa(
         igreja_id=_IGREJA,
         nome="Cadastro arquivado",
-        telefone="+55 (89) 99431-5927",
+        telefone="+55 (20) 99999-0000",
         arquivada_em=object(),
     )
     session = FakeIngestSession(
@@ -692,7 +692,7 @@ def test_ingest_archived_equivalent_does_not_block_new_active_person() -> None:
         conversation=None,
     )
     payload = _parsed_payload("ARCHIVED-ONLY")
-    payload["data"]["key"]["remoteJid"] = "558994315927@s.whatsapp.net"
+    payload["data"]["key"]["remoteJid"] = "552099990000@s.whatsapp.net"
 
     outcome = ingest_message_event_ex(session, parse_message_event(payload))
 
@@ -708,7 +708,7 @@ def test_ingest_reuses_active_person_across_country_code_and_ninth_digit() -> No
     active = Pessoa(
         igreja_id=_IGREJA,
         nome="Cadastro ativo",
-        telefone="+55 (89) 99431-5927",
+        telefone="+55 (20) 99999-0000",
         tipo="membro",
     )
     conversation = Conversation(
@@ -724,7 +724,7 @@ def test_ingest_reuses_active_person_across_country_code_and_ninth_digit() -> No
         conversation=conversation,
     )
     payload = _parsed_payload("PHONE-VARIANTS")
-    payload["data"]["key"]["remoteJid"] = "558994315927@s.whatsapp.net"
+    payload["data"]["key"]["remoteJid"] = "552099990000@s.whatsapp.net"
 
     outcome = ingest_message_event_ex(session, parse_message_event(payload))
 
@@ -738,13 +738,13 @@ def test_ingest_fails_closed_for_multiple_active_equivalent_people() -> None:
     first = Pessoa(
         igreja_id=_IGREJA,
         nome="Primeiro cadastro",
-        telefone="+55 (89) 99431-5927",
+        telefone="+55 (20) 99999-0000",
         tipo="membro",
     )
     second = Pessoa(
         igreja_id=_IGREJA,
         nome="Segundo cadastro",
-        telefone="558994315927",
+        telefone="552099990000",
         tipo="pastor",
     )
     session = FakeIngestSession(
@@ -753,7 +753,7 @@ def test_ingest_fails_closed_for_multiple_active_equivalent_people() -> None:
         conversation=None,
     )
     payload = _parsed_payload("AMBIGUOUS-DIRECT")
-    payload["data"]["key"]["remoteJid"] = "558994315927@s.whatsapp.net"
+    payload["data"]["key"]["remoteJid"] = "552099990000@s.whatsapp.net"
 
     with pytest.raises(AmbiguousPessoaIdentity):
         ingest_message_event_ex(session, parse_message_event(payload))
@@ -1893,13 +1893,13 @@ def test_ambiguous_identity_never_runs_agent_and_remains_recoverable(
     first = Pessoa(
         igreja_id=_IGREJA,
         nome="Primeiro cadastro",
-        telefone="+55 (89) 99431-5927",
+        telefone="+55 (20) 99999-0000",
         tipo="membro",
     )
     second = Pessoa(
         igreja_id=_IGREJA,
         nome="Segundo cadastro",
-        telefone="558994315927",
+        telefone="552099990000",
         tipo="pastor",
     )
     sessions: list[FakeIngestSession] = []
@@ -1915,7 +1915,7 @@ def test_ambiguous_identity_never_runs_agent_and_remains_recoverable(
         return session
 
     payload = _parsed_payload(f"AMBIGUOUS-{attempts}")
-    payload["data"]["key"]["remoteJid"] = "558994315927@s.whatsapp.net"
+    payload["data"]["key"]["remoteJid"] = "552099990000@s.whatsapp.net"
     envelope = _Envelope(payload=payload, attempts=attempts)
     redis.lpush(WEBHOOK_QUEUE, envelope.to_json())
     raw = queue.claim(worker_id, timeout=0)

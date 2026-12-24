@@ -38,6 +38,7 @@ from tests.test_cap07a_responsabilidades_pg17 import (
     TARGET,
     USERS,
     _apply,
+    _apply_between,
     _as_tenant,
     _auth,
     _disposable_database,
@@ -89,6 +90,7 @@ def lab(rls_database_url: str, request) -> Iterator[dict]:  # noqa: F811
                     "where id=:id"
                 ), {"f": HOJE + timedelta(days=1), "u": USERS["admin_a"][0], "id": rid})
             before = _old_rows_digest(engine)
+        _apply_between(libpq)
         started = time.monotonic()
         _apply(libpq, COMPLEMENT)
         yield {"engine": engine, "libpq": libpq, "mode": request.param, "before": before,

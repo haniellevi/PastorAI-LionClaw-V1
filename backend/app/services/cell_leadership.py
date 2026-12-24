@@ -69,6 +69,10 @@ def resolve_effective_access(
     convidado, revogado ou acesso ainda sem identidade Clerk nunca habilita uma
     nova liderança. A query é escopada por tenant mesmo quando o caller roda
     sob RLS.
+
+    A trava é NO KEY: ``team.update_roles`` chega aqui com a Igreja travada, e a
+    trava inteira esperaria quem grava uma ficha e já aponta para esta conta pela
+    chave estrangeira. Os outros callers já travaram a conta inteira antes.
     """
 
     accesses = list(
@@ -84,7 +88,7 @@ def resolve_effective_access(
                 ),
             )
             .order_by(AppUser.id.asc())
-            .with_for_update(of=AppUser)
+            .with_for_update(of=AppUser, key_share=True)
         ).scalars().all()
     )
     if len(accesses) != 1:

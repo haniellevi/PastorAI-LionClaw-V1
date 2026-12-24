@@ -5,9 +5,10 @@ Contrato aprovado (não hard delete de Pessoa):
     ministeriais em silêncio — enquanto houver conexão operacional relevante,
     o arquivamento é BLOQUEADO (409) apontando exatamente o que precisa ser
     resolvido primeiro.
-  - Única exceção automática: uma consolidação individual ABERTA da própria
-    Pessoa é encerrada como "abandonada" NA MESMA transação do archive
-    (nunca no GET de preflight, que é somente leitura).
+  - Únicas exceções automáticas, NA MESMA transação do archive (nunca no GET de
+    preflight, que é somente leitura): uma consolidação individual ABERTA da
+    própria Pessoa é encerrada como "abandonada", e as pendências da fila que
+    nasceram da consolidação dela são resolvidas (ver ``_fila_da_consolidacao``).
   - Histórico, conversas, mensagens, consentimentos, decisões e presenças NÃO
     são tocados — preservados por completo.
 
@@ -57,6 +58,9 @@ ACAO_REATIVADA = "reativada"
 _OPEN_MULTIPLICACAO_STATUSES = ("agendada", "sem_agendamento", "aprovada")
 # work_queue_items.status: só 'resolvido' é terminal.
 _OPEN_WORK_QUEUE_STATUSES = ("aberto", "assumido")
+# work_queue_items.tipo que os gatilhos do banco abrem com a consolidação.
+_CONSOLIDATION_QUEUE_TIPOS = ("conectar_celula", "fonovisita")
+_FILA_ENCERRADA = "fila_trabalho_encerrada"
 
 
 @dataclass
@@ -130,6 +134,45 @@ _PRESERVADOS_FIXOS: tuple[PreflightItem, ...] = (
         tipo="logs_ia", rotulo="Logs de uso e conversas do agente de IA"
     ),
 )
+
+
+def _fila_da_consolidacao(
+    db: Session, *, igreja_id: uuid.UUID, pessoa_id: uuid.UUID
+) -> list[WorkQueueItem]:
+    """Itens em andamento da fila que o arquivamento encerra em vez de barrar.
+
+    São a fonovisita e a conexão com célula de quem tem consolidação: a aberta é
+    encerrada pelo próprio arquivamento; a concluída ou abandonada já acabou.
+    Entra também o "Escalonamento SLA" aberto por causa delas ou da consolidação:
+    ``sla_engine._open_coordination_item`` guarda a origem só no fim do contexto.
+    """
+    consolidacoes = db.execute(
+        select(Consolidacao.id).where(
+            Consolidacao.igreja_id == igreja_id, Consolidacao.pessoa_id == pessoa_id
+        )
+    ).scalars().all()
+    if not consolidacoes:
+        return []
+    fila = db.execute(
+        select(WorkQueueItem)
+        .where(
+            WorkQueueItem.igreja_id == igreja_id, WorkQueueItem.pessoa_id == pessoa_id
+        )
+        .order_by(WorkQueueItem.created_at.asc(), WorkQueueItem.id)
+    ).scalars().all()
+    origens = tuple(
+        [f"(consolidacao:{id_})" for id_ in consolidacoes]
+        + [f"(work_queue:{i.id})" for i in fila if i.tipo in _CONSOLIDATION_QUEUE_TIPOS]
+    )
+    return [
+        item
+        for item in fila
+        if item.status in (None, *_OPEN_WORK_QUEUE_STATUSES)
+        and (
+            item.tipo in _CONSOLIDATION_QUEUE_TIPOS
+            or (item.tipo == "atendimento" and (item.contexto or "").endswith(origens))
+        )
+    ]
 
 
 def preflight_archive(
@@ -394,7 +437,10 @@ def preflight_archive(
             )
         )
 
-    # 11) fila de trabalho aberta.
+    # 11) fila de trabalho aberta, menos o que o próprio arquivamento encerra.
+    fila_da_consolidacao = _fila_da_consolidacao(
+        db, igreja_id=igreja_id, pessoa_id=pessoa_id
+    )
     fila_aberta = db.execute(
         select(WorkQueueItem)
         .where(
@@ -405,6 +451,8 @@ def preflight_archive(
         .order_by(WorkQueueItem.created_at.asc())
     ).scalars().all()
     for item in fila_aberta:
+        if item in fila_da_consolidacao:
+            continue
         bloqueadores.append(
             PreflightItem(
                 tipo="fila_trabalho_aberta",
@@ -501,6 +549,15 @@ def preflight_archive(
                 recurso_id=str(cons.id),
             )
         )
+    for item in fila_da_consolidacao:
+        automaticos.append(
+            PreflightItem(
+                tipo=_FILA_ENCERRADA,
+                rotulo="Pendência da fila será encerrada",
+                recurso_id=str(item.id),
+                recurso_nome=item.titulo,
+            )
+        )
 
     return PreflightResult(
         pessoa_id=pid_str,
@@ -569,6 +626,27 @@ def archive_pessoa(
         for cons in consolidacoes_abertas:
             cons.abandonada_em = agora
             cons.abandonada_motivo = f"Pessoa arquivada: {motivo}"
+
+        # Só o que o preflight acima listou: com a Pessoa travada, ninguém abre
+        # item novo para ela. Depois da consolidação e por id, a mesma ordem de
+        # pipeline.advance_stage, que fecha a fonovisita ao confirmar a etapa.
+        itens_da_fila = db.execute(
+            select(WorkQueueItem)
+            .where(
+                WorkQueueItem.igreja_id == pessoa.igreja_id,
+                WorkQueueItem.id.in_(
+                    [
+                        uuid.UUID(a.recurso_id)
+                        for a in preflight.automaticos
+                        if a.tipo == _FILA_ENCERRADA
+                    ]
+                ),
+            )
+            .order_by(WorkQueueItem.id)
+            .with_for_update()
+        ).scalars().all()
+        for item in itens_da_fila:
+            item.status = "resolvido"
 
         pessoa.arquivada_em = agora
         pessoa.arquivada_por = actor_app_user_id
