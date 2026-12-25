@@ -55,6 +55,14 @@ acertos vieram depois:
   tipo dele. Antes subia até o servidor, que fechava a conexão e derrubava outro pedido
   que estivesse nela.
 
+A revisão do papel da Sarah leu esses cinco (até `fa3f6655`) e deu GO. Mais dois, de uma
+linha cada, entraram depois:
+
+- **Registro dos processos** (`9da4ffe8`). O endereço das chamadas a outros serviços não
+  vai mais para o registro do servidor, da fila, do cron e do envio em massa.
+- **SAIR em linhas diferentes** (`607d01df`). "Não" numa linha e "Quero receber
+  mensagens" na outra não marca a pessoa.
+
 ## Para o painel usar
 
 O painel no ar (`42b1a0d9`) ignora tudo isto e continua funcionando.
@@ -155,8 +163,10 @@ Precisa estar preenchido no servidor (só os nomes):
 
 ## Pendente / próximo passo
 
-- PR e deploy com as chaves fechadas. Dois commits mexem em `routers/auth.py`:
-  `6c79b3b4`, já lido na revisão do papel da Sarah, e `da82c121`, que veio depois dela.
+- PR e deploy com as chaves fechadas. Dois commits mexem em `routers/auth.py`, `6c79b3b4`
+  e `da82c121`, e a revisão do papel da Sarah já leu os dois.
+- **Para a rodada seguinte:** duas leituras de texto da conversa a simplificar, e o caso do
+  telefone trocado no mesmo instante em que alguém conclui a pendência.
 - **No primeiro deploy**, os "Escalonamento SLA" antigos cuja pendência já acabou fecham
   sozinhos na próxima passada do motor de atraso.
 - **Conversas em dobro que já existam em produção** continuam travando as mensagens da
@@ -189,11 +199,11 @@ Precisa estar preenchido no servidor (só os nomes):
 
 ## Verificação
 
-- Suíte sem banco, com o Redis em Docker: 6.599 passaram, nenhum pulado, nenhuma falha.
+- Suíte sem banco, com o Redis em Docker: 6.619 passaram, nenhum pulado, nenhuma falha.
 - Suíte com PostgreSQL 17 descartável: 931 passaram, nenhum pulado, nenhuma falha.
 - Ruff do projeto: os mesmos 6 avisos antigos da base, nenhum novo.
 - Cada conserto foi desfeito sozinho, e algum teste caiu em todos.
 - Cada parte sai sozinha com `git revert`, sem conflito, e o resto continua passando.
   O acerto dela sai antes: na fila, `dc264c00`; nos e-mails, `da82c121`; nos pedidos,
-  `c6a0be15` e depois `4916a3c5`.
+  `c6a0be15` e depois `4916a3c5`. Para tirar o `a68b8d51`, tire antes o `607d01df`.
 - Nenhuma mensagem ou e-mail real, nenhum acesso a produção.
