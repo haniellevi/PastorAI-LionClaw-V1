@@ -52,8 +52,8 @@ const pedido = (over: Partial<CellRequest> = {}): CellRequest => ({
   ...over,
 });
 
-async function abrir(...aguardando: CellRequest[]) {
-  mocks.fila = { aguardando };
+async function abrir(aguardando: CellRequest[], ajuste_solicitado: CellRequest[] = []) {
+  mocks.fila = { aguardando, ajuste_solicitado };
   await act(async () => root.render(<RequestsPanel token="fake" onToast={vi.fn()} />));
 }
 const linha = (indice = 0) => container.querySelectorAll<HTMLButtonElement>(".req-row")[indice]!;
@@ -80,7 +80,7 @@ afterEach(() => {
 
 describe("lista", () => {
   it("diz a célula, quem pediu e a pessoa citada", async () => {
-    await abrir(pedido());
+    await abrir([pedido()]);
 
     const texto = linha().textContent!;
     expect(texto).toContain("Alterar anfitrião · Célula Modelo");
@@ -91,20 +91,20 @@ describe("lista", () => {
   });
 
   it("na multiplicação, mostra três pessoas e conta as outras", async () => {
-    await abrir(
+    await abrir([
       pedido({
         tipo: "multiplicacao",
         nomes_citados: Object.fromEntries(
           ["Paula Teste", "Marta Membro", "Otavio Anfitriao", "Bento Contato", "Vera Visitante"].map((nome, i) => [id(i), nome]),
         ),
       }),
-    );
+    ]);
 
     expect(linha().textContent).toContain("Pessoas citadas: Paula Teste, Marta Membro, Otavio Anfitriao e mais 2");
   });
 
   it("com o servidor antigo, que não manda os nomes, mostra só o que sabe", async () => {
-    await abrir(pedido({ celula_nome: undefined, solicitante_nome: undefined, nomes_citados: undefined }));
+    await abrir([pedido({ celula_nome: undefined, solicitante_nome: undefined, nomes_citados: undefined })]);
 
     expect(linha().querySelector(".nm")?.textContent).toBe("Alterar anfitrião");
     expect(linha().textContent).not.toMatch(/Pedido por|Pessoas citadas|undefined|null/);
@@ -113,7 +113,7 @@ describe("lista", () => {
 
 describe("decisão", () => {
   it("abre com a célula, quem pediu e a proposta em palavras", async () => {
-    await abrir(pedido({ payload_atual: { anfitriao_id: id(5) }, nomes_citados: { [id(4)]: "Marta Membro", [id(5)]: "Otavio Anfitriao" } }));
+    await abrir([pedido({ payload_atual: { anfitriao_id: id(5) }, nomes_citados: { [id(4)]: "Marta Membro", [id(5)]: "Otavio Anfitriao" } })]);
     await act(async () => linha().click());
 
     expect(detalhe()).toEqual({
@@ -125,7 +125,7 @@ describe("decisão", () => {
   });
 
   it("sem os nomes, avisa em palavras e não mostra código", async () => {
-    await abrir(
+    await abrir([
       pedido({
         tipo: "multiplicacao",
         celula_nome: undefined,
@@ -139,7 +139,7 @@ describe("decisão", () => {
           dia_reuniao: null,
         },
       }),
-    );
+    ]);
     await act(async () => linha().click());
 
     expect(detalhe()).toEqual({
@@ -151,7 +151,7 @@ describe("decisão", () => {
   });
 
   it.each(["nomear_lider", "abrir_celula"])("%s sem os nomes também não mostra código", async (tipo) => {
-    await abrir(
+    await abrir([
       pedido({
         tipo,
         versao_proposta: 1,
@@ -160,9 +160,58 @@ describe("decisão", () => {
         candidato_nome: null,
         payload_proposto: { novo_lider_id: id(7) },
       }),
-    );
+    ]);
     await act(async () => linha().click());
 
     expect(container.textContent).not.toMatch(CODIGO);
+  });
+});
+
+describe("devolvidos para ajuste", () => {
+  const devolvido = pedido({ id: "s2", status: "ajuste_solicitado", observacao_central: "Confirme com a Marta." });
+  const grupos = () =>
+    [...container.querySelectorAll('[aria-label="Fila de solicitações"] .panel-title')].map((titulo) => titulo.textContent);
+  const decisao = () => container.querySelector('[aria-label="Decisão da solicitação"]')!;
+  const botao = (nome: string) =>
+    [...decisao().querySelectorAll("button")].find((b) => b.textContent === nome) as HTMLButtonElement;
+
+  it("aparecem num grupo próprio, separados dos que aguardam", async () => {
+    await abrir([pedido()], [devolvido]);
+
+    expect(grupos()).toEqual([expect.stringMatching(/Aguardando· 1$/), expect.stringMatching(/Devolvidos para ajuste· 1$/)]);
+    expect(linha(0).textContent).toContain("Aguardando");
+    expect(linha(1).textContent).toContain("Ajuste solicitado");
+    expect(linha(1).textContent).toContain("Pedido por Lucas Modelo");
+  });
+
+  it("sem devolvidos, a fila fica como sempre foi", async () => {
+    await abrir([pedido()]);
+
+    expect(grupos()).toEqual([expect.stringMatching(/Aguardando· 1$/)]);
+  });
+
+  it("a Central pode rejeitar por ali, e só rejeitar", async () => {
+    mocks.reject.mockResolvedValue({ ...devolvido, status: "rejeitada" });
+    await abrir([], [devolvido]);
+    expect(container.textContent).toContain("Nenhuma solicitação aguardando.");
+    await act(async () => linha().click());
+
+    expect(botao("Aprovar")).toBeUndefined();
+    expect(botao("Pedir ajuste")).toBeUndefined();
+    expect(decisao().textContent).toContain("Confirme com a Marta.");
+    expect(decisao().textContent).toContain("se a célula trocou de líder, rejeite para liberar um pedido novo");
+
+    await act(async () => botao("Rejeitar").click());
+    const campo = decisao().querySelector("textarea")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(campo, "A célula trocou de líder.");
+      campo.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    mocks.fila = {};
+    await act(async () => botao("Confirmar rejeição").click());
+
+    expect(mocks.reject).toHaveBeenCalledWith("fake", "s2", "A célula trocou de líder.");
+    expect(container.querySelectorAll(".req-row")).toHaveLength(0);
+    expect(grupos()).toEqual([expect.stringMatching(/Aguardando$/)]);
   });
 });

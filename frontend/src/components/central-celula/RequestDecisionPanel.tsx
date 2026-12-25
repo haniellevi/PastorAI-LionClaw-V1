@@ -35,6 +35,11 @@ const STATUS_META: Record<string, { label: string; tone: PillTone }> = {
   cancelada: { label: "Cancelada", tone: "muted" },
 };
 
+export function RequestStatusPill({ status }: { status: string }) {
+  const { label, tone } = STATUS_META[status] ?? { label: status, tone: "muted" as PillTone };
+  return <StatusPill tone={tone}>{label}</StatusPill>;
+}
+
 type Mode = null | "reject" | "adjust";
 
 export function RequestDecisionPanel({
@@ -57,7 +62,8 @@ export function RequestDecisionPanel({
   const [fieldError, setFieldError] = useState<string | null>(null);
   const [busy, setBusy] = useState<null | "approve" | "reject" | "adjust">(null);
 
-  const status = STATUS_META[request.status] ?? { label: request.status, tone: "muted" as PillTone };
+  /** Está com o líder para corrigir: o servidor só deixa a Central rejeitar. */
+  const isReturned = request.status === "ajuste_solicitado";
   const isAbertura = request.tipo === "abrir_celula";
   const isNomeacao = request.tipo === "nomear_lider" || isAbertura;
   const isMultiplicacao = request.tipo === "multiplicacao";
@@ -125,7 +131,7 @@ export function RequestDecisionPanel({
       <div className="panel-title">
         <Icon name="document" /> {requestTypeLabel(request.tipo)}
         <div className="right">
-          <StatusPill tone={status.tone}>{status.label}</StatusPill>
+          <RequestStatusPill status={request.status} />
           {onClose ? (
             <DsIconButton label="Fechar detalhe" onClick={onClose} className="cc-req-close">
               <Icon name="close" />
@@ -190,6 +196,13 @@ export function RequestDecisionPanel({
           </div>
         ) : null}
 
+        {isReturned ? (
+          <p className="muted-note" style={{ marginTop: "var(--s3)" }}>
+            Este pedido voltou para o líder corrigir. Se ele não vai refazer, ou se a célula trocou de líder, rejeite
+            para liberar um pedido novo.
+          </p>
+        ) : null}
+
         {isNomeacao && request.status === "aguardando" ? <label>
           <input type="checkbox" checked={confirmed} onChange={e => setConfirmed(e.target.checked)} disabled={anyBusy} />
           {isAbertura ? "Confirmo que aprovar cria a célula e nomeia o líder imediatamente." : "Confirmo que aprovar executa imediatamente a troca de líder desta célula."}
@@ -232,14 +245,18 @@ export function RequestDecisionPanel({
           </div>
         ) : (
           <div className="chip-actions" style={{ marginTop: "var(--s3)" }}>
-            <DsButton variant="primary" onClick={() => void approve()} loading={busy === "approve"} disabled={anyBusy || (isNomeacao && (!confirmed || !request.versao_proposta))}>
-              <Icon name="check" />
-              <span>Aprovar</span>
-            </DsButton>
-            <DsButton variant="secondary" onClick={() => setMode("adjust")} disabled={anyBusy}>
-              <Icon name="refresh" />
-              <span>Pedir ajuste</span>
-            </DsButton>
+            {isReturned ? null : (
+              <>
+                <DsButton variant="primary" onClick={() => void approve()} loading={busy === "approve"} disabled={anyBusy || (isNomeacao && (!confirmed || !request.versao_proposta))}>
+                  <Icon name="check" />
+                  <span>Aprovar</span>
+                </DsButton>
+                <DsButton variant="secondary" onClick={() => setMode("adjust")} disabled={anyBusy}>
+                  <Icon name="refresh" />
+                  <span>Pedir ajuste</span>
+                </DsButton>
+              </>
+            )}
             <DsButton variant="danger" onClick={() => setMode("reject")} disabled={anyBusy}>
               <Icon name="close" />
               <span>Rejeitar</span>

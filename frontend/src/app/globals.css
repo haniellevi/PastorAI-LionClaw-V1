@@ -6823,6 +6823,9 @@ table.data-table {
   font-size: 12px;
   color: var(--muted);
 }
+.req-row .pill {
+  flex: none;
+}
 
 /* Detalhe da solicitação — payload proposto em leitura (Central não edita) */
 .payload-view {

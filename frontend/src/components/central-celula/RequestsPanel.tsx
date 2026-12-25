@@ -6,20 +6,24 @@
  * mobile, empilhado (mesmo código-base, `.central-md`). Selecionar abre o
  * RequestDecisionPanel (US-15). Após decidir, o item sai da fila e o painel
  * recarrega. Estados: loading (skeleton) · empty · erro (retry).
+ * Abaixo vêm as devolvidas ao líder: elas continuam abertas e barram um pedido
+ * novo do mesmo tipo, inclusive de um líder que chegou depois e não as vê.
  */
 import { useCallback, useEffect, useState } from "react";
 
 import { DsBanner } from "@/components/ds/Banner";
 import { DsButton } from "@/components/ds/Button";
 import { DsEmptyState } from "@/components/ds/EmptyState";
-import { StatusPill } from "@/components/dashboard/StatusPill";
 import { Icon } from "@/lib/icons";
 import { ApiError } from "@/lib/dashboard-api";
 import { citedPeople, requestTypeLabel } from "@/lib/cell-request-view";
 import { listRequests, type CellRequest } from "@/lib/cell-requests-api";
 import { formatPublishedAt } from "@/components/minha-celula/format";
-import { RequestDecisionPanel } from "./RequestDecisionPanel";
+import { RequestDecisionPanel, RequestStatusPill } from "./RequestDecisionPanel";
 import type { FlashToast } from "./types";
+
+/** Situações em que o pedido ainda está aberto no servidor. */
+const OPEN_STATUSES = ["aguardando", "ajuste_solicitado"];
 
 /** Quantas pessoas citadas cabem na linha da lista; as outras viram "e mais N". */
 const PEOPLE_IN_ROW = 3;
@@ -60,9 +64,10 @@ export function RequestsPanel({
       if (mode === "initial") setLoading(true);
       setError(null);
       try {
-        const page = await listRequests(token, "aguardando");
-        setItems(page.items);
-        setSelectedId((prev) => (prev && page.items.some((i) => i.id === prev) ? prev : null));
+        const pages = await Promise.all(OPEN_STATUSES.map((status) => listRequests(token, status)));
+        const open = pages.flatMap((page) => page.items);
+        setItems(open);
+        setSelectedId((prev) => (prev && open.some((i) => i.id === prev) ? prev : null));
         setLoaded(true);
       } catch (err) {
         setError(err instanceof ApiError ? err.message : "Não foi possível carregar as solicitações.");
@@ -79,7 +84,7 @@ export function RequestsPanel({
 
   const handleDecided = useCallback(
     (updated: CellRequest) => {
-      // A solicitação deixa de estar `aguardando` → sai da fila.
+      // Decidida ou devolvida: sai de onde estava; a recarga a põe no grupo certo.
       setItems((prev) => prev.filter((i) => i.id !== updated.id));
       setSelectedId(null);
       onChanged?.();
@@ -89,14 +94,44 @@ export function RequestsPanel({
   );
 
   const selected = items.find((i) => i.id === selectedId) ?? null;
+  const waiting = items.filter((i) => i.status === "aguardando");
+  const returned = items.filter((i) => i.status === "ajuste_solicitado");
   const showSkeleton = loading && !loaded;
+
+  const renderRow = (req: CellRequest) => (
+    <button
+      type="button"
+      key={req.id}
+      className={`req-row${selectedId === req.id ? " active" : ""}`}
+      onClick={() => setSelectedId(req.id)}
+      aria-pressed={selectedId === req.id}
+    >
+      <span style={{ minWidth: 0 }}>
+        <span className="nm" style={{ display: "block" }}>
+          {rowTitle(req)}
+        </span>
+        {[
+          req.solicitante_nome ? `Pedido por ${req.solicitante_nome}` : null,
+          peopleLine(req),
+          formatPublishedAt(req.created_at),
+        ]
+          .filter(Boolean)
+          .map((line) => (
+            <span className="sub" style={{ display: "block" }} key={line}>
+              {line}
+            </span>
+          ))}
+      </span>
+      <RequestStatusPill status={req.status} />
+    </button>
+  );
 
   return (
     <div className="central-md">
       <section className="card" aria-label="Fila de solicitações">
         <div className="panel-title">
           <Icon name="bell" /> Aguardando
-          {items.length ? <span className="count">· {items.length}</span> : null}
+          {waiting.length ? <span className="count">· {waiting.length}</span> : null}
         </div>
 
         {error ? (
@@ -118,37 +153,22 @@ export function RequestsPanel({
               <div className="sk-line sk-lg" key={i} style={{ marginBottom: "var(--s3)" }} />
             ))}
           </div>
-        ) : items.length === 0 ? (
-          <DsEmptyState illustration={<Icon name="check" />} title="Nenhuma solicitação aguardando." />
         ) : (
           <div>
-            {items.map((req) => (
-              <button
-                type="button"
-                key={req.id}
-                className={`req-row${selectedId === req.id ? " active" : ""}`}
-                onClick={() => setSelectedId(req.id)}
-                aria-pressed={selectedId === req.id}
-              >
-                <span style={{ minWidth: 0 }}>
-                  <span className="nm" style={{ display: "block" }}>
-                    {rowTitle(req)}
-                  </span>
-                  {[
-                    req.solicitante_nome ? `Pedido por ${req.solicitante_nome}` : null,
-                    peopleLine(req),
-                    formatPublishedAt(req.created_at),
-                  ]
-                    .filter(Boolean)
-                    .map((line) => (
-                      <span className="sub" style={{ display: "block" }} key={line}>
-                        {line}
-                      </span>
-                    ))}
-                </span>
-                <StatusPill tone="warn">Aguardando</StatusPill>
-              </button>
-            ))}
+            {waiting.length === 0 ? (
+              <DsEmptyState illustration={<Icon name="check" />} title="Nenhuma solicitação aguardando." />
+            ) : (
+              waiting.map(renderRow)
+            )}
+            {returned.length ? (
+              <>
+                <div className="panel-title">
+                  <Icon name="refresh" /> Devolvidos para ajuste
+                  <span className="count">· {returned.length}</span>
+                </div>
+                {returned.map(renderRow)}
+              </>
+            ) : null}
           </div>
         )}
       </section>
