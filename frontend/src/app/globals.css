@@ -8733,6 +8733,9 @@ table.data-table {
   }
   .ib .conv {
     min-height: 64px;
+    /* a lista é uma coluna flex: com muitas conversas a linha encolhia até os
+       64px e a etiqueta de uma caía por cima do nome da de baixo */
+    flex-shrink: 0;
   }
   .ib-filter-btn {
     min-height: 44px;
