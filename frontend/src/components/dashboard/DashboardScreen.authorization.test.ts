@@ -489,7 +489,7 @@ describe("DashboardScreen — autorização para atribuir fila", () => {
     act(() =>
       (
         container.querySelector(
-          '[aria-label="Atribuir responsável: Conectar Pessoa Teste a uma célula"]',
+          '[aria-label="Trocar responsável: Conectar Pessoa Teste a uma célula"]',
         ) as HTMLButtonElement | null
       )?.click(),
     );
@@ -503,7 +503,7 @@ describe("DashboardScreen — autorização para atribuir fila", () => {
     expect(container.querySelector('[role="dialog"]')).toBeNull();
     const assignmentButtons = [
       ...container.querySelectorAll<HTMLButtonElement>(
-        '[aria-label^="Atribuir responsável:"]',
+        '[aria-label^="Trocar responsável:"]',
       ),
     ];
     expect(assignmentButtons).toHaveLength(2);
@@ -522,6 +522,74 @@ describe("DashboardScreen — autorização para atribuir fila", () => {
     act(() => buttonWithText("Todos")?.click());
     expect(container.querySelectorAll('[data-q="q1"]')).toHaveLength(1);
     expect(container.querySelector('[data-q="q1"]')?.closest('[role="list"]')?.getAttribute("aria-label")).toBe("Pastor Dois");
+  });
+});
+
+describe("DashboardScreen — trocar o responsável", () => {
+  const pessoaDaEquipe = (usuarioId: string, nome: string) => ({
+    usuarioId,
+    nome,
+    email: `${usuarioId}@example.com`,
+    status: null,
+    papeis: ["lider_celula"],
+    pessoaId: null,
+    tiposFila: ["visitante"],
+  });
+
+  beforeEach(() => {
+    apiMock.fetchWorkQueuePage.mockResolvedValue({
+      items: [{ ...workItem, responsavelId: "u2", status: "assumido" }],
+      page: 1,
+      pageSize: 25,
+      total: 1,
+    });
+    apiMock.fetchTeamLookup.mockResolvedValue({
+      items: [pessoaDaEquipe("u2", "Nina Exemplo"), pessoaDaEquipe("u3", "Lucas Exemplo")],
+      page: 1,
+      pageSize: 100,
+      total: 2,
+    });
+  });
+
+  it.each([["admin"], ["pastor"]])("%s passa a outra pessoa uma pendência que já tem dono", async (papel) => {
+    authState.roles = [papel];
+    apiMock.queueAction.mockResolvedValue({ status: "assumido", itemId: "q1", responsavelId: "u3" });
+    await renderScreen();
+    expect(container.querySelector('[data-q="q1"]')?.textContent).toContain("Em atendimento por: Nina Exemplo");
+
+    act(() => buttonWithText("Trocar responsável")!.click());
+    const janela = container.querySelector('[role="dialog"]')!;
+    expect(document.getElementById(janela.getAttribute("aria-labelledby")!)?.textContent).toBe("Trocar responsável");
+    act(() =>
+      [...janela.querySelectorAll<HTMLButtonElement>(".dh-picker-row")]
+        .find((linha) => linha.textContent?.includes("Lucas Exemplo"))!
+        .click(),
+    );
+    await flush();
+
+    expect(apiMock.queueAction).toHaveBeenCalledExactlyOnceWith("tok-1", "q1", "assign", "u3");
+    expect(container.querySelector('[role="dialog"]')).toBeNull();
+    expect(container.querySelector(".ds-toast-region")?.textContent).toContain("Atribuído a Lucas Exemplo.");
+    expect(container.querySelector('[data-q="q1"]')?.textContent).toContain("Em atendimento por: Lucas Exemplo");
+  });
+
+  // O servidor só deixa pastor e administrador tirar a pendência de quem está com ela.
+  it.each([["lider_g12"], ["lider_consol"]])("%s não recebe a promessa de trocar", async (papel) => {
+    authState.roles = [papel];
+    await renderScreen();
+
+    expect(buttonWithText("Trocar responsável")).toBeUndefined();
+    expect(buttonWithText("Atribuir")).toBeDefined();
+  });
+
+  it("sem responsável, a janela continua 'Atribuir responsável'", async () => {
+    apiMock.fetchWorkQueuePage.mockResolvedValue({ items: [workItem], page: 1, pageSize: 25, total: 1 });
+    await renderScreen();
+
+    act(() => buttonWithText("Atribuir")!.click());
+
+    const janela = container.querySelector('[role="dialog"]')!;
+    expect(document.getElementById(janela.getAttribute("aria-labelledby")!)?.textContent).toBe("Atribuir responsável");
   });
 });
 

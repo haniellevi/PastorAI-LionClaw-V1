@@ -61,6 +61,7 @@ function render(item: WorkItem, extra: Record<string, unknown> = {}) {
         responsibleName: null,
         canLinkCell: true,
         canAssignQueue: true,
+        canReassign: false,
         canResolve: false,
         ...callbacks,
         ...extra,
@@ -188,6 +189,37 @@ describe("WorkQueueItem — ação principal por tipo (Gate 7)", () => {
 
     act(() => concluir.click());
     expect(onResolve).toHaveBeenCalledExactlyOnceWith(item);
+  });
+
+  it("quem pode trocar o responsável vê 'Trocar responsável' no item que já está com alguém", () => {
+    const onAssign = vi.fn();
+    const item = baseItem({ titulo: "Atender Ana Souza", responsavelId: "u2", status: "assumido" });
+    render(item, { canReassign: true, onAssign });
+
+    expect([...buttons().keys()]).toEqual([
+      "Conectar à célula",
+      "Assumido",
+      "Trocar responsável",
+      "Anotação",
+    ]);
+    const trocar = buttonWithText("Trocar responsável")!;
+    expect(trocar.getAttribute("aria-label")).toBe("Trocar responsável: Atender Ana Souza");
+    expect(container.querySelector("summary")?.textContent).toBe(
+      "Assumir ou Trocar responsável ou Registrar anotação: Atender Ana Souza",
+    );
+
+    act(() => trocar.click());
+    expect(onAssign).toHaveBeenCalledExactlyOnceWith(item);
+  });
+
+  it.each([
+    ["o item não tem responsável", null, true],
+    ["a pessoa não pode trocar", "u2", false],
+  ] as const)("continua 'Atribuir' quando %s", (_caso, responsavelId, canReassign) => {
+    render(baseItem({ responsavelId }), { canReassign });
+
+    expect(buttonWithText("Atribuir")).toBeDefined();
+    expect(buttonWithText("Trocar responsável")).toBeUndefined();
   });
 
   it("expõe a linha como item e dá contexto às ações repetidas", () => {

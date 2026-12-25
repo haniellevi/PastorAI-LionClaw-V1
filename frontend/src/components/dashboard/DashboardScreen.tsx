@@ -1313,6 +1313,7 @@ export function DashboardScreen() {
                             }
                             canLinkCell={canUseCellLink}
                             canAssignQueue={canUseAssignment}
+                            canReassign={managesQueue}
                             canResolve={
                               managesQueue ||
                               (user != null && item.responsavelId === user.appUserId)
@@ -1467,6 +1468,7 @@ export function DashboardScreen() {
       (modal.kind !== "message" || modal.item.canMessage) ? (
         <ActionModal
           modal={modal}
+          canReassign={managesQueue}
           members={members}
           cells={cells}
           busy={busyItemId !== null}
@@ -1503,6 +1505,7 @@ export function DashboardScreen() {
 // ---------------------------------------------------------------------------
 function ActionModal({
   modal,
+  canReassign,
   members,
   cells,
   busy,
@@ -1513,6 +1516,7 @@ function ActionModal({
   onResolve,
 }: {
   modal: ModalState;
+  canReassign: boolean;
   members: TeamLookupMember[];
   cells: Cell[];
   busy: boolean;
@@ -1538,7 +1542,7 @@ function ActionModal({
 
   const title =
     kind === "assign"
-      ? "Atribuir responsável"
+      ? `${canReassign && item.responsavelId !== null ? "Trocar" : "Atribuir"} responsável`
       : kind === "message"
         ? "Anotação interna"
         : kind === "resolve"

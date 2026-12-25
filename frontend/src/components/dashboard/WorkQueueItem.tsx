@@ -61,6 +61,8 @@ export interface WorkQueueItemProps {
   canLinkCell: boolean;
   /** Capacidade de atribuir itens da fila, já resolvida pelo painel. */
   canAssignQueue: boolean;
+  /** Pode tirar a pendência de quem está com ela e passar a outra pessoa (pastor ou administrador). */
+  canReassign: boolean;
   /** Pode concluir este item, já resolvido pelo painel (responsável, pastor ou administrador). */
   canResolve: boolean;
   /** Desabilita ações enquanto uma requisição do item está em curso. */
@@ -84,6 +86,7 @@ export function WorkQueueItem({
   responsibleName,
   canLinkCell,
   canAssignQueue,
+  canReassign,
   canResolve,
   busy = false,
   resolving = false,
@@ -105,6 +108,7 @@ export function WorkQueueItem({
   const assumido = item.status === "assumido";
   // Ação principal do TIPO: Conectar à célula > Fonovisita > Assumir.
   const assumeIsPrimary = !showLinkCellAction && !isFonovisita;
+  const reassign = canReassign && item.responsavelId !== null;
 
   return (
     <div
@@ -192,7 +196,7 @@ export function WorkQueueItem({
           <details className="action-disclosure dh-item-more">
             <summary>{[
               !assumeIsPrimary ? "Assumir" : "",
-              canAssignQueue ? "Atribuir" : "",
+              canAssignQueue ? (reassign ? "Trocar responsável" : "Atribuir") : "",
               item.canMessage ? "Registrar anotação" : "",
             ].filter(Boolean).join(" ou ")}<span className="sr-only">: {title}</span></summary>
             <div className="action-disclosure-body">
@@ -212,10 +216,10 @@ export function WorkQueueItem({
                   variant="tertiary"
                   disabled={busy}
                   aria-busy={busy || undefined}
-                  aria-label={`Atribuir responsável: ${title}`}
+                  aria-label={`${reassign ? "Trocar" : "Atribuir"} responsável: ${title}`}
                   onClick={() => onAssign(item)}
                 >
-                  Atribuir
+                  {reassign ? "Trocar responsável" : "Atribuir"}
                 </DsButton>
               ) : null}
               {item.canMessage ? (
