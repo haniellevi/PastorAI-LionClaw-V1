@@ -1,9 +1,9 @@
 # Servidor: SAIR para todos, concluir pendências, robô honesto, busca e dois ensaios — 2026-12-24
 
 **Branch:** `haniellevi/igreja12-servidor-2` · **Base:** `1a6ccc25` ·
-**Commits:** um por parte, citados abaixo · **Deploy:** não. Só código e testes
-locais, com dados inventados e provedores simulados. Sem migration, sem mudança no
-painel e sem abrir nenhuma chave.
+**Commits:** um por parte e um por acerto, citados abaixo · **Deploy:** não. Só código
+e testes locais, com dados inventados e provedores simulados. Sem migration, sem
+mudança no painel e sem abrir nenhuma chave.
 
 ## O que foi feito
 
@@ -34,6 +34,27 @@ painel e sem abrir nenhuma chave.
   Central recebia um código no lugar do nome de quem saiu da célula antes de a
   multiplicação ser aprovada.
 
+## Acertos depois da revisão
+
+Três revisores leram a primeira entrega (até `e1df8706`) e deram GO. Estes cinco
+acertos vieram depois:
+
+- **SAIR** (`a68b8d51`). Os espaços repetidos passaram a ser juntados antes de comparar.
+- **Uma conversa só por pessoa** (`dc264c00`). Concluir duas pendências da mesma pessoa
+  ao mesmo tempo, ou concluir enquanto chegava a primeira mensagem dela, abria duas
+  conversas, e a fila deixava de aceitar as mensagens dela. Concluir e anotar agora usam
+  a mesma trava por telefone de quem recebe mensagem.
+- **Nome que o líder não veria** (`4916a3c5`). Em `nomes_citados`, cada um só lê o nome
+  de quem já vê em Contatos: a Central, a igreja toda; o líder, a célula dele e as
+  conversas que são dele. Citar alguém de fora da célula continua permitido, porque a
+  multiplicação precisa disso.
+- **Código inválido num pedido guardado** (`c6a0be15`). Fica sem aquele nome, em vez de
+  derrubar a lista inteira.
+- **Nova senha** (`da82c121`). Se o banco falha, ou o Clerk responde algo que não é JSON,
+  depois de a resposta já ter saído, o erro para na própria tarefa e o registro diz só o
+  tipo dele. Antes subia até o servidor, que fechava a conexão e derrubava outro pedido
+  que estivesse nela.
+
 ## Para o painel usar
 
 O painel no ar (`42b1a0d9`) ignora tudo isto e continua funcionando.
@@ -63,10 +84,12 @@ Resposta 200: `{"status": "resolvido", "itemId": "…", "responsavelId": "…"}`
 | `GET /work-queue` e `GET /work-queue/snapshot`, em cada item | `pessoaNome`: texto ou `null` |
 | `GET /dashboard/overview` | `relatoriosPendentes`: número |
 | `GET /cell-requests`, em cada item, e `GET /cell-requests/{id}` | `celula_nome` e `solicitante_nome`: texto ou `null` |
-| as mesmas duas | `nomes_citados`: objeto `{id: nome}`, vazio se ninguém é citado |
+| as mesmas duas | `nomes_citados`: objeto `{id: nome}`, vazio se não há nome a mostrar |
 
-- `nomes_citados` tem o nome de cada id que aparece em `payload_proposto`: pessoas e
-  célula de destino. Para mostrar: `nomes_citados?.[id] ?? id`.
+- `nomes_citados` tem o nome dos ids que aparecem em `payload_proposto`: pessoas e
+  célula de destino. Para o líder, faltam as pessoas que ele não vê em Contatos, como
+  quem já saiu da célula dele. Sem o nome, mostre um texto neutro, nunca o id:
+  `nomes_citados?.[id] ?? "Nome não disponível"`.
 - Na criação e nas respostas de aprovar, recusar, devolver, reenviar e cancelar, os três
   campos vêm `null`. Depois de decidir, recarregue a lista.
 - Líder de célula recebe em `relatoriosPendentes` só o das células ativas dele.
@@ -116,7 +139,8 @@ Precisa estar preenchido no servidor (só os nomes):
 
 - **Concluir trava a conversa e a pessoa antes da pendência.** É a mesma ordem de quem
   recebe mensagem e de quem arquiva a pessoa. Na ordem contrária, as duas ações se
-  travavam e uma era desfeita.
+  travavam e uma era desfeita. Se ainda não há conversa, trava antes o telefone e
+  procura de novo. Quem já tem conversa não paga essa trava.
 - **A anotação não muda a conversa.** Quem concluiu não vira dono, e o robô não é
   pausado. A pessoa não recebe nada, e a IA não lê esse texto. Pendência sem pessoa
   guarda o texto nela mesma.
@@ -131,10 +155,17 @@ Precisa estar preenchido no servidor (só os nomes):
 
 ## Pendente / próximo passo
 
-- `6c79b3b4` mexe em autenticação: pela regra do projeto, pede a revisão da Sarah antes
-  de publicar. Depois, PR e deploy com as chaves fechadas.
+- PR e deploy com as chaves fechadas. Dois commits mexem em `routers/auth.py`:
+  `6c79b3b4`, já lido na revisão do papel da Sarah, e `da82c121`, que veio depois dela.
 - **No primeiro deploy**, os "Escalonamento SLA" antigos cuja pendência já acabou fecham
   sozinhos na próxima passada do motor de atraso.
+- **Conversas em dobro que já existam em produção** continuam travando as mensagens da
+  pessoa: o acerto só impede novas. Falta uma contagem, só de leitura.
+- **SAIR que marca sem querer.** "Quero sair da lista do acampamento", "não me envie nada
+  hoje, estou viajando" e "como faço para descadastrar meu filho do kids?" marcam a
+  pessoa. Resolver antes de abrir o WhatsApp para todos.
+- **Horário de culto sem ninguém pedir.** "Hoje não posso, tem culto" e "obrigado pelos
+  horários dos cultos" recebem o horário. Sem dano.
 - **Painel:** botão de concluir e uso dos campos acima. "Relatórios pendentes" do Hoje
   continua em zero até a tela ler `relatoriosPendentes`: hoje ela conta itens da fila
   que ninguém cria. Em `ChurchPage.tsx` (linhas 854 e 940 do painel no ar), o console
@@ -158,11 +189,11 @@ Precisa estar preenchido no servidor (só os nomes):
 
 ## Verificação
 
-- Suíte sem banco: 6.568 passaram, nenhuma falha. Os 27 pulados (Redis em Docker)
-  passaram quando rodados com Docker.
-- Suíte com PostgreSQL 17 descartável: 911 passaram, nenhum pulado, nenhuma falha.
+- Suíte sem banco, com o Redis em Docker: 6.599 passaram, nenhum pulado, nenhuma falha.
+- Suíte com PostgreSQL 17 descartável: 931 passaram, nenhum pulado, nenhuma falha.
 - Ruff do projeto: os mesmos 6 avisos antigos da base, nenhum novo.
 - Cada conserto foi desfeito sozinho, e algum teste caiu em todos.
-- Cada parte foi retirada sozinha com `git revert`, sem conflito, e o resto continuou
-  passando.
+- Cada parte sai sozinha com `git revert`, sem conflito, e o resto continua passando.
+  O acerto dela sai antes: na fila, `dc264c00`; nos e-mails, `da82c121`; nos pedidos,
+  `c6a0be15` e depois `4916a3c5`.
 - Nenhuma mensagem ou e-mail real, nenhum acesso a produção.
