@@ -152,8 +152,30 @@ it("422 diz o que corrigir e mantém o que foi digitado", async () => {
   expect(alerta).toContain("terça, 19:30");
   expect(alerta).toContain("cada bairro uma vez só");
   expect(alerta).toContain("telefone");
+  expect(alerta).toContain("O CEP leva traço (00000-000).");
   expect(container.querySelector<HTMLInputElement>("#publicEncontro0")?.value).toBe("terça 19h30");
   expect(button("Salvar informações públicas").disabled).toBe(false);
+});
+
+it("diz junto do endereço que o CEP leva traço", async () => {
+  await act(async () => root.render(h(PublicAgentProfile, { token: "tenant", expireSession: mocks.expireSession })));
+  const dica = container.querySelector("#publicEndereco")!.getAttribute("aria-describedby");
+  expect(document.getElementById(dica!)?.textContent).toBe("O CEP leva traço (00000-000).");
+});
+
+it.each([
+  ["põe o traço que falta", "Rua Exemplo, 100, CEP 12345678", "Rua Exemplo, 100, CEP 12345-678"],
+  ["põe o traço que falta", "Rua Exemplo, 100 - Cep.: 12345678 - Centro", "Rua Exemplo, 100 - Cep.: 12345-678 - Centro"],
+  ["não mexe no que já tem", "Rua Exemplo, 100, CEP 12345-678", "Rua Exemplo, 100, CEP 12345-678"],
+  ["sem a palavra CEP, pode ser telefone", "Rua Exemplo, 100, 12345678", "Rua Exemplo, 100, 12345678"],
+  ["nove números não são CEP", "Rua Exemplo, 100, CEP 123456789", "Rua Exemplo, 100, CEP 123456789"],
+])("CEP: %s em %s", async (_caso, digitado, enviado) => {
+  mocks.savePublicAgentProfile.mockImplementation(async (_token, facts) => ({ configured: true, informacoesPublicas: facts }));
+  await act(async () => root.render(h(PublicAgentProfile, { token: "tenant", expireSession: mocks.expireSession })));
+  act(() => change("publicEndereco", digitado));
+  await act(async () => button("Salvar informações públicas").click());
+  expect(mocks.savePublicAgentProfile).toHaveBeenCalledWith("tenant", { ...empty, enderecoIgreja: enviado });
+  expect(container.querySelector<HTMLInputElement>("#publicEndereco")?.value).toBe(enviado);
 });
 
 it("troca de token seguida de GET rejeitado bloqueia dados antigos e oferece retry", async () => {
