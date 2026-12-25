@@ -667,9 +667,9 @@ describe("DashboardScreen — anotação interna da fila", () => {
 
     expect(titulo?.textContent).toBe("Anotação interna");
     expect(campo.labels?.[0]?.textContent).toBe("Anotação");
-    expect(ajuda?.textContent).toContain("Ninguém recebe esta anotação");
-    // O servidor entrega o histórico da conversa, com a anotação, à IA que responde.
-    expect(ajuda?.textContent).toContain("a IA pode usá-la ao responder à pessoa");
+    expect(ajuda?.textContent).toContain("Ninguém recebe esta anotação: ela fica no histórico da conversa.");
+    // O servidor deixa a anotação da equipe fora do que a IA lê.
+    expect(ajuda?.textContent).not.toMatch(/\bIA\b/);
     expect(`${dialog.textContent} ${campo.placeholder}`).not.toMatch(PROMESSA_DE_ENVIO);
   });
 

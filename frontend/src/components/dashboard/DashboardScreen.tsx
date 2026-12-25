@@ -1619,7 +1619,7 @@ function ActionModal({
             disabled={busy}
             onChange={(e) => setText(e.target.value)}
             placeholder="Escreva a anotação sobre esta pessoa."
-            helper="Ninguém recebe esta anotação: ela fica no histórico da conversa, e a IA pode usá-la ao responder à pessoa. Não escreva dado de saúde, família ou outro dado sensível."
+            helper="Ninguém recebe esta anotação: ela fica no histórico da conversa. Não escreva dado de saúde, família ou outro dado sensível."
             // Gate 7.1: paridade com o autoFocus original — o DsDialog foca o
             // alvo marcado ao abrir (fluxo direto de escrita).
             data-autofocus=""
