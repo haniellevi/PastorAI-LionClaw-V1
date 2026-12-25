@@ -12,7 +12,8 @@
  *    (deadline-badge) para conectar a pessoa a uma célula. Essa pendência
  *    fecha com o vínculo.
  *
- * Nos dois fluxos a fonovisita entra na fila, com prazo de 24h.
+ * Nos dois fluxos a fonovisita entra na fila. Ela nasce sem prazo gravado, e a
+ * fila não mostra nenhum: a janela não promete um.
  *
  * Estados: closed · celula-flow · visitante-flow. O submit envia para
  * api-launch-decision (launchDecision) via callback do painel.
@@ -263,15 +264,15 @@ export function DecisionModal({
               ) : vinculo === "celula" ? (
                 <>
                   Ao lançar, a decisão fica registrada e a pessoa fica sem responsável,
-                  sem prazo para conectar à célula. A fonovisita entra na fila, com prazo
-                  de 24h. Próximo passo: em <strong>Aceite da fonovisita</strong>,
+                  sem prazo para conectar à célula. A fonovisita entra na fila.
+                  Próximo passo: em <strong>Aceite da fonovisita</strong>,
                   toque em <strong>Atualizar convites</strong> e convide alguém.
                 </>
               ) : (
                 <>
                   Ao lançar esta decisão, a consolidação começa com prazo de 24h
                   para conectar a pessoa a uma célula. A fonovisita também entra na
-                  fila, com prazo de 24h. Atrasos são escalados. A pendência de célula
+                  fila. Atrasos são escalados. A pendência de célula
                   fecha pelo botão <strong>Vincular célula</strong>, no cadastro da pessoa.
                 </>
               )}

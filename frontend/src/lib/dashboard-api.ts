@@ -85,6 +85,8 @@ export interface WorkItem {
   contexto: string | null;
   status: string | null;
   pessoaId: string | null;
+  /** Nome da pessoa da pendência. Ausente nos servidores que ainda não o mandam. */
+  pessoaNome?: string | null;
   responsavelId: string | null;
   prioridade: number | null;
   /** Capacidade por item, resolvida no backend conforme a conversa atribuída. */
@@ -131,6 +133,8 @@ export interface OverviewStats {
   semInteresse: number;
   porTipo: Record<string, number>;
   porEtapa: Record<string, number>;
+  /** Reuniões passadas sem relatório enviado. Ausente nos servidores que ainda não as contam. */
+  relatoriosPendentes?: number;
 }
 
 export interface QueueActionResult {
@@ -602,40 +606,82 @@ export async function fetchCells(token: string, pageSize = 100): Promise<Page<Ce
 // ---------------------------------------------------------------------------
 // Ações
 // ---------------------------------------------------------------------------
+/** Recusa padrão do servidor (422 em lista), pelo campo que ele não aceitou. */
+const QUEUE_FIELD_REFUSALS: Record<string, string> = {
+  mensagem: "Escreva em até 500 letras.",
+  // O servidor anterior só conhece assumir e atribuir.
+  action:
+    "Concluir ainda não está disponível nesta versão do servidor. Nada foi gravado: a pendência continua aberta.",
+};
+
+function queueRefusal(detail: unknown): string | null {
+  if (typeof detail === "string") return detail;
+  if (Array.isArray(detail)) {
+    const loc: unknown = isRecord(detail[0]) ? detail[0].loc : null;
+    return Array.isArray(loc) ? QUEUE_FIELD_REFUSALS[String(loc.at(-1))] ?? null : null;
+  }
+  return isRecord(detail) && typeof detail.message === "string" ? detail.message : null;
+}
+
+async function postQueueAction(
+  token: string,
+  itemId: string,
+  body: Record<string, unknown>,
+  fallback: string,
+): Promise<QueueActionResult> {
+  const res = await authedFetch(token, `/work-queue/${itemId}/action`, {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+  if (res.ok) return (await res.json()) as QueueActionResult;
+
+  let detail: unknown = null;
+  try {
+    detail = ((await res.json()) as { detail?: unknown }).detail;
+  } catch {
+    /* corpo não-JSON */
+  }
+  const message = queueRefusal(detail);
+
+  // 409 em texto é só "tente de novo": o item continua como estava. Os demais
+  // trazem o estado real de quem chegou antes.
+  if (res.status === 409 && typeof detail !== "string") {
+    const state = isRecord(detail) ? detail : {};
+    throw new StaleItemError(
+      message ?? "Item já tratado por outro usuário.",
+      typeof state.status === "string" ? state.status : null,
+      typeof state.responsavelId === "string" ? state.responsavelId : null,
+    );
+  }
+  throw new ApiError(res.status, message ?? fallback);
+}
+
 export async function queueAction(
   token: string,
   itemId: string,
   action: "assume" | "assign",
   responsavelId?: string,
 ): Promise<QueueActionResult> {
-  const res = await authedFetch(token, `/work-queue/${itemId}/action`, {
-    method: "POST",
-    body: JSON.stringify({ action, responsavelId: responsavelId ?? null }),
-  });
+  return postQueueAction(
+    token,
+    itemId,
+    { action, responsavelId: responsavelId ?? null },
+    "Não foi possível executar a ação.",
+  );
+}
 
-  if (res.status === 409) {
-    let message = "Item já tratado por outro usuário.";
-    let itemStatus: string | null = null;
-    let responsible: string | null = null;
-    try {
-      const body = (await res.json()) as { detail?: unknown };
-      const detail = body.detail;
-      if (isRecord(detail)) {
-        if (typeof detail.message === "string") message = detail.message;
-        if (typeof detail.status === "string") itemStatus = detail.status;
-        if (typeof detail.responsavelId === "string") responsible = detail.responsavelId;
-      }
-    } catch {
-      /* mantém defaults */
-    }
-    throw new StaleItemError(message, itemStatus, responsible);
-  }
-
-  if (!res.ok) {
-    const detail = await readDetail(res);
-    throw new ApiError(res.status, detail ?? "Não foi possível executar a ação.");
-  }
-  return (await res.json()) as QueueActionResult;
+/** Conclui a pendência. `mensagem` (até 500 letras) fica anotada só para a equipe. */
+export async function resolveQueueItem(
+  token: string,
+  itemId: string,
+  mensagem: string,
+): Promise<QueueActionResult> {
+  return postQueueAction(
+    token,
+    itemId,
+    { action: "resolve", mensagem },
+    "Não foi possível concluir a pendência.",
+  );
 }
 
 export async function sendInternalMessage(

@@ -6,7 +6,7 @@
  *  - fonovisita → principal "Fonovisita" (semântica intacta — mesmo callback);
  *  - atendimento/relatorio → principal "Assumir";
  *  - Assumir presente em todos os tipos; Anotação somente quando autorizada;
- *    Atribuir quando permitido;
+ *    Atribuir e Concluir quando permitidos;
  *  - assumido → "Assumido" desabilitado; busy → tudo desabilitado.
  *
  * Sem JSX (createElement): o tsconfig do Next usa jsx:"preserve".
@@ -46,6 +46,7 @@ const callbacks = {
   onMessage: noop,
   onLinkCell: noop,
   onFonovisita: noop,
+  onResolve: noop,
 };
 
 let container: HTMLDivElement;
@@ -60,6 +61,8 @@ function render(item: WorkItem, extra: Record<string, unknown> = {}) {
         responsibleName: null,
         canLinkCell: true,
         canAssignQueue: true,
+        canReassign: false,
+        canResolve: false,
         ...callbacks,
         ...extra,
       }),
@@ -160,11 +163,63 @@ describe("WorkQueueItem — ação principal por tipo (Gate 7)", () => {
   });
 
   it("busy: todas as ações desabilitadas", () => {
-    render(baseItem({ tipo: "visitante" }), { busy: true });
+    render(baseItem({ tipo: "visitante" }), { busy: true, canResolve: true });
     for (const [, meta] of buttons()) expect(meta.disabled).toBe(true);
     for (const button of container.querySelectorAll("button")) {
       expect(button.getAttribute("aria-busy")).toBe("true");
     }
+  });
+
+  it.each([
+    ["visitante", "Conectar à célula"],
+    ["conectar_celula", "Conectar à célula"],
+    ["fonovisita", "Fonovisita"],
+    ["atendimento", "Assumir"],
+    ["relatorio", "Assumir"],
+  ])("%s: quem pode concluir vê 'Concluir' logo depois de '%s'", (tipo, principal) => {
+    const onResolve = vi.fn();
+    const item = baseItem({ tipo, titulo: "Cuidar de Ana Souza" });
+    render(item, { canResolve: true, onResolve });
+
+    expect([...buttons().keys()].slice(0, 2)).toEqual([principal, "Concluir"]);
+    expect(buttons().get("Concluir")!.primary).toBe(false);
+    const concluir = buttonWithText("Concluir")!;
+    expect(concluir.closest("details")).toBeNull();
+    expect(concluir.getAttribute("aria-label")).toBe("Concluir: Cuidar de Ana Souza");
+
+    act(() => concluir.click());
+    expect(onResolve).toHaveBeenCalledExactlyOnceWith(item);
+  });
+
+  it("quem pode trocar o responsável vê 'Trocar responsável' no item que já está com alguém", () => {
+    const onAssign = vi.fn();
+    const item = baseItem({ titulo: "Atender Ana Souza", responsavelId: "u2", status: "assumido" });
+    render(item, { canReassign: true, onAssign });
+
+    expect([...buttons().keys()]).toEqual([
+      "Conectar à célula",
+      "Assumido",
+      "Trocar responsável",
+      "Anotação",
+    ]);
+    const trocar = buttonWithText("Trocar responsável")!;
+    expect(trocar.getAttribute("aria-label")).toBe("Trocar responsável: Atender Ana Souza");
+    expect(container.querySelector("summary")?.textContent).toBe(
+      "Assumir ou Trocar responsável ou Registrar anotação: Atender Ana Souza",
+    );
+
+    act(() => trocar.click());
+    expect(onAssign).toHaveBeenCalledExactlyOnceWith(item);
+  });
+
+  it.each([
+    ["o item não tem responsável", null, true],
+    ["a pessoa não pode trocar", "u2", false],
+  ] as const)("continua 'Atribuir' quando %s", (_caso, responsavelId, canReassign) => {
+    render(baseItem({ responsavelId }), { canReassign });
+
+    expect(buttonWithText("Atribuir")).toBeDefined();
+    expect(buttonWithText("Trocar responsável")).toBeUndefined();
   });
 
   it("expõe a linha como item e dá contexto às ações repetidas", () => {
@@ -209,6 +264,84 @@ describe("WorkQueueItem — ação principal por tipo (Gate 7)", () => {
     render(baseItem({ tipo: "relatorio" }), { conflict: "Já tratado por Ana Lima" });
     const alert = container.querySelector('[role="alert"]');
     expect(alert?.textContent).toContain("Já tratado por Ana Lima");
+  });
+});
+
+describe("WorkQueueItem — de quem é a pendência", () => {
+  const titulo = () => container.querySelector(".dh-item-title")!.textContent;
+
+  it.each([
+    ["conectar_celula", "Conectar nova decisao a uma celula", "Conectar nova decisão a uma célula"],
+    ["atendimento", "Escalonamento SLA: Consolidação aguardando conexão", "Escalonamento SLA: Consolidação aguardando conexão"],
+  ])("%s: o nome aparece no título e em cada ação", (tipo, gravado, texto) => {
+    render(baseItem({ tipo, titulo: gravado, pessoaNome: "Caio Exemplo" }), { canResolve: true });
+
+    expect(titulo()).toBe(`${texto} · Caio Exemplo`);
+    const acoes = [...container.querySelectorAll("button")].map((b) => b.getAttribute("aria-label"));
+    expect(acoes.length).toBeGreaterThan(3);
+    for (const acao of acoes) expect(acao).toMatch(/: .+ · Caio Exemplo$/);
+    expect(container.querySelector("summary .sr-only")?.textContent).toBe(`: ${texto} · Caio Exemplo`);
+  });
+
+  it.each([
+    ["Fonovisita: José Antônio", "José Antônio"],
+    ["Escalonamento SLA: Fonovisita: JOSE  ANTONIO", "José Antônio"],
+    ["Conectar Ana D'Ávila a uma célula", "Ana D’Avila"],
+  ])("não repete o nome que o título já traz: %s", (texto, pessoaNome) => {
+    render(baseItem({ titulo: texto, pessoaNome }));
+
+    expect(titulo()).toBe(texto);
+  });
+
+  it("nome curto dentro de outra palavra não conta como dito", () => {
+    render(baseItem({ titulo: "Falar com Mariana Lima", pessoaNome: "Ana" }));
+
+    expect(titulo()).toBe("Falar com Mariana Lima · Ana");
+  });
+
+  it.each([[undefined], [null], ["  "]])("sem o nome (%j), o título fica como hoje", (pessoaNome) => {
+    render(baseItem({ titulo: "Acolher quem visitou o culto", pessoaNome }));
+
+    expect(titulo()).toBe("Acolher quem visitou o culto");
+  });
+});
+
+describe("WorkQueueItem — textos que o servidor grava com código ou sem acento", () => {
+  const CODIGO = "6f44bbd1-2c53-4c0e-9d8a-1f2e3d4c5b6a";
+  const contexto = () => container.querySelector(".dh-item-meta")?.textContent;
+
+  it.each([
+    ["Conectar nova decisao a uma celula", "Conectar nova decisão a uma célula"],
+    ["Escalonamento SLA: Conectar nova decisao a uma celula", "Escalonamento SLA: Conectar nova decisão a uma célula"],
+  ])("o título antigo aparece com acento: %s", (gravado, mostrado) => {
+    render(baseItem({ titulo: gravado }));
+
+    expect(container.querySelector(".dh-item-title")?.textContent).toBe(mostrado);
+  });
+
+  it.each([
+    [`Decisao ${CODIGO} (visitante) — conectar em ate 24h`, "Decisão de visitante. Conectar em até 24h"],
+    [`Decisão ${CODIGO} (visitante), conectar em até 24h`, "Decisão de visitante. Conectar em até 24h"],
+    [`SLA fonovisita sem resposta do líder (work_queue:${CODIGO})`, "SLA fonovisita sem resposta do líder"],
+    [`SLA relatorio sem resposta do líder (work_queue:${CODIGO})`, "SLA relatório sem resposta do líder"],
+    [`SLA conexao sem resposta do líder (consolidacao:${CODIGO})`, "SLA conexão sem resposta do líder"],
+  ])("o contexto aparece em palavras e sem código: %s", (gravado, mostrado) => {
+    render(baseItem({ contexto: gravado }));
+
+    expect(contexto()).toBe(mostrado);
+  });
+
+  it.each([
+    "Fonovisita para Camila Contato",
+    "Decisao do conselho (visitante) — conectar em ate 24h",
+    `Decisao ${CODIGO} (visitante) — conectar em ate 24h. Falar com a mãe antes`,
+    `Decisão ${CODIGO} (visitante), conectar em até 24h. Falar com a mãe antes`,
+    `Combinado com a Ana: SLA fonovisita sem resposta do líder (work_queue:${CODIGO})`,
+    `SLA visita sem resposta do líder (work_queue:${CODIGO})`,
+  ])("texto de outro formato aparece inteiro: %s", (gravado) => {
+    render(baseItem({ contexto: gravado }));
+
+    expect(contexto()).toBe(gravado);
   });
 });
 

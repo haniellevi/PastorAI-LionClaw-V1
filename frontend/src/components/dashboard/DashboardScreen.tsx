@@ -7,9 +7,9 @@
  * Membro, operador e liderança sem tipo de fila recebem Agenda, avisos, célula
  * e atalhos reais, sem um template pastoral indevido.
  *
- *  - work-queue-item por tipo com ações diretas (assumir/atribuir/anotação/
- *    conectar à célula/fonovisita), consumindo api-queue-action, api-link-cell,
- *    api-pipeline e api-send-internal-message;
+ *  - work-queue-item por tipo com ações diretas (assumir/atribuir/concluir/
+ *    anotação/conectar à célula/fonovisita), consumindo api-queue-action,
+ *    api-link-cell, api-pipeline e api-send-internal-message;
  *  - deadline-badge que transiciona dentro->alerta->atrasado sem reload e
  *    reordena a fila por urgência (tick periódico);
  *  - próximas ações por responsável.
@@ -63,6 +63,7 @@ import {
   linkCell,
   queueAction,
   queueFonovisita,
+  resolveQueueItem,
   sendInternalMessage,
   type Cell,
   type OverviewStats,
@@ -75,6 +76,7 @@ import {
 } from "@/lib/dashboard-responsibilities";
 import { compareUrgency } from "@/lib/deadline";
 import { fetchUpcomingEvents, type EventItem } from "@/lib/events-api";
+import { isHidden } from "@/lib/hidden-features";
 import { Icon, type IconKey } from "@/lib/icons";
 import { canSee } from "@/lib/permissions";
 import { usePermissions } from "@/lib/permissions-context";
@@ -85,14 +87,42 @@ import { CentralPendingContext } from "./CentralPendingContext";
 import { NextActions } from "./NextActions";
 import { PrivateMemoryIndicator } from "./PrivateMemoryIndicator";
 import { TodayContext } from "./TodayContext";
-import { WorkQueueItem } from "./WorkQueueItem";
+import { WorkQueueItem, workItemTitle } from "./WorkQueueItem";
 
 const TICK_MS = 30_000;
 const RESOLVE_ANIM_MS = 220;
 const DASHBOARD_QUEUE_PAGE_SIZE = 25;
 
 type Tab = "todos" | "meus";
-type ModalKind = "assign" | "message" | "linkCell";
+type ModalKind = "assign" | "message" | "linkCell" | "resolve";
+
+const RESOLVE_TEXT_MAX = 500;
+
+/** O que concluir não faz, nos tipos em que alguém pode esperar que faça. */
+const RESOLVE_NOTICES: Record<string, string> = {
+  conectar_celula:
+    "Concluir não vincula a pessoa à célula. Se ainda falta o vínculo, resolva isso antes.",
+  fonovisita:
+    "A etapa da fonovisita se confirma em Consolidar. Concluir aqui só tira a pendência da lista.",
+};
+
+/**
+ * Avisos de atraso que o servidor fecha junto com a pendência. O contexto deles
+ * termina com a origem: a própria pendência ou, ao conectar à célula, a
+ * consolidação da mesma pessoa.
+ */
+function linkedDelayAlerts(items: WorkItem[], resolved: WorkItem): WorkItem[] {
+  return items.filter(({ contexto, pessoaId }) => {
+    if (!contexto?.startsWith("SLA ")) return false;
+    return (
+      contexto.endsWith(`(work_queue:${resolved.id})`) ||
+      (resolved.tipo === "conectar_celula" &&
+        resolved.pessoaId !== null &&
+        pessoaId === resolved.pessoaId &&
+        contexto.includes("(consolidacao:"))
+    );
+  });
+}
 
 function activateDashboardLink(
   event: ReactMouseEvent<HTMLAnchorElement>,
@@ -115,6 +145,12 @@ function activateDashboardLink(
 interface ModalState {
   kind: ModalKind;
   item: WorkItem;
+}
+
+/** Recusa mostrada na janela de concluir. `closed`: a pendência já saiu da lista desta pessoa. */
+interface ResolveRefusal {
+  text: string;
+  closed?: boolean;
 }
 
 interface Toast {
@@ -241,6 +277,7 @@ export function DashboardScreen() {
     hasWorkQueue,
     canLinkCell,
     canAssignQueue,
+    managesQueue,
     showOverview,
     showTeamWorkload,
   } = responsibilities;
@@ -276,7 +313,7 @@ export function DashboardScreen() {
   const locallyRemovedItemIds = useRef<Set<string>>(new Set());
   const modalRef = useRef<ModalState | null>(modal);
   modalRef.current = modal;
-  const relocatedAssignmentModal = useRef<ModalState | null>(null);
+  const relocatedModal = useRef<ModalState | null>(null);
 
   useEffect(() => {
     if (canUseCellLink) return;
@@ -650,11 +687,11 @@ export function DashboardScreen() {
     document.getElementById("dashboard-queue-title")?.focus();
   }, [queueFocusRequest]);
 
-  // DsDialog restaura o invocador ao desmontar. Se a linha mudou de grupo
-  // durante um conflito, esse elemento pode não existir mais.
+  // DsDialog restaura o invocador ao desmontar. Se a linha mudou de grupo ou
+  // saiu da fila durante um conflito, esse elemento pode não existir mais.
   useEffect(() => {
-    if (!relocatedAssignmentModal.current || modal === relocatedAssignmentModal.current) return;
-    relocatedAssignmentModal.current = null;
+    if (!relocatedModal.current || modal === relocatedModal.current) return;
+    relocatedModal.current = null;
     if (!modal && document.activeElement === document.body) {
       document.getElementById("dashboard-queue-title")?.focus();
     }
@@ -680,10 +717,6 @@ export function DashboardScreen() {
     : Math.max(queueTotal, openItems.length);
 
   // ---- resumo do escopo (dados reais; sem deltas inventados) ----------------
-  const relatoriosPendentes = useMemo(
-    () => openItems.filter((i) => i.tipo === "relatorio").length,
-    [openItems],
-  );
   const membros = overview?.porTipo?.membro;
   const summaryRows: SummaryRow[] = [
     {
@@ -714,8 +747,8 @@ export function DashboardScreen() {
       key: "relatorios",
       label: "Relatórios pendentes",
       icon: "document",
-      value: relatoriosPendentes,
-      sub: "itens abertos no seu escopo",
+      value: overview?.relatoriosPendentes,
+      sub: "reuniões sem relatório enviado",
       target: "relatorios",
     },
     {
@@ -774,7 +807,7 @@ export function DashboardScreen() {
       if (responsibleId !== item.responsavelId) {
         const currentModal = modalRef.current;
         if (currentModal?.kind === "assign" && currentModal.item.id === item.id) {
-          relocatedAssignmentModal.current = currentModal;
+          relocatedModal.current = currentModal;
         } else if (!currentModal && (
           document.activeElement?.closest("[data-q]")?.getAttribute("data-q") === item.id ||
           // Chromium desfoca um botão quando ele fica disabled durante a ação.
@@ -933,6 +966,51 @@ export function DashboardScreen() {
     [canUseCellLink, token, flashToast, removeWithAnim, handleSessionError],
   );
 
+  const handleResolve = useCallback(
+    async (item: WorkItem, mensagem: string): Promise<ResolveRefusal | null> => {
+      if (!token) return null;
+      const closed = [item, ...linkedDelayAlerts(items, item)];
+      setBusyItemId(item.id);
+      clearConflict(item.id);
+      try {
+        await resolveQueueItem(token, item.id, mensagem);
+        flashToast({
+          kind: "ok",
+          text: item.pessoaId
+            ? "Pendência concluída. O texto ficou anotado na conversa e nada foi enviado."
+            : "Pendência concluída.",
+        });
+        closed.forEach(({ id }) => removeWithAnim(id));
+        setModal((current) =>
+          current?.kind === "resolve" && current.item.id === item.id ? null : current,
+        );
+        setQueueFocusRequest((request) => request + 1);
+        return null;
+      } catch (err) {
+        if (handleSessionError(err)) return null;
+        // 404: a pendência passou para outra pessoa e saiu do alcance de quem a tinha.
+        const lost = err instanceof ApiError && err.status === 404;
+        if (lost || (err instanceof StaleItemError && err.itemStatus)) {
+          relocatedModal.current = modalRef.current;
+          (lost ? [item] : closed).forEach(({ id }) => patchItem(id, { status: "resolvido" }));
+          return {
+            text: `Esta pendência ${lost ? "não está mais na sua lista" : "já estava concluída"}, então nada foi gravado agora. Copie o seu texto se ainda precisar dele.`,
+            closed: true,
+          };
+        }
+        return {
+          text:
+            err instanceof ApiError || err instanceof StaleItemError
+              ? err.message
+              : "Não foi possível concluir a pendência.",
+        };
+      } finally {
+        setBusyItemId((current) => (current === item.id ? null : current));
+      }
+    },
+    [token, items, clearConflict, flashToast, removeWithAnim, patchItem, handleSessionError],
+  );
+
   const handleFonovisita = useCallback(
     async (item: WorkItem) => {
       if (!token || !item.pessoaId) {
@@ -941,8 +1019,15 @@ export function DashboardScreen() {
       }
       setBusyItemId(item.id);
       try {
-        await queueFonovisita(token, item.pessoaId);
-        flashToast({ kind: "ok", text: "Fonovisita registrada na trilha." });
+        const { status } = await queueFonovisita(token, item.pessoaId);
+        flashToast({
+          kind: "ok",
+          text: `${
+            status === "created"
+              ? "Fonovisita colocada na fila."
+              : "Esta fonovisita já estava na fila e continua pendente."
+          } Para concluir, o consolidador confirma a etapa em Consolidar.`,
+        });
       } catch (err) {
         if (handleSessionError(err)) return;
         flashToast({
@@ -1224,6 +1309,11 @@ export function DashboardScreen() {
                             }
                             canLinkCell={canUseCellLink}
                             canAssignQueue={canUseAssignment}
+                            canReassign={managesQueue}
+                            canResolve={
+                              managesQueue ||
+                              (user != null && item.responsavelId === user.appUserId)
+                            }
                             busy={busyItemId !== null}
                             resolving={resolvingIds.has(item.id)}
                             conflict={conflicts[item.id] ?? null}
@@ -1238,6 +1328,7 @@ export function DashboardScreen() {
                               if (canUseCellLink) setModal({ kind: "linkCell", item: it });
                             }}
                             onFonovisita={handleFonovisita}
+                            onResolve={(it) => setModal({ kind: "resolve", item: it })}
                           />
                         ))}
                       </div>
@@ -1302,7 +1393,7 @@ export function DashboardScreen() {
 
         {hasWorkQueue ? (
           <div className="dh-support" aria-label="Contexto das suas responsabilidades">
-          {normalizedRoles.includes("admin") && token ? (
+          {normalizedRoles.includes("admin") && token && !isHidden("conteudoPrivado") ? (
             <PrivateMemoryIndicator
               key={`${token}:${user?.churchId}:${user?.appUserId}:${rolesKey}`}
               token={token}
@@ -1373,6 +1464,7 @@ export function DashboardScreen() {
       (modal.kind !== "message" || modal.item.canMessage) ? (
         <ActionModal
           modal={modal}
+          canReassign={managesQueue}
           members={members}
           cells={cells}
           busy={busyItemId !== null}
@@ -1380,6 +1472,7 @@ export function DashboardScreen() {
           onAssign={handleAssign}
           onMessage={handleMessage}
           onLinkCell={handleLinkCell}
+          onResolve={handleResolve}
         />
       ) : null}
 
@@ -1402,12 +1495,13 @@ export function DashboardScreen() {
 }
 
 // ---------------------------------------------------------------------------
-// Modal de ações (atribuir / anotação / conectar à célula) — DsDialog da
+// Modal de ações (atribuir / anotação / conectar à célula / concluir) — DsDialog da
 // fundação, substituição mecânica: mesmas opções, callbacks e estados; Esc,
 // trap de foco, backdrop e retorno de foco vêm do primitive.
 // ---------------------------------------------------------------------------
 function ActionModal({
   modal,
+  canReassign,
   members,
   cells,
   busy,
@@ -1415,8 +1509,10 @@ function ActionModal({
   onAssign,
   onMessage,
   onLinkCell,
+  onResolve,
 }: {
   modal: ModalState;
+  canReassign: boolean;
   members: TeamLookupMember[];
   cells: Cell[];
   busy: boolean;
@@ -1424,23 +1520,42 @@ function ActionModal({
   onAssign: (item: WorkItem, responsavelId: string) => void;
   onMessage: (item: WorkItem, mensagem: string) => void;
   onLinkCell: (item: WorkItem, celulaId: string) => void;
+  onResolve: (item: WorkItem, mensagem: string) => Promise<ResolveRefusal | null>;
 }) {
   const { kind, item } = modal;
   const [text, setText] = useState("");
+  const [refusal, setRefusal] = useState<ResolveRefusal | null>(null);
+  const resolveForm = useRef<HTMLFormElement | null>(null);
   const activeCells = cells.filter((c) => c.ativo && c.liderId);
   const eligibleMembers = members.filter((member) =>
     member.tiposFila.includes(item.tipo),
   );
 
+  // Enquanto grava, o campo fica desabilitado e perde o foco: a recusa o devolve.
+  useEffect(() => {
+    if (refusal) resolveForm.current?.querySelector("textarea")?.focus();
+  }, [refusal]);
+
   const title =
     kind === "assign"
-      ? "Atribuir responsável"
+      ? `${canReassign && item.responsavelId !== null ? "Trocar" : "Atribuir"} responsável`
       : kind === "message"
         ? "Anotação interna"
-        : "Conectar à célula";
+        : kind === "resolve"
+          ? "Concluir pendência"
+          : "Conectar à célula";
 
   return (
-    <DsDialog open className="dh-action-dialog" onClose={onClose} title={title} description={item.titulo}>
+    <DsDialog
+      open
+      className="dh-action-dialog"
+      onClose={() => {
+        // Fechar no meio da gravação perderia o texto de uma recusa.
+        if (kind !== "resolve" || !busy) onClose();
+      }}
+      title={title}
+      description={workItemTitle(item)}
+    >
       {kind === "assign" ? (
         <div className="dh-picker">
           {eligibleMembers.length === 0 ? (
@@ -1504,7 +1619,7 @@ function ActionModal({
             disabled={busy}
             onChange={(e) => setText(e.target.value)}
             placeholder="Escreva a anotação sobre esta pessoa."
-            helper="Ninguém recebe esta anotação: ela fica no histórico da conversa, e a IA pode usá-la ao responder à pessoa. Não escreva dado de saúde, família ou outro dado sensível."
+            helper="Ninguém recebe esta anotação: ela fica no histórico da conversa. Não escreva dado de saúde, família ou outro dado sensível."
             // Gate 7.1: paridade com o autoFocus original — o DsDialog foca o
             // alvo marcado ao abrir (fluxo direto de escrita).
             data-autofocus=""
@@ -1516,6 +1631,61 @@ function ActionModal({
             <DsButton type="submit" disabled={!text.trim()} loading={busy}>
               Registrar anotação
             </DsButton>
+          </div>
+        </form>
+      ) : null}
+
+      {kind === "resolve" ? (
+        <form
+          ref={resolveForm}
+          onSubmit={async (e) => {
+            e.preventDefault();
+            const value = text.trim();
+            if (!value || busy || refusal?.closed) return;
+            setRefusal(null);
+            setRefusal(await onResolve(item, value));
+          }}
+        >
+          {RESOLVE_NOTICES[item.tipo] ? (
+            <DsBanner kind="warning">{RESOLVE_NOTICES[item.tipo]}</DsBanner>
+          ) : null}
+          {refusal ? <DsBanner kind="error">{refusal.text}</DsBanner> : null}
+          <DsField
+            label="O que foi feito?"
+            as="textarea"
+            rows={4}
+            required
+            maxLength={RESOLVE_TEXT_MAX}
+            value={text}
+            disabled={busy}
+            readOnly={refusal?.closed}
+            onChange={(e) => setText(e.target.value)}
+            helper={
+              refusal?.closed
+                ? undefined
+                : `Obrigatório, ${text.length} de ${RESOLVE_TEXT_MAX} letras. ${
+                    item.pessoaId
+                      ? "Fica anotado na conversa da pessoa, só para a equipe. Nada é enviado a ela."
+                      : "Fica guardado na pendência, só para a equipe."
+                  }`
+            }
+            data-autofocus=""
+          />
+          <div className="dh-modal-foot">
+            {refusal?.closed ? (
+              <DsButton variant="tertiary" onClick={onClose}>
+                Fechar
+              </DsButton>
+            ) : (
+              <>
+                <DsButton variant="tertiary" disabled={busy} onClick={onClose}>
+                  Cancelar
+                </DsButton>
+                <DsButton type="submit" disabled={!text.trim()} loading={busy}>
+                  Concluir
+                </DsButton>
+              </>
+            )}
           </div>
         </form>
       ) : null}

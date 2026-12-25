@@ -43,18 +43,20 @@ it("quem já participa de célula: diz que fica sem responsável e qual é o pr�
   expect(nota()).toContain("sem responsável");
   expect(nota()).toContain("Aceite da fonovisita");
   expect(nota()).toContain("Atualizar convites");
-  // Só a conexão com a célula fica sem prazo: a fonovisita tem.
   expect(nota()).toContain("sem prazo para conectar à célula");
-  expect(nota()).toContain("A fonovisita entra na fila, com prazo de 24h");
+  // A fila não mostra prazo na fonovisita: a janela não promete um.
+  expect(nota()).toContain("A fonovisita entra na fila. Próximo passo");
+  expect(nota()).not.toContain("24h");
   // Nada disso acontece no servidor.
   expect(texto()).not.toMatch(/assum/i);
   expect(texto()).not.toMatch(/avisad|notificad/i);
 });
 
-it("visitante: avisa, antes de confirmar, os dois prazos e como fechar a pendência de célula", () => {
+it("visitante: avisa, antes de confirmar, o prazo da célula e como fechar essa pendência", () => {
   act(() => document.querySelector<HTMLInputElement>('input[value="visitante"]')!.click());
   expect(nota()).toContain("prazo de 24h para conectar a pessoa a uma célula");
-  expect(nota()).toContain("A fonovisita também entra na fila, com prazo de 24h");
+  expect(nota()).toContain("A fonovisita também entra na fila. Atrasos são escalados");
+  expect(nota().match(/24h/g)).toHaveLength(1);
   expect(nota()).toContain("A pendência de célula fecha pelo botão Vincular célula, no cadastro da pessoa");
   // Se a pendência aberta impede arquivar depende da versão do servidor: a janela não promete.
   expect(nota()).not.toMatch(/arquiv/i);

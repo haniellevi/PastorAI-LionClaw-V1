@@ -331,6 +331,24 @@ describe("ContatosScreen — arquivamento de Pessoa (M7B-W3.2B)", () => {
     expect(dashboardMock.fetchCells).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    [0, "0 pessoas neste filtro"],
+    [1, "1 pessoa neste filtro"],
+    [2, "2 pessoas neste filtro"],
+  ])("a contagem de %i concorda com o número: %s", async (total, texto) => {
+    apiMock.fetchContactsPage.mockResolvedValue({
+      items: [contact, contactB].slice(0, total),
+      page: 1,
+      pageSize: 50,
+      total,
+    });
+
+    act(() => root.render(h(ContatosScreen, {})));
+    await flush();
+
+    expect(container.querySelector(".people-toolbar .people-meta")?.textContent).toBe(texto);
+  });
+
   it("não exibe linhas da aba anterior enquanto o novo filtro carrega ou falha", async () => {
     let rejectVisitors!: (reason: unknown) => void;
     apiMock.fetchContactsPage

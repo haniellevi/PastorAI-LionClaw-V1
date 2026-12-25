@@ -17,6 +17,7 @@ import { DsIconButton } from "@/components/ds/IconButton";
 import { StatusPill, type PillTone } from "@/components/dashboard/StatusPill";
 import { Icon } from "@/lib/icons";
 import { ApiError } from "@/lib/dashboard-api";
+import { proposalRows, requestTypeLabel } from "@/lib/cell-request-view";
 import {
   approveRequest,
   rejectRequest,
@@ -26,19 +27,6 @@ import {
 import { formatPublishedAt } from "@/components/minha-celula/format";
 import type { FlashToast } from "./types";
 
-const TYPE_LABELS: Record<string, string> = {
-  alterar_dia: "Alterar dia",
-  alterar_horario: "Alterar horário",
-  alterar_endereco: "Alterar endereço",
-  alterar_anfitriao: "Alterar anfitrião",
-  alterar_auxiliar: "Alterar auxiliar",
-  transferir_membro: "Transferir membro",
-  remover_membro: "Remover membro",
-  multiplicacao: "Multiplicação",
-  nomear_lider: "Nomeação de líder",
-  abrir_celula: "Abertura de célula",
-};
-
 const STATUS_META: Record<string, { label: string; tone: PillTone }> = {
   aguardando: { label: "Aguardando", tone: "warn" },
   ajuste_solicitado: { label: "Ajuste solicitado", tone: "accent" },
@@ -47,28 +35,9 @@ const STATUS_META: Record<string, { label: string; tone: PillTone }> = {
   cancelada: { label: "Cancelada", tone: "muted" },
 };
 
-const PAYLOAD_LABELS: Record<string, string> = {
-  dia_reuniao: "Dia",
-  horario: "Horário",
-  endereco: "Endereço",
-  anfitriao_id: "Anfitrião",
-  auxiliar_id: "Auxiliar",
-  membro_id: "Membro",
-  celula_destino_id: "Célula destino",
-  novo_lider_id: "Novo líder",
-  membros_transferidos_ids: "Membros transferidos",
-  nome_nova_celula: "Nome da nova célula",
-};
-
-function typeLabel(tipo: string): string {
-  return TYPE_LABELS[tipo] ?? tipo;
-}
-
-function renderValue(value: unknown): string {
-  if (value === null || value === undefined || value === "") return "—";
-  if (Array.isArray(value)) return value.length ? value.join(", ") : "—";
-  if (typeof value === "object") return JSON.stringify(value);
-  return String(value);
+export function RequestStatusPill({ status }: { status: string }) {
+  const { label, tone } = STATUS_META[status] ?? { label: status, tone: "muted" as PillTone };
+  return <StatusPill tone={tone}>{label}</StatusPill>;
 }
 
 type Mode = null | "reject" | "adjust";
@@ -93,11 +62,12 @@ export function RequestDecisionPanel({
   const [fieldError, setFieldError] = useState<string | null>(null);
   const [busy, setBusy] = useState<null | "approve" | "reject" | "adjust">(null);
 
-  const status = STATUS_META[request.status] ?? { label: request.status, tone: "muted" as PillTone };
+  /** Está com o líder para corrigir: o servidor só deixa a Central rejeitar. */
+  const isReturned = request.status === "ajuste_solicitado";
   const isAbertura = request.tipo === "abrir_celula";
   const isNomeacao = request.tipo === "nomear_lider" || isAbertura;
   const isMultiplicacao = request.tipo === "multiplicacao";
-  const payloadEntries = Object.entries(request.payload_proposto ?? {});
+  const proposal = proposalRows(request);
 
   async function approve() {
     if (busy || (isNomeacao && !confirmed)) return;
@@ -159,9 +129,9 @@ export function RequestDecisionPanel({
   return (
     <section className="card" aria-label="Decisão da solicitação">
       <div className="panel-title">
-        <Icon name="document" /> {typeLabel(request.tipo)}
+        <Icon name="document" /> {requestTypeLabel(request.tipo)}
         <div className="right">
-          <StatusPill tone={status.tone}>{status.label}</StatusPill>
+          <RequestStatusPill status={request.status} />
           {onClose ? (
             <DsIconButton label="Fechar detalhe" onClick={onClose} className="cc-req-close">
               <Icon name="close" />
@@ -183,22 +153,37 @@ export function RequestDecisionPanel({
           </p>
         ) : null}
 
-        {isNomeacao ? <p><strong>{request.candidato_nome ?? request.candidato_id}</strong> para liderar <strong>{request.celula_nome ?? String(request.payload_proposto.nome ?? request.celula_id)}</strong>. Proposta {request.versao_proposta}.</p> : null}
+        {isNomeacao ? <p><strong>{request.candidato_nome ?? "Pessoa sem nome disponível"}</strong> para liderar <strong>{request.celula_nome ?? String(request.payload_proposto.nome ?? "a célula")}</strong>. Proposta {request.versao_proposta}.</p> : null}
         {isAbertura && request.status === "aprovada" && request.celula_criada_id ? (
           <p><a href={`#celulas/${request.celula_criada_id}`}>Ver célula criada</a></p>
         ) : null}
-        {/* Payload proposto — LEITURA apenas (Central não edita). */}
+        {/* De onde vem e o que propõe — LEITURA apenas (Central não edita). */}
         <dl className="payload-view">
-          {payloadEntries.length === 0 ? (
-            <dd>Sem dados adicionais.</dd>
-          ) : (
-            payloadEntries.map(([k, v]) => (
-              <div key={k}>
-                <dt>{PAYLOAD_LABELS[k] ?? k}</dt>
-                <dd>{renderValue(v)}</dd>
-              </div>
-            ))
-          )}
+          {request.celula_nome ? (
+            <div>
+              <dt>Célula</dt>
+              <dd>{request.celula_nome}</dd>
+            </div>
+          ) : null}
+          {request.solicitante_nome ? (
+            <div>
+              <dt>Quem pediu</dt>
+              <dd>{request.solicitante_nome}</dd>
+            </div>
+          ) : null}
+          {proposal.map(({ label, before, after }) => (
+            <div key={label}>
+              <dt>{label}</dt>
+              {before ? <dd>Antes: {before}</dd> : null}
+              <dd>{before ? `Depois: ${after}` : after}</dd>
+            </div>
+          ))}
+          {proposal.length === 0 ? (
+            <div>
+              <dt>Proposta</dt>
+              <dd>Sem dados adicionais.</dd>
+            </div>
+          ) : null}
         </dl>
 
         {request.observacao_central ? (
@@ -209,6 +194,13 @@ export function RequestDecisionPanel({
             </div>
             <p className="notice-body">{request.observacao_central}</p>
           </div>
+        ) : null}
+
+        {isReturned ? (
+          <p className="muted-note" style={{ marginTop: "var(--s3)" }}>
+            Este pedido voltou para o líder corrigir. Se ele não vai refazer, ou se a célula trocou de líder, rejeite
+            para liberar um pedido novo.
+          </p>
         ) : null}
 
         {isNomeacao && request.status === "aguardando" ? <label>
@@ -230,7 +222,7 @@ export function RequestDecisionPanel({
               error={fieldError ?? undefined}
               placeholder="Explique para o líder o que precisa ser revisto."
             />
-            <div className="chip-actions" style={{ marginTop: "var(--s3)" }}>
+            <div className="chip-actions">
               <DsButton
                 variant={mode === "reject" ? "danger" : "primary"}
                 onClick={() => void submitObservacao()}
@@ -252,15 +244,19 @@ export function RequestDecisionPanel({
             </div>
           </div>
         ) : (
-          <div className="chip-actions" style={{ marginTop: "var(--s3)" }}>
-            <DsButton variant="primary" onClick={() => void approve()} loading={busy === "approve"} disabled={anyBusy || (isNomeacao && (!confirmed || !request.versao_proposta))}>
-              <Icon name="check" />
-              <span>Aprovar</span>
-            </DsButton>
-            <DsButton variant="secondary" onClick={() => setMode("adjust")} disabled={anyBusy}>
-              <Icon name="refresh" />
-              <span>Pedir ajuste</span>
-            </DsButton>
+          <div className="chip-actions">
+            {isReturned ? null : (
+              <>
+                <DsButton variant="primary" onClick={() => void approve()} loading={busy === "approve"} disabled={anyBusy || (isNomeacao && (!confirmed || !request.versao_proposta))}>
+                  <Icon name="check" />
+                  <span>Aprovar</span>
+                </DsButton>
+                <DsButton variant="secondary" onClick={() => setMode("adjust")} disabled={anyBusy}>
+                  <Icon name="refresh" />
+                  <span>Pedir ajuste</span>
+                </DsButton>
+              </>
+            )}
             <DsButton variant="danger" onClick={() => setMode("reject")} disabled={anyBusy}>
               <Icon name="close" />
               <span>Rejeitar</span>

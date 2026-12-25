@@ -13,6 +13,9 @@ import { ApiError } from "@/lib/dashboard-api";
 type Cell = PublicAgentProfileFacts["celulas"][number] & { id: number };
 const EMPTY: PublicAgentProfileFacts = { enderecoIgreja: null, horariosCulto: null, celulas: [] };
 const optional = (text: string) => text.trim() || null;
+const CEP_HINT = "O CEP leva traço (00000-000).";
+/** O servidor lê oito números seguidos como telefone e recusa. Depois da palavra CEP, só falta o traço. */
+const hyphenateCep = (text: string) => text.replace(/\b(CEP[\s:.–-]*\d{5})(\d{3})(?!\d)/gi, "$1-$2");
 
 export function PublicAgentProfile({ token, expireSession }: { token: string; expireSession: () => void }) {
   const [configured, setConfigured] = useState<boolean | null>(null);
@@ -72,7 +75,7 @@ export function PublicAgentProfile({ token, expireSession }: { token: string; ex
     event.preventDefault();
     if (!canEdit || currentScope.current !== scope) return;
     const cleaned: PublicAgentProfileFacts = {
-      enderecoIgreja: optional(facts.enderecoIgreja ?? ""),
+      enderecoIgreja: optional(hyphenateCep(facts.enderecoIgreja ?? "")),
       horariosCulto: optional(facts.horariosCulto ?? ""),
       celulas: cells.map(({ bairro, nome, encontro }) => ({
         bairro: bairro.trim(), nome: nome.trim(), encontro: optional(encontro ?? ""),
@@ -98,6 +101,8 @@ export function PublicAgentProfile({ token, expireSession }: { token: string; ex
       else if (reason instanceof ApiError && reason.status === 409) {
         setConfigured(false);
         setError("Aguarde a configuração do agente pela plataforma antes de salvar.");
+      } else if (reason instanceof ApiError && reason.status === 422) {
+        setError(`Não foi possível salvar. Retire telefone, líder e endereço residencial. ${CEP_HINT} Use cada bairro uma vez só e escreva o encontro com dia e hora, como terça, 19h ou terça, 19:30.`);
       } else {
         setError(reason instanceof ApiError ? reason.message : "Não foi possível salvar as informações públicas.");
       }
@@ -117,7 +122,8 @@ export function PublicAgentProfile({ token, expireSession }: { token: string; ex
       <fieldset disabled={!canEdit} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
         <div className="field">
           <label htmlFor="publicEndereco">Endereço institucional da igreja</label>
-          <input id="publicEndereco" maxLength={400} value={visibleFacts.enderecoIgreja ?? ""} onChange={(event) => { setFacts((current) => ({ ...current, enderecoIgreja: event.target.value })); setSuccess(false); }} />
+          <input id="publicEndereco" aria-describedby="publicEnderecoDica" maxLength={400} value={visibleFacts.enderecoIgreja ?? ""} onChange={(event) => { setFacts((current) => ({ ...current, enderecoIgreja: event.target.value })); setSuccess(false); }} />
+          <p id="publicEnderecoDica" className="helper">{CEP_HINT}</p>
         </div>
         <div className="field">
           <label htmlFor="publicHorarios">Horários dos cultos</label>

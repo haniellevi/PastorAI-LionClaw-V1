@@ -201,6 +201,11 @@ describe("sigilo pastoral e recibo privado", () => {
     expect(spy.mock.calls[2]?.[1]).toMatchObject({cache:"no-store"});
   });
 
+  it("servidor que apaga sem recibo responde 204 e isso é sucesso", async () => {
+    vi.stubGlobal("fetch",vi.fn().mockResolvedValue(new Response(null,{status:204})));
+    await expect(deleteConversation("t","c")).resolves.toBeNull();
+  });
+
   it("não oculta recusa do servidor para leitura do recibo", async () => {
     vi.stubGlobal("fetch",vi.fn().mockResolvedValue({ok:false,status:403}));
     await expect(fetchConversationDeletionReceipt("t","c")).rejects.toMatchObject({status:403});

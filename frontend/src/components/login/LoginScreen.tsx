@@ -441,8 +441,8 @@ function LoginForm({ route, navigate }: { route: string; navigate: (route: strin
                       <>
                         Olá, <strong>{aInfo.nome}</strong>.{" "}
                         {aInfo.precisaCadastro
-                          ? "complete seu cadastro e defina sua senha para acessar "
-                          : "defina sua senha para acessar "}
+                          ? "Complete seu cadastro e defina sua senha para acessar "
+                          : "Defina sua senha para acessar "}
                         <strong>{aInfo.igreja}</strong>.
                       </>
                     ) : (

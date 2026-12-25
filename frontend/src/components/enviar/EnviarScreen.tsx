@@ -33,6 +33,7 @@ import { StatusPill } from "@/components/dashboard/StatusPill";
 import { SessionExpiredError } from "@/lib/api";
 import { useAuth } from "@/lib/auth-context";
 import { ApiError } from "@/lib/dashboard-api";
+import { isHidden } from "@/lib/hidden-features";
 import { Icon } from "@/lib/icons";
 import {
   getMultiplicacoesList,
@@ -62,6 +63,8 @@ export function EnviarScreen() {
   const [requestsReload, setRequestsReload] = useState(0);
   const [requestNotice, setRequestNotice] = useState("");
   const canRequest = canEvaluate || (user?.roles.includes("lider_celula") ?? false);
+  const showAbertura = !isHidden("pedidoAbrirCelula");
+  const showNomeacao = !isHidden("pedidoNomearLider");
   const [candidate, setCandidate] = useState<ContactLookup | null>(null);
   const loadCandidates = useCallback((q: string, page: number, signal: AbortSignal) =>
     fetchContactLookupPage(token!, { q, page, pageSize: 25, signal }), [token]);
@@ -146,9 +149,9 @@ export function EnviarScreen() {
           </>}
       </section> : null}
 
-      {canRequest && token ? <section id="enviar-pedidos" tabIndex={-1} className="card card-pad" aria-label="Nomeações">
-        <AberturaForm token={token} onCreated={() => setRequestsReload(n => n + 1)} />
-        <NomeacaoForm token={token} onCreated={() => setRequestsReload(n => n + 1)} />
+      {canRequest && token ? <section id="enviar-pedidos" tabIndex={-1} className="card card-pad" aria-label={showAbertura || showNomeacao ? "Nomeações" : "Meus pedidos"}>
+        {showAbertura ? <AberturaForm token={token} onCreated={() => setRequestsReload(n => n + 1)} /> : null}
+        {showNomeacao ? <NomeacaoForm token={token} onCreated={() => setRequestsReload(n => n + 1)} /> : null}
         {requestNotice ? <p role="status">{requestNotice}</p> : null}
         <MyRequestsList token={token} reloadToken={requestsReload} onToast={notice => setRequestNotice(notice.text)} />
       </section> : null}

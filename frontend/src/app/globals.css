@@ -4364,6 +4364,7 @@ table.data-table {
   color: var(--accent);
 }
 .choice .cs {
+  display: block; /* embaixo do nome, que na janela é inline-flex */
   font-size: 12px;
   color: var(--muted);
   margin-top: 3px;
@@ -6533,10 +6534,9 @@ table.data-table {
   color: color-mix(in oklch, var(--text-on-action) 82%, transparent);
 }
 
-/* Ações sensíveis (dado da célula → Solicitação para a Central).
-   Escopado a .mc-stack: .chip-actions também é usada pelo RequestDecisionPanel
-   da Central (fora deste escopo) — não restilizar aquela superfície. */
-.mc-stack .chip-actions {
+/* Grupo de botões que quebra de linha com respiro: os dados da célula (Minha
+   Célula) e a decisão do pedido (Central). */
+.chip-actions {
   display: flex;
   flex-wrap: wrap;
   gap: var(--s3);
@@ -6815,6 +6815,14 @@ table.data-table {
   outline: 2px solid var(--selection-strong);
   outline-offset: -2px;
 }
+/* Pedido na lista do líder: mesmo respiro das outras listas dentro de cartão. */
+.req-item {
+  padding: var(--s3) var(--s4);
+  border-bottom: 1px solid var(--border);
+}
+.req-item:last-child {
+  border-bottom: none;
+}
 .req-row .nm {
   font-weight: 560;
   font-size: 13.5px;
@@ -6822,6 +6830,9 @@ table.data-table {
 .req-row .sub {
   font-size: 12px;
   color: var(--muted);
+}
+.req-row .pill {
+  flex: none;
 }
 
 /* Detalhe da solicitação — payload proposto em leitura (Central não edita) */
@@ -6838,12 +6849,12 @@ table.data-table {
   font-size: 12px;
 }
 .payload-view dd {
-  margin: 0 0 var(--s2);
+  margin: 0;
   font-weight: 540;
   word-break: break-word;
 }
-.payload-view dd:last-child {
-  margin-bottom: 0;
+.payload-view div + div {
+  margin-top: var(--s2);
 }
 .central-stack {
   display: grid;
@@ -8182,6 +8193,19 @@ table.data-table {
   min-height: 52px;
 }
 
+/* Com o "Concluir" são quatro ações na linha: abaixo de 1280px elas descem para
+   baixo do texto, em vez de espremer o título da pendência. */
+@media (max-width: 1279px) {
+  .dh-item {
+    flex-wrap: wrap;
+  }
+  .dh-item-actions {
+    width: 100%;
+    justify-content: flex-start;
+    padding-left: calc(42px + var(--s3));
+  }
+}
+
 @media (max-width: 1100px) {
   .dh-support {
     grid-template-columns: 1fr;
@@ -8206,14 +8230,6 @@ table.data-table {
     grid-column: 1 / -1;
     justify-content: flex-start;
     padding-left: calc(36px + var(--s3));
-  }
-  .dh-item {
-    flex-wrap: wrap;
-  }
-  .dh-item-actions {
-    width: 100%;
-    justify-content: flex-start;
-    padding-left: calc(42px + var(--s3));
   }
 }
 
@@ -8717,6 +8733,9 @@ table.data-table {
   }
   .ib .conv {
     min-height: 64px;
+    /* a lista é uma coluna flex: com muitas conversas a linha encolhia até os
+       64px e a etiqueta de uma caía por cima do nome da de baixo */
+    flex-shrink: 0;
   }
   .ib-filter-btn {
     min-height: 44px;

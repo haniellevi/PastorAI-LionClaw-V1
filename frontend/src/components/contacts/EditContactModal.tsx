@@ -13,7 +13,7 @@ import { Field } from "@/components/ui/Field";
 import type { Contact, UpdateContactInput } from "@/lib/contacts-api";
 
 // "Líder" saiu dos tipos manuais: líder de célula é derivado do vínculo com
-// célula ativa (regra 2026-07-06); a aptidão é decidida pela coordenação em avaliação própria.
+// célula ativa (regra 2026-07-06); quem pode ser escolhido é a marca do Reencontro, na ficha.
 const TIPOS = [
   { value: "contato", label: "Contato" },
   { value: "visitante", label: "Visitante" },
@@ -177,7 +177,7 @@ export function EditContactModal({ contact, busy, error, onClose, onSubmit }: Ed
             />
           ) : null}
 
-          <p>A aptidão à liderança é decidida pela coordenação no painel de avaliação do cadastro.</p>
+          <p>Para a pessoa poder ser escolhida como líder, marque o Reencontro na ficha dela.</p>
 
           <div className="modal-foot" hidden={discardRequested}>
             <button type="button" className="btn btn-sm" onClick={requestClose} disabled={busy}>

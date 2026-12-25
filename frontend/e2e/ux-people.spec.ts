@@ -2,9 +2,10 @@ import { expect, test, type Page, type Route } from "@playwright/test";
 
 import type { Contact, CreateContactInput } from "@/lib/contacts-api";
 import type { Page as ApiPage } from "@/lib/dashboard-api";
+import { HIDDEN_FEATURES } from "../src/lib/hidden-features";
 import {
-  API_URL, APP_URL, armBrowserSafety, attachJson, loginThroughUi,
-  resetHarness, type BrowserSafety,
+  API_URL, APP_URL, armBrowserSafety, attachJson, harnessRequests, loginThroughUi,
+  resetHarness, showHiddenFeatures, type BrowserSafety,
 } from "./support/helpers";
 
 const CELL_ID = "00000000-0000-4000-8000-000000000020";
@@ -320,9 +321,26 @@ for (const width of [390, 1440]) {
 }
 
 for (const width of [390, 1440]) {
+  test(`ficha sem as sugestões de visita escondidas, e sem consultar em ${width}px`, async ({ page, request }) => {
+    test.skip(!HIDDEN_FEATURES.sugestoesPorVisita, "As sugestões por visita voltaram ao painel.");
+    await page.setViewportSize({ width, height: 1000 });
+    const safety = await armBrowserSafety(page);
+    await peopleFixture(page);
+    await loginThroughUi(page);
+    await page.goto("/gestao#contatos");
+    await page.getByRole("button", { name: "Abrir pessoa: Marina Laboratório", exact: true }).click();
+    const ficha = page.getByRole("region", { name: "Detalhes de Marina Laboratório" });
+    await expect(ficha.getByRole("button", { name: "Vincular célula", exact: true })).toBeVisible();
+    await expect(ficha.getByRole("region", { name: "Avaliação de aptidão à liderança", exact: true })).toBeVisible();
+    await expect(ficha.getByText("Sugestões de vínculo por visita")).toHaveCount(0);
+    expect((await harnessRequests(request)).some((entry) => entry.path.endsWith("/visit-cell-suggestion"))).toBe(false);
+    expectSafety(safety);
+  });
+
   test(`Pessoa confirma sugestão de visita em etapa separada em ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 1000 });
     const safety = await armBrowserSafety(page);
+    await showHiddenFeatures(page);
     await peopleFixture(page);
     const evidence = {
       pessoa_id: "ux-person-1", pessoa_nome: "Marina Laboratório",

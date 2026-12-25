@@ -58,7 +58,11 @@ export interface CellRequest {
   celula_criada_id?: string | null;
   solicitante_id: string | null;
   pessoa_id: string | null;
+  /** Nomes para quem decide: só na lista e no detalhe, e só nos servidores que os mandam. */
   celula_nome?: string | null;
+  solicitante_nome?: string | null;
+  /** Nome de cada id citado em `payload_proposto` (pessoas e célula de destino). */
+  nomes_citados?: Record<string, string> | null;
   candidato_nome?: string | null;
   candidato_id?: string | null;
   versao_proposta?: number;
@@ -108,9 +112,18 @@ export class CellRequestConflictError extends ApiError {
   }
 }
 
+/** Algumas recusas citam o nome interno do campo, da regra ou da situação; na tela fica só a frase. */
+function inPlainWords(detail: string): string {
+  if (detail.includes("em ajuste_solicitado")) {
+    return "Esta solicitação não está mais devolvida para ajuste. Feche e veja a situação dela na lista.";
+  }
+  const text = detail.replace(/^[a-z]+(_[a-z]+)+: /, "").replace(/ \(segregação [\d.]+\)$/, "");
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
 async function detailOrFallback(res: Response, fallback: string): Promise<string> {
   const detail = await readDetail(res);
-  return detail ?? fallback;
+  return detail ? inPlainWords(detail) : fallback;
 }
 
 /**

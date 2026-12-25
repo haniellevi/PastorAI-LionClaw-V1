@@ -7,7 +7,7 @@
  *
  * Espelha backend/tests/test_permissions_central_only.py.
  */
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   allowedScreens,
@@ -20,6 +20,10 @@ import {
   type PermissionMatrix,
 } from "./permissions";
 import type { Role } from "./roles";
+
+/** Partes escondidas neste teste. Vazio = todas à mostra. */
+const escondidas = vi.hoisted(() => new Set<string>());
+vi.mock("./hidden-features", () => ({ isHidden: (parte: string) => escondidas.has(parte) }));
 
 const RELATORIOS = "relatorios";
 const CENTRAL_CELULA = "central-celula";
@@ -230,5 +234,35 @@ describe("B3 — Conversas (inbox) restrita aos papéis fixos de atendimento", (
   it("admin mantém acesso implícito mesmo com matriz restritiva", () => {
     expect(canSee("inbox", ["admin"], { membro: [] })).toBe(true);
     expect(canSee("inbox", ["admin", "membro"], { membro: [] })).toBe(true);
+  });
+});
+
+describe("abas escondidas por enquanto", () => {
+  beforeEach(() => {
+    escondidas.add("universidadeVida").add("capacitacaoDestino");
+  });
+  afterEach(() => escondidas.clear());
+
+  it.each(["universidade-vida", "capacitacao"])(
+    "%s não abre para ninguém, nem para o administrador ou com permissão gravada",
+    (tela) => {
+      for (const papel of ["admin", "pastor", "lider_consol"] as const) {
+        const gravada: PermissionMatrix = { [papel]: ["dashboard", tela] };
+        expect(canSee(tela, [papel])).toBe(false);
+        expect(canSee(tela, [papel], gravada)).toBe(false);
+        expect(allowedScreens([papel], gravada)).not.toContain(tela);
+      }
+    },
+  );
+
+  it("esconder uma não leva a outra nem as telas vizinhas", () => {
+    escondidas.delete("capacitacaoDestino");
+    for (const papel of ["admin", "pastor"] as const) {
+      expect(canSee("universidade-vida", [papel])).toBe(false);
+      expect(canSee("capacitacao", [papel])).toBe(true);
+      expect(allowedScreens([papel])).toEqual(
+        expect.arrayContaining(["dashboard", "consolidar", "consol-individual", "g12", "central-celula"]),
+      );
+    }
   });
 });

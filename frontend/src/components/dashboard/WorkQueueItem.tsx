@@ -1,8 +1,8 @@
 /**
  * work-queue-item — item da fila pastoral (estados pending/resolving/resolved).
  * Renderiza por tipo (visitante/atendimento/relatorio/conectar_celula/fonovisita)
- * com ações diretas: assumir, atribuir, anotação interna, conectar à célula e
- * (re)agendar fonovisita. As ações são delegadas ao painel via callbacks.
+ * com ações diretas: assumir, atribuir, concluir, anotação interna, conectar à
+ * célula e (re)agendar fonovisita. As ações são delegadas ao painel via callbacks.
  *
  * Gate 7 (Diamante Lapidado): linha contínua (não card) com avatar circular do
  * tipo, prazo com ícone+texto (nunca só cor), ação PRINCIPAL do tipo como
@@ -14,8 +14,8 @@
  *                                remove a pendência atual);
  *  - atendimento/relatorio    → principal: Assumir;
  *  - Assumir segue presente em todos os tipos; Anotação só aparece quando a
- *    capacidade por item veio confirmada pelo servidor; Atribuir depende da
- *    capacidade explícita recebida do painel.
+ *    capacidade por item veio confirmada pelo servidor; Atribuir e Concluir
+ *    dependem da capacidade explícita recebida do painel.
  */
 import { DsButton } from "@/components/ds/Button";
 import { Icon, type IconKey } from "@/lib/icons";
@@ -34,6 +34,41 @@ const TYPE_VISUAL: Record<string, { icon: IconKey; cls: "v" | "h" | "r" }> = {
 
 const DEFAULT_VISUAL = { icon: "alert" as IconKey, cls: "h" as const };
 
+/** Só letras e números, sem acento e com um espaço em cada ponta, para comparar por palavra inteira. */
+const words = (text: string) =>
+  ` ${text
+    .normalize("NFKD")
+    .replace(/\p{M}/gu, "")
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .trim()} `;
+
+/** Título da pendência com o nome da pessoa, quando o próprio título ainda não o traz. */
+export function workItemTitle({ titulo, pessoaNome }: WorkItem): string {
+  // O servidor grava este título sem acento, e o aviso de atraso o repete.
+  const title = titulo.replace("Conectar nova decisao a uma celula", "Conectar nova decisão a uma célula");
+  const nome = pessoaNome?.trim();
+  if (!nome || words(title).includes(words(nome))) return title;
+  return `${title} · ${nome}`;
+}
+
+// Duas escritas do mesmo aviso: a antiga, sem acento e com travessão, e a que o banco grava hoje.
+const DECISION_CONTEXT = /^Decis[aã]o [0-9a-f-]{36} \(visitante\)(?: —|,) conectar em at[eé] 24h$/;
+const DELAY_CONTEXT =
+  /^SLA (relatorio|conexao|fonovisita) sem resposta do líder \((?:work_queue|consolidacao):[0-9a-f-]{36}\)$/;
+const DELAY_KIND: Record<string, string> = { relatorio: "relatório", conexao: "conexão" };
+
+/**
+ * Contexto da pendência em palavras, sem o código que o servidor grava junto.
+ * Só para exibir: o painel acha os avisos ligados à pendência pelo valor gravado.
+ * Texto de outro formato volta inteiro.
+ */
+function workItemContext(contexto: string): string {
+  return contexto
+    .replace(DECISION_CONTEXT, "Decisão de visitante. Conectar em até 24h")
+    .replace(DELAY_CONTEXT, (_, kind: string) => `SLA ${DELAY_KIND[kind] ?? kind} sem resposta do líder`);
+}
+
 export interface WorkQueueItemProps {
   item: WorkItem;
   /** Ênfase preenchida reservada à primeira tarefa visível. */
@@ -45,6 +80,10 @@ export interface WorkQueueItemProps {
   canLinkCell: boolean;
   /** Capacidade de atribuir itens da fila, já resolvida pelo painel. */
   canAssignQueue: boolean;
+  /** Pode tirar a pendência de quem está com ela e passar a outra pessoa (pastor ou administrador). */
+  canReassign: boolean;
+  /** Pode concluir este item, já resolvido pelo painel (responsável, pastor ou administrador). */
+  canResolve: boolean;
   /** Desabilita ações enquanto uma requisição do item está em curso. */
   busy?: boolean;
   /** Marca a saída animada (resolved) antes da remoção da lista. */
@@ -56,6 +95,7 @@ export interface WorkQueueItemProps {
   onMessage: (item: WorkItem) => void;
   onLinkCell: (item: WorkItem) => void;
   onFonovisita: (item: WorkItem) => void;
+  onResolve: (item: WorkItem) => void;
 }
 
 export function WorkQueueItem({
@@ -65,6 +105,8 @@ export function WorkQueueItem({
   responsibleName,
   canLinkCell,
   canAssignQueue,
+  canReassign,
+  canResolve,
   busy = false,
   resolving = false,
   conflict = null,
@@ -73,8 +115,10 @@ export function WorkQueueItem({
   onMessage,
   onLinkCell,
   onFonovisita,
+  onResolve,
 }: WorkQueueItemProps) {
   const visual = TYPE_VISUAL[item.tipo] ?? DEFAULT_VISUAL;
+  const title = workItemTitle(item);
   const isLinkCellItem =
     item.tipo === "visitante" || item.tipo === "conectar_celula";
   const showLinkCellAction = canLinkCell && isLinkCellItem;
@@ -83,6 +127,7 @@ export function WorkQueueItem({
   const assumido = item.status === "assumido";
   // Ação principal do TIPO: Conectar à célula > Fonovisita > Assumir.
   const assumeIsPrimary = !showLinkCellAction && !isFonovisita;
+  const reassign = canReassign && item.responsavelId !== null;
 
   return (
     <div
@@ -97,8 +142,8 @@ export function WorkQueueItem({
       </span>
 
       <div className="dh-item-body">
-        <strong className="dh-item-title">{item.titulo}</strong>
-        {item.contexto ? <div className="dh-item-meta">{item.contexto}</div> : null}
+        <strong className="dh-item-title">{title}</strong>
+        {item.contexto ? <div className="dh-item-meta">{workItemContext(item.contexto)}</div> : null}
         <div className="dh-item-line">
           {responsibleName ? (
             <span className="dh-item-resp">
@@ -121,7 +166,7 @@ export function WorkQueueItem({
             variant={priority ? "primary" : "secondary"}
             disabled={busy}
             aria-busy={busy || undefined}
-            aria-label={`Conectar à célula: ${item.titulo}`}
+            aria-label={`Conectar à célula: ${title}`}
             onClick={() => onLinkCell(item)}
           >
             <Icon name="link" />
@@ -134,7 +179,7 @@ export function WorkQueueItem({
             variant={priority ? "primary" : "secondary"}
             disabled={busy}
             aria-busy={busy || undefined}
-            aria-label={`Registrar fonovisita: ${item.titulo}`}
+            aria-label={`Fonovisita: ${title}`}
             onClick={() => onFonovisita(item)}
           >
             <Icon name="phone" />
@@ -147,10 +192,22 @@ export function WorkQueueItem({
             variant={priority ? "primary" : "secondary"}
             disabled={busy || assumido}
             aria-busy={busy || undefined}
-            aria-label={`${assumido ? "Assumido" : "Assumir"}: ${item.titulo}`}
+            aria-label={`${assumido ? "Assumido" : "Assumir"}: ${title}`}
             onClick={() => onAssume(item)}
           >
             {assumido ? "Assumido" : "Assumir"}
+          </DsButton>
+        ) : null}
+
+        {canResolve ? (
+          <DsButton
+            variant="secondary"
+            disabled={busy}
+            aria-busy={busy || undefined}
+            aria-label={`Concluir: ${title}`}
+            onClick={() => onResolve(item)}
+          >
+            Concluir
           </DsButton>
         ) : null}
 
@@ -158,16 +215,16 @@ export function WorkQueueItem({
           <details className="action-disclosure dh-item-more">
             <summary>{[
               !assumeIsPrimary ? "Assumir" : "",
-              canAssignQueue ? "Atribuir" : "",
+              canAssignQueue ? (reassign ? "Trocar responsável" : "Atribuir") : "",
               item.canMessage ? "Registrar anotação" : "",
-            ].filter(Boolean).join(" ou ")}<span className="sr-only">: {item.titulo}</span></summary>
+            ].filter(Boolean).join(" ou ")}<span className="sr-only">: {title}</span></summary>
             <div className="action-disclosure-body">
               {!assumeIsPrimary ? (
                 <DsButton
                   variant="tertiary"
                   disabled={busy || assumido}
                   aria-busy={busy || undefined}
-                  aria-label={`${assumido ? "Assumido" : "Assumir"}: ${item.titulo}`}
+                  aria-label={`${assumido ? "Assumido" : "Assumir"}: ${title}`}
                   onClick={() => onAssume(item)}
                 >
                   {assumido ? "Assumido" : "Assumir"}
@@ -178,10 +235,10 @@ export function WorkQueueItem({
                   variant="tertiary"
                   disabled={busy}
                   aria-busy={busy || undefined}
-                  aria-label={`Atribuir responsável: ${item.titulo}`}
+                  aria-label={`${reassign ? "Trocar" : "Atribuir"} responsável: ${title}`}
                   onClick={() => onAssign(item)}
                 >
-                  Atribuir
+                  {reassign ? "Trocar responsável" : "Atribuir"}
                 </DsButton>
               ) : null}
               {item.canMessage ? (
@@ -189,7 +246,7 @@ export function WorkQueueItem({
                   variant="tertiary"
                   disabled={busy}
                   aria-busy={busy || undefined}
-                  aria-label={`Registrar anotação interna: ${item.titulo}`}
+                  aria-label={`Registrar anotação interna: ${title}`}
                   onClick={() => onMessage(item)}
                 >
                   Anotação

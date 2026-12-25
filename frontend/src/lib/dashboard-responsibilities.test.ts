@@ -27,6 +27,17 @@ describe("resolveDashboardResponsibilities", () => {
     },
   );
 
+  it.each([
+    [["admin"], true],
+    [["pastor"], true],
+    [["lider_celula", "pastor"], true],
+    [["lider_g12"], false],
+    [["lider_consol"], false],
+    [["lider_celula"], false],
+  ] as const)("%j cuida da pendência que está com outra pessoa: %s", (roles, expected) => {
+    expect(resolveDashboardResponsibilities(roles).managesQueue).toBe(expected);
+  });
+
   it("faz o papel amplo vencer sem perder os atalhos acumulados", () => {
     const result = resolveDashboardResponsibilities([
       "membro",

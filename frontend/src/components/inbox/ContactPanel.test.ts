@@ -19,6 +19,10 @@ const authState = vi.hoisted(() => ({
   expireSession: vi.fn(),
 }));
 
+/** Partes escondidas neste teste. Vazio = todas à mostra. */
+const escondidas = vi.hoisted(() => new Set<string>());
+vi.mock("@/lib/hidden-features", () => ({ isHidden: (parte: string) => escondidas.has(parte) }));
+
 vi.mock("@/lib/auth-context", () => ({
   useAuth: () => ({
     token: "tok-1",
@@ -148,6 +152,7 @@ function pressEscape(target: EventTarget = document) {
 }
 
 beforeEach(() => {
+  escondidas.clear();
   authState.roles = ["admin"];
   resetPrivate.mockClear();
   authState.expireSession.mockClear();
@@ -420,4 +425,14 @@ it('não oferece reset sem pessoa vinculada', async () => {
     pessoaId: null, telefone: '550000000000', onClose: vi.fn(), onResetPrivateContent: resetPrivate,
   })));
   expect(findButton('Excluir conteúdo privado da pessoa')).toBeUndefined();
+});
+
+it("escondida, a exclusão do conteúdo privado some até para o administrador; os pedidos continuam", async () => {
+  escondidas.add("conteudoPrivado");
+  apiMock.fetchContactDetail.mockResolvedValue(detail());
+  await renderPanel();
+  expect(findButton("Excluir conteúdo privado da pessoa")).toBeUndefined();
+  expect(container.textContent).not.toContain("Conteúdo privado");
+  expect(findButton("Editar dados")).toBeDefined();
+  expect(container.querySelector('[data-testid="private-erasure-requests"]')).not.toBeNull();
 });

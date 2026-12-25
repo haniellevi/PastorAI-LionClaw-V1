@@ -5,8 +5,9 @@
  *
  * Área RESTRITA: só abre para CONSOLIDATION_ROLES (admin · pastor · lider_consol);
  * os demais papéis veem o access-denied. Reúne a fila de consolidação individual
- * (com deadline-badge de 24h nos visitantes), a prévia da próxima Universidade da
- * Vida (botão locked-em-breve) e a base 100% consolidada com filtros.
+ * (com deadline-badge de 24h nos visitantes) e a base 100% consolidada com filtros.
+ * A prévia da próxima Universidade da Vida (botão locked-em-breve) fica escondida
+ * junto com a aba dela: `universidadeVida`, em lib/hidden-features.ts.
  *
  * Lançar decisão abre o decision-modal (célula/visitante). Ver progresso abre o
  * track-modal da trilha individual.
@@ -20,6 +21,7 @@ import { canConsolidate, derivedStages, etapaLabel, mergeStages, nextMandatory }
 import type { Contact } from "@/lib/contacts-api";
 import { computeDeadline } from "@/lib/deadline";
 import { initials } from "@/lib/g12-api";
+import { isHidden } from "@/lib/hidden-features";
 import { Icon, type IconKey } from "@/lib/icons";
 
 import { AssignmentPanel } from "./AssignmentPanel";
@@ -77,6 +79,7 @@ export function ConsolidarScreen() {
   }
 
   const showSkeleton = c.loading && !c.loaded;
+  const concludedKind = isHidden("universidadeVida") ? "individual" : "individual e/ou UV";
 
   const stats: Array<{ icon: IconKey; label: string; value: string | number; delta: string; alert?: boolean }> = [
     {
@@ -90,7 +93,7 @@ export function ConsolidarScreen() {
       icon: "check",
       label: "Consolidação concluída",
       value: consolidated.length,
-      delta: "individual e/ou UV",
+      delta: concludedKind,
     },
     {
       icon: "clock",
@@ -158,7 +161,7 @@ export function ConsolidarScreen() {
             <span>
               <Icon name="user" /> Em acompanhamento
             </span>
-            <span className="count">{showSkeleton ? "Carregando…" : c.loaded ? `${pending.length} pessoas na lista` : "Lista indisponível"}</span>
+            <span className="count">{showSkeleton ? "Carregando…" : c.loaded ? `${pending.length} ${pending.length === 1 ? "pessoa" : "pessoas"} na lista` : "Lista indisponível"}</span>
           </div>
           {showSkeleton ? (
             <div className="queue">
@@ -232,7 +235,7 @@ export function ConsolidarScreen() {
           <span>
             <Icon name="check" /> Consolidação concluída
           </span>
-          <span className="count">· individual e/ou UV</span>
+          <span className="count">· {concludedKind}</span>
         </div>
         <div className="filter-bar">
           <div className="fg">
@@ -255,7 +258,7 @@ export function ConsolidarScreen() {
             </select>
           </div>
           {c.loaded ? <div className="fcount">
-            <strong>{filteredConsolidated.length}</strong> pessoas
+            <strong>{filteredConsolidated.length}</strong> {filteredConsolidated.length === 1 ? "pessoa" : "pessoas"}
           </div> : null}
         </div>
         {showSkeleton ? (
@@ -309,7 +312,7 @@ export function ConsolidarScreen() {
 
         <p className="people-meta">Contagens das pessoas carregadas dentro do seu acesso atual.</p>
       </details> : null}
-      <details className="people-disclosure people-overview">
+      {isHidden("universidadeVida") ? null : <details className="people-disclosure people-overview">
         <summary>Universidade da Vida: disponibilidade</summary>
           <div className="people-module-info">
             <div className="panel-title">
@@ -355,7 +358,7 @@ export function ConsolidarScreen() {
               </button>
             </div>
           </div>
-      </details>
+      </details>}
 
       {c.decisionOpen ? (
         <DecisionModal

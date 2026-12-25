@@ -339,8 +339,8 @@ test.describe("M09 · gates críticos locais e sem efeitos externos", () => {
       return route.fulfill({ status: 404 });
     });
     await page.reload();
-    await expect(page.getByText("Cadastro indisponível nesta versão do servidor.")).toBeVisible();
-    await expect(page.getByLabel("Endereço institucional")).toHaveCount(0);
+    await expect(page.getByLabel("Endereço institucional da igreja")).toBeEnabled();
+    await expect(page.getByLabel("Endereço institucional", { exact: true })).toHaveCount(0);
     expect(unsupportedCapabilityRequests).toBe(1);
     expect(safety.externalRequests).toEqual([]);
     expect(safety.pageErrors).toEqual([]);
@@ -355,6 +355,56 @@ test.describe("M09 · gates críticos locais e sem efeitos externos", () => {
     expect(safety.pageErrors).toEqual([]);
     expect(safety.consoleErrors).toHaveLength(1);
     expect(safety.consoleErrors[0]).toContain("404");
+  });
+
+  test("servidor sem a rota nova: informações públicas salvam e reabrem no desktop e no mobile por teclado", async ({
+    page,
+    request,
+  }) => {
+    await resetHarness(request, {performance:true});
+    const safety = await armBrowserSafety(page);
+    await page.route("**/igreja/cadastro/capabilities", (route) => route.fulfill({ status: 404 }));
+    await loginThroughUi(page);
+    await page.goto("/gestao#cadastro-igreja", { waitUntil: "domcontentloaded" });
+
+    const endereco = page.getByLabel("Endereço institucional da igreja");
+    await expect(endereco).toBeEnabled();
+    await endereco.fill("Rua Exemplo, 100");
+    await endereco.press("Tab");
+    await expect(page.getByLabel("Horários dos cultos")).toBeFocused();
+    await page.getByLabel("Horários dos cultos").fill("Domingo, 19h");
+    await page.getByRole("button", { name: "Adicionar célula" }).click();
+    await page.getByLabel("Bairro da célula 1").fill("Centro");
+    await page.getByLabel("Nome da célula 1").fill("Célula Modelo");
+    await page.getByLabel("Dia e horário do encontro 1 (opcional)").fill("terça, 19h");
+    await page.getByRole("button", { name: "Salvar informações públicas" }).click();
+    await expect(page.getByText("Informações públicas salvas.")).toBeVisible();
+    const saves = (await harnessRequests(request)).filter(
+      (entry) => entry.method === "PUT" && entry.path === "/agent/public-profile",
+    );
+    expect(saves).toHaveLength(1);
+    expect(saves[0]?.body).toEqual({
+      enderecoIgreja: "Rua Exemplo, 100",
+      horariosCulto: "Domingo, 19h",
+      celulas: [{ bairro: "Centro", nome: "Célula Modelo", encontro: "terça, 19h" }],
+    });
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.reload();
+    await expect(page.getByLabel("Endereço institucional da igreja")).toHaveValue("Rua Exemplo, 100");
+    await expect(page.getByLabel("Nome da célula 1")).toHaveValue("Célula Modelo");
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
+    await page.getByRole("button", { name: "Remover célula 1" }).click();
+    await page.getByRole("button", { name: "Salvar informações públicas" }).click();
+    await expect(page.getByText("Informações públicas salvas.")).toBeVisible();
+    const cleared = (await harnessRequests(request)).filter(
+      (entry) => entry.method === "PUT" && entry.path === "/agent/public-profile",
+    );
+    expect(cleared.at(-1)?.body).toMatchObject({ celulas: [] });
+    expect((await harnessRequests(request)).filter((entry) => entry.path === "/igreja/cadastro")).toHaveLength(0);
+    expect(safety.externalRequests).toEqual([]);
+    expect(safety.pageErrors).toEqual([]);
+    expect(safety.consoleErrors.every((message) => message.includes("404"))).toBe(true);
   });
 
   test("conexão WhatsApp gera QR somente no mock local", async ({

@@ -200,9 +200,10 @@ test("CAP-13: exibe aviso apenas quando envioBloqueado=true e 409 preserva texto
   // 3. envioBloqueado === true: exibe banner warning acessível e 409 preserva texto + anexo
   await page.locator(".conv").filter({ hasText: "Contato Bloqueado Fictício" }).click();
   await expect(page.getByRole("heading", { name: "Contato Bloqueado Fictício", exact: true })).toBeVisible();
-  const warningBanner = page.locator('.ib-banners .ds-banner--warning[role="status"]');
+  const warnings = page.locator('.ib-banners .ds-banner--warning[role="status"]');
+  const warningBanner = warnings.filter({ hasText: "Envio manual bloqueado" });
   await expect(warningBanner).toBeVisible();
-  await expect(warningBanner).toContainText("Envio manual bloqueado");
+  await expect(warnings.filter({ hasText: "O envio pelo painel está fechado." })).toBeVisible();
 
   // Tentativa de envio de texto com 409
   await composer.fill("Rascunho preservado após 409");

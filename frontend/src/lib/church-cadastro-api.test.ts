@@ -2,19 +2,18 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { fetchChurchCadastroCapability, getChurchCadastro, saveChurchCadastro } from "./church-cadastro-api";
 import { SessionExpiredError } from "./api";
+import { ApiError } from "./dashboard-api";
 
 let fetchMock: ReturnType<typeof vi.fn>;
 beforeEach(() => { fetchMock = vi.fn(); vi.stubGlobal("fetch", fetchMock); });
 afterEach(() => vi.unstubAllGlobals());
 
-it("só reconhece capability version:1 e não usa cache", async () => {
+it("version:1 diz que a rota nova existe, 404 diz que não existe, e nada usa cache", async () => {
   fetchMock.mockResolvedValueOnce(Response.json({ version: 1 }))
-    .mockResolvedValueOnce(Response.json({ version: 2 }))
     .mockResolvedValueOnce(new Response(null, { status: 404 }));
   expect(await fetchChurchCadastroCapability("token-a")).toBe(true);
   expect(await fetchChurchCadastroCapability("token-a")).toBe(false);
-  expect(await fetchChurchCadastroCapability("token-a")).toBe(false);
-  expect(fetchMock).toHaveBeenCalledTimes(3);
+  expect(fetchMock).toHaveBeenCalledTimes(2);
   for (const [url, init] of fetchMock.mock.calls) {
     expect(url).toContain("/igreja/cadastro/capabilities");
     expect(init.cache).toBe("no-store");
@@ -22,10 +21,14 @@ it("só reconhece capability version:1 e não usa cache", async () => {
   }
 });
 
-it("falha fechada em erro e preserva expiração de sessão", async () => {
+it("rede, servidor com erro e versão desconhecida viram erro, nunca \"rota não existe\"", async () => {
   fetchMock.mockRejectedValueOnce(new Error("offline"))
+    .mockResolvedValueOnce(new Response(null, { status: 503 }))
+    .mockResolvedValueOnce(Response.json({ version: 2 }))
     .mockResolvedValueOnce(new Response(null, { status: 401 }));
-  expect(await fetchChurchCadastroCapability("token-a")).toBe(false);
+  await expect(fetchChurchCadastroCapability("token-a")).rejects.toBeInstanceOf(ApiError);
+  await expect(fetchChurchCadastroCapability("token-a")).rejects.toMatchObject({ status: 503 });
+  await expect(fetchChurchCadastroCapability("token-a")).rejects.toBeInstanceOf(ApiError);
   await expect(fetchChurchCadastroCapability("token-a")).rejects.toBeInstanceOf(SessionExpiredError);
 });
 

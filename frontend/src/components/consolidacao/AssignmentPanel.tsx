@@ -135,12 +135,14 @@ function AssignmentPanelContent({ team, onChanged }: AssignmentPanelProps) {
   const name = (id: string | null) => id === user?.appUserId ? "Você" : (team ?? members).find(member => member.usuarioId === id)?.nome ?? (id ? "Responsável atual" : "Sem responsável efetivo");
   return <section className="card" aria-label="Aceite da fonovisita">
     <div className="panel-title"><span>Aceite da fonovisita</span><button type="button" className="btn btn-sm" disabled={busy} onClick={() => { setNotice(null); void load(); }}>Atualizar convites</button></div>
-    <p className="people-meta">O convite vale por 24 horas corridas. O prazo da fonovisita continua o mesmo. Recusa ou expiração volta à coordenação.</p>
-    {error ? <p role="alert">{error}</p> : null}
-    {notice ? <p role="status">{notice}</p> : null}
-    {busy && rows.length === 0 ? <p role="status">Carregando convites…</p> : null}
-    {unavailable && !busy && !error ? <p role="status">Aceite de fonovisita ainda não disponível nesta versão do servidor.</p> : null}
-    {!unavailable && !busy && !error && rows.length === 0 ? <p>{nextCursor ? "Há mais registros. Carregue a próxima página." : "Nenhuma consolidação disponível para aceite."}</p> : null}
+    <div className="section-body" style={{ display: "grid", gap: "var(--s3)" }}>
+      <p className="people-meta">O convite vale por 24 horas corridas. O prazo da fonovisita continua o mesmo. Recusa ou expiração volta à coordenação.</p>
+      {error ? <p role="alert">{error}</p> : null}
+      {notice ? <p role="status">{notice}</p> : null}
+      {busy && rows.length === 0 ? <p role="status">Carregando convites…</p> : null}
+      {unavailable && !busy && !error ? <p role="status">Aceite de fonovisita ainda não disponível nesta versão do servidor.</p> : null}
+      {!unavailable && !busy && !error && rows.length === 0 ? <p>{nextCursor ? "Há mais registros. Carregue a próxima página." : "Nenhuma consolidação disponível para aceite."}</p> : null}
+    </div>
     {!unavailable ? <div className="queue">{rows.map(row => <div className="qitem" key={row.id}>
       <div className="qbody">
         <strong>{row.pessoaNome}</strong>
@@ -159,6 +161,6 @@ function AssignmentPanelContent({ team, onChanged }: AssignmentPanelProps) {
         </div> : null}
       </div>
     </div>)}</div> : null}
-    {!unavailable && nextCursor ? <button type="button" className="btn" disabled={busy} onClick={() => void load(nextCursor)}>Carregar mais convites</button> : null}
+    {!unavailable && nextCursor ? <div className="section-body"><button type="button" className="btn" disabled={busy} onClick={() => void load(nextCursor)}>Carregar mais convites</button></div> : null}
   </section>;
 }

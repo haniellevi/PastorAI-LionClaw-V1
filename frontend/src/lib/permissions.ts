@@ -9,6 +9,7 @@
  *  - o menu é a UNIÃO dos acessos de todos os papéis acumulados.
  */
 
+import { isHidden, type HiddenFeature } from "./hidden-features";
 import type { Role } from "./roles";
 
 /** Telas operacionais que podem aparecer no menu. */
@@ -83,6 +84,21 @@ export const ALL_SCREENS: readonly string[] = [
   // Subtela da Central; não é uma nova concessão na matriz persistida.
   "responsabilidades",
 ];
+
+/** Abas que podem estar escondidas para todos (ver hidden-features.ts). */
+const SCREEN_FEATURE: Partial<Record<string, HiddenFeature>> = {
+  "universidade-vida": "universidadeVida",
+  capacitacao: "capacitacaoDestino",
+};
+
+/**
+ * True enquanto a aba está escondida. Só muda o que é desenhado: a permissão gravada para
+ * ela continua na matriz e volta a valer quando a aba voltar.
+ */
+export function isHiddenScreen(screenId: string): boolean {
+  const feature = SCREEN_FEATURE[screenId];
+  return feature !== undefined && isHidden(feature);
+}
 
 const ADMIN_ONLY_SET = new Set<string>(ADMIN_ONLY);
 const CENTRAL_ONLY_SET = new Set<string>(CENTRAL_ONLY);
@@ -195,7 +211,8 @@ export type PermissionMatrix = Partial<Record<Exclude<Role, "admin">, readonly s
 
 /**
  * Telas visíveis no menu para um conjunto de papéis acumulados.
- * Admin vê tudo; demais papéis somam suas telas (sem ADMIN_ONLY).
+ * Admin vê tudo; demais papéis somam suas telas (sem ADMIN_ONLY). Abas escondidas não
+ * entram para ninguém, e quem abre o endereço delas cai em Hoje, como em tela sem acesso.
  *
  * CENTRAL_ONLY é filtrado POR PAPEL, antes da união — mesmo ponto de aplicação
  * de `screens_for_role` no backend. Filtrar depois, olhando só o ator, deixaria
@@ -208,7 +225,7 @@ export function allowedScreens(
   perms: PermissionMatrix = DEFAULT_PERMISSIONS,
 ): string[] {
   if (roles.includes("admin")) {
-    return [...ALL_SCREENS];
+    return ALL_SCREENS.filter((screen) => !isHiddenScreen(screen));
   }
 
   const set = new Set<string>(["dashboard"]);
@@ -234,7 +251,7 @@ export function allowedScreens(
   }
 
   return ALL_SCREENS.filter(
-    (screen) => set.has(screen) && !ADMIN_ONLY_SET.has(screen),
+    (screen) => set.has(screen) && !ADMIN_ONLY_SET.has(screen) && !isHiddenScreen(screen),
   );
 }
 
@@ -245,7 +262,7 @@ export function canSee(
   perms: PermissionMatrix = DEFAULT_PERMISSIONS,
 ): boolean {
   if (roles.includes("admin")) {
-    return ALL_SCREENS.includes(screenId);
+    return ALL_SCREENS.includes(screenId) && !isHiddenScreen(screenId);
   }
 
   if (ADMIN_ONLY_SET.has(screenId)) {

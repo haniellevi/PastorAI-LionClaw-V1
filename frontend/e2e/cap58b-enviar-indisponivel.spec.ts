@@ -1,8 +1,9 @@
 import AxeBuilder from "@axe-core/playwright";
-import { expect, test, type Page, type Route } from "@playwright/test";
+import { expect, test, type Locator, type Page, type Route } from "@playwright/test";
 
 import type { MeResult } from "../src/lib/api";
-import { API_URL, APP_URL, armBrowserSafety, expectCleanBrowser, loginThroughUi, resetHarness } from "./support/helpers";
+import { HIDDEN_FEATURES } from "../src/lib/hidden-features";
+import { API_URL, APP_URL, armBrowserSafety, expectCleanBrowser, loginThroughUi, resetHarness, showHiddenFeatures } from "./support/helpers";
 
 /**
  * CAP58b: o backend publicado não tem rotas /enviar. O modo "publicado" (404) é
@@ -87,11 +88,44 @@ function expectOnly404s(safety: Awaited<ReturnType<typeof armBrowserSafety>>, fi
 }
 const panorama = (page: Page) => page.getByRole("region", { name: "Pessoas e histórico de Enviar" });
 const aptidao = (page: Page) => page.getByRole("region", { name: "Avaliar aptidão", exact: true });
+/** Menor vão entre vizinhos do grupo: lateral na mesma linha, vertical quando um desce. */
+const menorVao = (grupo: Locator) => grupo.evaluate((el) => {
+  const caixas = [...el.children].map((filho) => filho.getBoundingClientRect());
+  return Math.min(...caixas.slice(1).map((caixa, i) => Math.max(caixa.left - caixas[i]!.right, caixa.top - caixas[i]!.bottom)));
+});
 
 test.beforeEach(async ({ request }) => resetHarness(request));
 
+for (const leader of [false, true]) {
+  test(`pedidos de abrir célula e de nomear líder escondidos: Enviar diz o que já funciona (${leader ? "líder de célula" : "coordenação"})`, async ({ page }) => {
+    test.skip(!HIDDEN_FEATURES.pedidoAbrirCelula || !HIDDEN_FEATURES.pedidoNomearLider, "Um dos pedidos voltou ao painel.");
+    const safety = await armBrowserSafety(page);
+    await loginThroughUi(page);
+    const fixture = await fixtures(page, "publicado404", leader);
+    const before = fixture.contactLookups;
+    for (const width of [390, 1280]) {
+      await page.setViewportSize({ width, height: 900 });
+      await page.goto("/#enviar");
+      await page.reload();
+      await expect(panorama(page).getByRole("status")).toContainText("indisponível nesta versão do servidor");
+      await expect(panorama(page).getByText("A decisão sobre liderança fica na ficha da pessoa, com o administrador.", { exact: true })).toBeVisible();
+      // Os pedidos já feitos e a multiplicação continuam à mostra; o que saiu não deixa atalho nem busca.
+      await expect(page.getByRole("region", { name: "Meus pedidos", exact: true })).toBeVisible();
+      await expect(page.getByRole("region", { name: "Nomeações", exact: true })).toHaveCount(0);
+      await expect(panorama(page).getByRole("link", { name: /^Iniciar/ })).toHaveCount(0);
+      if (!leader) await expect(page.getByText("Nova célula sintética", { exact: true })).toBeVisible();
+      const axe = await new AxeBuilder({ page }).include(".ops-v2").analyze();
+      expect(axe.violations).toEqual([]);
+    }
+    expect(fixture.contactLookups).toBe(before);
+    expect(fixture.writes).toEqual([]);
+    expectOnly404s(safety, fixture);
+  });
+}
+
 test("pastor com backend publicado (404): indisponibilidade explícita, sem lookup, detalhe ou POST da Aptidão", async ({ page }) => {
   const safety = await armBrowserSafety(page);
+  await showHiddenFeatures(page);
   await loginThroughUi(page);
   const fixture = await fixtures(page, "publicado404");
   for (const width of [390, 1440]) {
@@ -106,6 +140,9 @@ test("pastor com backend publicado (404): indisponibilidade explícita, sem look
     await expect(page.locator("#enviar-pessoa")).toHaveCount(0);
     await expect(page.getByText("Nova célula sintética", { exact: true })).toBeVisible();
     await expect(page.getByRole("region", { name: "Nomeações", exact: true })).toBeVisible();
+    // Links e botões vizinhos têm espaço entre si: nenhum fica colado no outro.
+    expect(await menorVao(panorama(page).getByRole("navigation", { name: "Ações de Enviar" }))).toBeGreaterThanOrEqual(8);
+    expect(await menorVao(panorama(page).getByRole("group", { name: "Visualização de Enviar" }))).toBeGreaterThanOrEqual(8);
     const axe = await new AxeBuilder({ page }).include(".ops-v2").analyze();
     expect(axe.violations).toEqual([]);
   }
@@ -128,6 +165,7 @@ test("pastor com backend publicado (404): indisponibilidade explícita, sem look
 
 test("resposta de pessoas retida: Aptidão verifica sem lookup e, ao liberar o 404, continua sem ação", async ({ page }) => {
   const safety = await armBrowserSafety(page);
+  await showHiddenFeatures(page);
   await loginThroughUi(page);
   const fixture = await fixtures(page, "publicado404");
   let release!: () => void;
@@ -150,6 +188,7 @@ test("resposta de pessoas retida: Aptidão verifica sem lookup e, ao liberar o 4
 
 test("contrato futuro 200 → publicado 404 via Atualizar: painel desmonta, pessoa é limpa e nada é enviado", async ({ page }) => {
   const safety = await armBrowserSafety(page);
+  await showHiddenFeatures(page);
   await loginThroughUi(page);
   const fixture = await fixtures(page, "contratoFuturo200");
   const before = fixture.contactLookups;
@@ -179,6 +218,7 @@ test("contrato futuro 200 → publicado 404 via Atualizar: painel desmonta, pess
 
 test("líder de célula com backend publicado (404): panorama indisponível, sem Aptidão e sem Central", async ({ page }) => {
   const safety = await armBrowserSafety(page);
+  await showHiddenFeatures(page);
   await loginThroughUi(page);
   const fixture = await fixtures(page, "publicado404", true);
   await page.goto("/#enviar");

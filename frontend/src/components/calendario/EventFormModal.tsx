@@ -80,6 +80,12 @@ export function EventFormModal({
 
   const tituloError = touched && !titulo.trim() ? "Informe o título." : undefined;
   const dataError = touched && !data ? "Escolha a data." : undefined;
+  // O servidor guarda a hora antiga quando ela chega vazia. Recusar aqui evita
+  // confirmar uma mudança que não aconteceu.
+  const horaApagada = Boolean(event?.hora) && !hora;
+  const horaError = touched && horaApagada
+    ? "Ainda não dá para apagar a hora de um evento já salvo. Informe a hora para salvar."
+    : undefined;
   const needsReminderPublic =
     typeof antecedenciaHoras === "number" && antecedenciaHoras > 0;
   const publicoError = touched && needsReminderPublic && publicos.size === 0;
@@ -96,12 +102,13 @@ export function EventFormModal({
 
   const submit = () => {
     setTouched(true);
-    if (!titulo.trim() || !data || (needsReminderPublic && publicos.size === 0)) return;
+    if (!titulo.trim() || !data || horaApagada || (needsReminderPublic && publicos.size === 0)) return;
     const input: CreateEventInput = {
       titulo: titulo.trim(),
       data,
       hora: hora || null,
-      descricao: descricao.trim() || null,
+      // Na edição, null mantém a descrição antiga; só o texto vazio apaga.
+      descricao: descricao.trim() || (isEdit ? "" : null),
       tipo: tipo || null, // P0b-3: "" → null; literal → categoria
     };
     if (!isEdit || publicosTouched) input.publicoAlvo = [...publicos];
@@ -160,6 +167,7 @@ export function EventFormModal({
             value={hora}
             onChange={(e) => setHora(e.target.value)}
             helper="Opcional"
+            error={horaError}
           />
         </div>
 
@@ -224,7 +232,7 @@ export function EventFormModal({
             ))}
           </select>
           <p className="helper" id={`${id}-reminder-window-help`}>
-            O lembrete usa WhatsApp e só é criado para quem se inscreveu neste evento.
+            O lembrete ainda não é enviado, e o que você escolher aqui não fica guardado.
           </p>
         </div>
 
@@ -248,8 +256,7 @@ export function EventFormModal({
             </label>
           ))}
           <p className="helper" id={`${id}-reminder-audience-help`}>
-            Consentimento, opt-out e elegibilidade para lembretes no WhatsApp são verificados
-            novamente antes da entrega.
+            Vale para o lembrete acima, que ainda não é enviado.
           </p>
           {publicoError ? (
             <p className="err" id={`${id}-reminder-audience-error`} role="alert">

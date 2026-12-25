@@ -21,7 +21,9 @@ export function estadoPill(estado: ConversationEstado): {
 } {
   if (estado === "humano") return { tone: "ok", label: "Em atendimento" };
   if (estado === "aguardando") return { tone: "warn", label: "Em espera" };
-  return { tone: "accent", label: "IA ativa" };
+  // O servidor não diz quem está na lista da equipe, os únicos a quem a IA
+  // responde: a etiqueta fala só do que se sabe, que ninguém assumiu.
+  return { tone: "accent", label: "Sem atendente" };
 }
 
 /**
@@ -37,7 +39,7 @@ export function iaPausadaSemInteresse(c: Conversation): boolean {
 
 /**
  * Pílula de status considerando "sem interesse" (IA pausada) além do handoff.
- * Um contato sem interesse NUNCA aparece como "IA ativa": o atendimento
+ * Um contato sem interesse NUNCA aparece como "Sem atendente": o atendimento
  * automático está suspenso no backend, então mostra "IA pausada". Um humano que
  * assumiu continua tendo prioridade ("Em atendimento").
  */

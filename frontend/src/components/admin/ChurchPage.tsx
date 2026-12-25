@@ -826,13 +826,15 @@ function AdminsTab({
   const [err, setErr] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
-  const run = async (fn: () => Promise<void>, okMsg: string) => {
+  // `fn` devolve um aviso quando a ação saiu pela metade (ex.: e-mail não enviado).
+  const run = async (fn: () => Promise<string | void>, okMsg: string) => {
     setBusy(true);
     setErr(null);
     setNotice(null);
     try {
-      await fn();
-      setNotice(okMsg);
+      const warning = await fn();
+      if (warning) setErr(warning);
+      else setNotice(okMsg);
       onReload();
     } catch (e) {
       if (e instanceof AdminSessionExpiredError) {
@@ -851,9 +853,12 @@ function AdminsTab({
       return;
     }
     void run(async () => {
-      await addIgrejaAdmin(token, igrejaId, { nome: nome.trim(), email: email.trim() });
+      const { emailEnviado } = await addIgrejaAdmin(token, igrejaId, { nome: nome.trim(), email: email.trim() });
       setNome("");
       setEmail("");
+      return emailEnviado
+        ? undefined
+        : "Acesso criado, mas o e-mail de convite não saiu (e-mail não configurado no servidor). Configure o envio e reenvie.";
     }, "Convite enviado.");
   };
 
@@ -937,7 +942,12 @@ function AdminsTab({
                     disabled={busy}
                     onClick={() =>
                       void run(
-                        () => resendAdminInvite(token, igrejaId, a.id).then(() => undefined),
+                        async () => {
+                          const { emailEnviado } = await resendAdminInvite(token, igrejaId, a.id);
+                          return emailEnviado
+                            ? undefined
+                            : "Não foi possível enviar o e-mail (verifique a configuração de e-mail).";
+                        },
                         "Convite reenviado.",
                       )
                     }

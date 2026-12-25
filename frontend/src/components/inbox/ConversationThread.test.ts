@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 /**
- * CONV-AI-1: a thread do inbox nunca exibe "IA ativa" + ação enganosa de
+ * CONV-AI-1: a thread do inbox nunca promete atendimento da IA + ação enganosa de
  * "Assumir (pausar IA)" para um contato "sem interesse" — a IA já está suspensa
  * no backend. O fluxo normal (contato comum) permanece exatamente igual.
  *
@@ -93,19 +93,19 @@ afterEach(() => {
 });
 
 describe("ConversationThread — sem interesse ⇒ IA pausada (CONV-AI-1)", () => {
-  it("contato normal (estado ia): 'IA ativa' + 'Assumir (pausar IA)'", () => {
+  it("contato normal (estado ia): 'Sem atendente', a quem a IA responde e o convite para assumir", () => {
     render(conv({ semInteresse: false, estado: "ia" }));
     const text = container.textContent ?? "";
-    expect(text).toContain("IA ativa");
+    expect(text).toContain("Sem atendente");
     expect(text).toContain("Assumir atendimento");
-    expect(text).toContain("conduzindo este atendimento automaticamente");
+    expect(text).toContain("A IA só responde aos telefones da equipe da igreja. Se esta pessoa precisa de resposta, assuma o atendimento.");
   });
 
   it("sem interesse: 'IA pausada', 'Assumir atendimento' e sem 'pausar IA'", () => {
     render(conv({ semInteresse: true, estado: "ia" }));
     const text = container.textContent ?? "";
     expect(text).toContain("IA pausada");
-    expect(text).not.toContain("IA ativa");
+    expect(text).not.toContain("Sem atendente");
     // Ação NÃO enganosa: não promete "pausar IA" (não há IA ativa para pausar).
     expect(text).toContain("Assumir atendimento");
     expect(text).not.toContain("pausar IA");
@@ -148,7 +148,7 @@ describe("ConversationThread — sem interesse ⇒ IA pausada (CONV-AI-1)", () =
     render(conv({ semInteresse: false, estado: "ia" }), "paused_by_church");
     const text = container.textContent ?? "";
     expect(text).toContain("IA pausada pela igreja");
-    expect(text).not.toContain("IA ativa");
+    expect(text).not.toContain("Sem atendente");
     expect(text).toContain("O agente está pausado pela igreja");
     expect(text).toContain("Assumir atendimento");
     expect(text).not.toContain("Assumir (pausar IA)");
@@ -164,11 +164,11 @@ describe("ConversationThread — sem interesse ⇒ IA pausada (CONV-AI-1)", () =
     expect(text).not.toContain("Devolver para a IA");
   });
 
-  it("estado global desconhecido não exibe 'IA ativa'", () => {
+  it("estado global desconhecido não exibe 'Sem atendente'", () => {
     render(conv({ semInteresse: false, estado: "ia" }), "unknown");
     const text = container.textContent ?? "";
     expect(text).toContain("Estado da IA indisponível");
-    expect(text).not.toContain("IA ativa");
+    expect(text).not.toContain("Sem atendente");
     expect(text).toContain("Assumir atendimento");
   });
 });
@@ -306,6 +306,29 @@ describe("ConversationThread — anotação interna da fila", () => {
     ["resposta da IA", { autor: "ia" }],
   ])("não marca %s como anotação", (_nome, over) => {
     expect(balao(over)).not.toContain("Anotação interna");
+  });
+});
+
+describe("ConversationThread — envio pelo painel fechado", () => {
+  const AVISO = "O envio pelo painel está fechado. A resposta sai pelo celular da igreja.";
+
+  it("avisa assim que a conversa é minha, antes de escrever, sem travar o campo", () => {
+    render(conv({ estado: "humano", assumidoPor: "me" }), "active", [], { draft: "Rascunho guardado" });
+    const aviso = [...container.querySelectorAll('.ib-banners .ds-banner--warning[role="status"]')];
+    expect(aviso.map((el) => el.textContent)).toEqual([AVISO]);
+    const campo = container.querySelector<HTMLInputElement>('input[aria-label="Resposta ao contato"]')!;
+    expect(campo.disabled).toBe(false);
+    expect(campo.value).toBe("Rascunho guardado");
+  });
+
+  it("não aparece antes de assumir, com outro líder nem com o WhatsApp fora do ar", () => {
+    render(conv({ estado: "ia" }));
+    expect(container.textContent).not.toContain(AVISO);
+    render(conv({ estado: "humano", assumidoPor: "outro-lider" }));
+    expect(container.textContent).not.toContain(AVISO);
+    render(conv({ estado: "humano", assumidoPor: "me" }), "active", [], { degraded: true });
+    expect(container.textContent).not.toContain(AVISO);
+    expect(container.textContent).toContain("WhatsApp indisponível");
   });
 });
 

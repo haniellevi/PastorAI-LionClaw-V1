@@ -14,6 +14,7 @@ vi.mock('./AvaliacaoPanel',()=>({AvaliacaoPanel:({onSaved}:{onSaved:()=>void})=>
 vi.mock('./AberturaForm',()=>({AberturaForm:({onCreated}:{onCreated:()=>void})=><button onClick={onCreated}>Criar abertura sintética</button>}));
 vi.mock('./NomeacaoForm',()=>({NomeacaoForm:({onCreated}:{onCreated:()=>void})=><button onClick={onCreated}>Criar nomeação sintética</button>}));
 vi.mock('../minha-celula/MyRequestsList',()=>({MyRequestsList:()=>null}));
+vi.mock('@/lib/hidden-features',()=>({isHidden:()=>false}));
 globalThis.IS_REACT_ACT_ENVIRONMENT=true;
 let cleanup=()=>{};
 afterEach(()=>{cleanup();vi.clearAllMocks()});

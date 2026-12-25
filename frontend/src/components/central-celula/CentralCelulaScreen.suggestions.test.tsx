@@ -11,6 +11,10 @@ const mocks = vi.hoisted(() => ({
   roles: ["pastor"] as string[],
 }));
 
+/** Partes escondidas neste teste. Vazio = todas à mostra. */
+const escondidas = vi.hoisted(() => new Set<string>());
+vi.mock("@/lib/hidden-features", () => ({ isHidden: (parte: string) => escondidas.has(parte) }));
+
 vi.mock("@/lib/auth-context", () => ({
   useAuth: () => ({
     token: "synthetic-token",
@@ -112,6 +116,7 @@ async function clickTab(label: string) {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  escondidas.clear();
   mocks.roles = ["pastor"];
   container = document.createElement("div");
   document.body.appendChild(container);
@@ -218,5 +223,18 @@ describe("CentralCelulaScreen — sugestões de vínculo", () => {
     expect(suggestions?.textContent).toContain("Sugestão pendente de confirmação");
     expect(suggestions?.querySelector('[role="alert"]')).toBeNull();
     expect(suggestions?.textContent).not.toContain("indisponíveis nesta versão");
+  });
+
+  it.each(["pastor", "admin"])("escondidas (%s): não aparecem nem são consultadas, e a Central continua", async (papel) => {
+    escondidas.add("sugestoesPorVisita");
+    mocks.roles = [papel];
+    const calls = stubApi();
+    await renderScreen();
+
+    expect(container.querySelector('section[aria-label="Sugestões de vínculo por visita"]')).toBeNull();
+    expect(container.textContent).not.toContain("Sugestões de vínculo");
+    expect(calls).not.toContain("/cell-central/visit-cell-suggestions");
+    expect(container.textContent).toContain("3 pendências pedem atenção");
+    expect(container.textContent).toContain("Célula Beta");
   });
 });

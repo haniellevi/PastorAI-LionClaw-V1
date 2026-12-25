@@ -115,8 +115,8 @@ export interface CreateEventInput {
 }
 
 // EVT-4: edição parcial. O backend preserva campos omitidos. `tipo`, públicos e
-// janela podem ser limpos com null explícito; hora/descrição mantêm a semântica
-// legada em que null não apaga o valor salvo.
+// janela podem ser limpos com null explícito; em hora/descrição, null não apaga o
+// valor salvo. A descrição se apaga com texto vazio; a hora, ainda não.
 export interface UpdateEventInput {
   titulo?: string;
   data?: string; // YYYY-MM-DD

@@ -107,6 +107,16 @@
 .people-ux .data-table .pill {
   white-space: nowrap;
 }
+/* Botão da lista só quebra entre palavras: "Reativar" fica inteiro. */
+.people-ux .people-cards .btn {
+  overflow-wrap: normal;
+}
+/* A coluna "Reativar" aperta a lista nestas larguras: a margem menor devolve o espaço ao nome e evita que a ficha ao lado cubra o botão. */
+@media (min-width: 861px) and (max-width: 1365px) {
+  .people-ux .people-cards:has(.btn:not(.people-open)) :is(th, td) {
+    padding-inline: var(--s2);
+  }
+}
 .people-ux .data-table td .sub {
   margin-top: var(--s1);
   font: 500 14px/1.5 var(--font);

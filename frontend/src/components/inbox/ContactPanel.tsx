@@ -27,6 +27,7 @@ import {
   type UpdateContactInput,
 } from "@/lib/contacts-api";
 import { ApiError } from "@/lib/dashboard-api";
+import { isHidden } from "@/lib/hidden-features";
 import { Icon } from "@/lib/icons";
 import { isAdmin } from "@/lib/roles";
 import { useAuth } from "@/lib/auth-context";
@@ -340,7 +341,7 @@ export function ContactPanel({
             </Button>
           ) : null}
 
-          {canEdit && token && pessoaId && detail.id === pessoaId && onResetPrivateContent ? <section className="panel-section">
+          {!isHidden("conteudoPrivado") && canEdit && token && pessoaId && detail.id === pessoaId && onResetPrivateContent ? <section className="panel-section">
             <h4>Conteúdo privado</h4>
             <Button size="sm" variant="danger" onClick={onResetPrivateContent}>Excluir conteúdo privado da pessoa</Button>
           </section> : null}

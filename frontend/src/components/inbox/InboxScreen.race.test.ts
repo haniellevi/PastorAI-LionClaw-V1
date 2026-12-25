@@ -327,7 +327,7 @@ describe("InboxScreen — destinos de transferência por capacidade", () => {
 });
 
 describe("InboxScreen — estado global do agente", () => {
-  it("propaga AgentConfig inativo e nunca mostra 'IA ativa'", async () => {
+  it("propaga AgentConfig inativo e nunca mostra 'Sem atendente'", async () => {
     apiMock.fetchInboxAgentStatus.mockResolvedValue({
       configured: true,
       ativo: false,
@@ -341,7 +341,7 @@ describe("InboxScreen — estado global do agente", () => {
       expect.any(AbortSignal),
     );
     expect(container.textContent).toContain("IA pausada pela igreja");
-    expect(container.textContent).not.toContain("IA ativa");
+    expect(container.textContent).not.toContain("Sem atendente");
   });
 
   it("falha na leitura não presume atividade", async () => {
@@ -350,7 +350,7 @@ describe("InboxScreen — estado global do agente", () => {
     await renderInbox();
 
     expect(container.textContent).toContain("Estado da IA indisponível");
-    expect(container.textContent).not.toContain("IA ativa");
+    expect(container.textContent).not.toContain("Sem atendente");
   });
 });
 

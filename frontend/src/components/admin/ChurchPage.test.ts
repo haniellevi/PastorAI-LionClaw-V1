@@ -16,6 +16,8 @@ const api = vi.hoisted(() => ({
   fetchIgrejaAdmins: vi.fn(),
   fetchIgrejaAgente: vi.fn(),
   fetchIgrejaConsentGovernance: vi.fn(),
+  addIgrejaAdmin: vi.fn(),
+  resendAdminInvite: vi.fn(),
 }));
 
 vi.mock("@/lib/admin-api", () => {
@@ -39,13 +41,11 @@ vi.mock("@/lib/admin-api", () => {
     AdminAuthError: MockAdminAuthError,
     AdminRequestError: MockAdminRequestError,
     AdminSessionExpiredError: MockAdminSessionExpiredError,
-    addIgrejaAdmin: vi.fn(),
     aprovarIgreja: vi.fn(),
     deleteIgreja: vi.fn(),
     fetchIgrejaAgenteRequests: vi.fn(),
     fetchOrquestrador: vi.fn(),
     removeIgrejaAdmin: vi.fn(),
-    resendAdminInvite: vi.fn(),
     resetIgrejaAgente: vi.fn(),
     resolveAgenteRequest: vi.fn(),
     saveIgrejaAgente: vi.fn(),
@@ -254,5 +254,66 @@ describe("ChurchPage governança", () => {
 
     expect(onExpired).toHaveBeenCalledTimes(1);
     expect(container.textContent).not.toContain("Governança");
+  });
+});
+
+describe("ChurchPage administradores", () => {
+  const NAO_SAIU = "Acesso criado, mas o e-mail de convite não saiu (e-mail não configurado no servidor). Configure o envio e reenvie.";
+
+  async function abrirAdministradores() {
+    api.fetchIgrejaConsentGovernance.mockResolvedValue({ ...ENABLED_GOVERNANCE, enabled: false });
+    api.fetchIgrejaAdmins.mockResolvedValue([
+      { id: "adm-1", nome: "Convidada Exemplo", email: "convidada@example.test", status: "convidado", isDono: false },
+    ]);
+    render();
+    await flush();
+    act(() => [...container.querySelectorAll<HTMLButtonElement>("[role='tab']")]
+      .find((tab) => tab.textContent?.includes("Admin"))!.click());
+    await flush();
+  }
+
+  function digitar(id: string, valor: string) {
+    const campo = container.querySelector<HTMLInputElement>(`#${id}`)!;
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(campo, valor);
+      campo.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  }
+
+  async function convidar() {
+    digitar("ad-nome", "Novo Admin");
+    digitar("ad-email", "novo.admin@example.test");
+    await act(async () => findButton("Convidar")!.click());
+  }
+
+  it("convite sem e-mail enviado não diz que enviou", async () => {
+    api.addIgrejaAdmin.mockResolvedValue({ id: "adm-2", emailEnviado: false });
+    await abrirAdministradores();
+    await convidar();
+    expect(api.addIgrejaAdmin).toHaveBeenCalledWith("tok", "igreja-1", { nome: "Novo Admin", email: "novo.admin@example.test" });
+    expect(container.querySelector('[role="alert"]')?.textContent).toBe(NAO_SAIU);
+    expect(container.textContent).not.toContain("Convite enviado.");
+    // O acesso foi criado: a lista recarrega e o formulário fica limpo para não convidar duas vezes.
+    expect(api.fetchIgrejaAdmins).toHaveBeenCalledTimes(2);
+    expect(container.querySelector<HTMLInputElement>("#ad-email")?.value).toBe("");
+  });
+
+  it("convite com e-mail enviado confirma", async () => {
+    api.addIgrejaAdmin.mockResolvedValue({ id: "adm-2", emailEnviado: true });
+    await abrirAdministradores();
+    await convidar();
+    expect(container.textContent).toContain("Convite enviado.");
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+  });
+
+  it("reenvio também só confirma quando o e-mail saiu", async () => {
+    api.resendAdminInvite.mockResolvedValueOnce({ emailEnviado: false }).mockResolvedValueOnce({ emailEnviado: true });
+    await abrirAdministradores();
+    await act(async () => findButton("Reenviar")!.click());
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain("Não foi possível enviar o e-mail");
+    expect(container.textContent).not.toContain("Convite reenviado.");
+    await act(async () => findButton("Reenviar")!.click());
+    expect(container.textContent).toContain("Convite reenviado.");
+    expect(container.querySelector('[role="alert"]')).toBeNull();
   });
 });

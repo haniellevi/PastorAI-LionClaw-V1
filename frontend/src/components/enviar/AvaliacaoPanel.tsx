@@ -10,12 +10,16 @@ import {
 
 // CAP58c E2: o painel só exibe o contrato `enviar-detalhe-v1`. Não deriva aptidão
 // de `apto_lider` nem de ausência de dados; opções vêm só de `escrita.opcoes`.
+// A linha Reencontro só repete `apto_lider`, a marca que o administrador grava no
+// quadro Reencontro da ficha: os dois aparecem juntos e não podem se desmentir.
 const ROTULO_OPCAO: Record<OpcaoEscrita, string> = {
   nao_apto: 'Registrar: não apto neste momento',
   reconhecer_legado: 'Reconhecer indicação administrativa existente',
   retificar_para_confirmacao: 'Retificar para confirmação da indicação administrativa',
 };
 const dataCurta = (iso: string) => new Date(iso).toLocaleDateString('pt-BR');
+const situacaoCriterio = (criterio: DetalheV1['criterios'][number]['criterio'], marcado: boolean) =>
+  criterio !== 'reencontro' ? 'não informada' : marcado ? 'marcado pelo administrador' : 'não marcado';
 const CONFLITO = 'A decisão não foi confirmada, porque houve outra alteração ao mesmo tempo. O motivo foi mantido.';
 
 function corpoDaOpcao(opcao: OpcaoEscrita, detalhe: DetalheV1, motivo: string): Omit<DecisaoInput, 'id'> {
@@ -24,8 +28,10 @@ function corpoDaOpcao(opcao: OpcaoEscrita, detalhe: DetalheV1, motivo: string): 
   return { decisao: 'apto', origem: 'legado', motivo, retifica_avaliacao_id: detalhe.decisao_vigente!.id };
 }
 
-export function AvaliacaoPanel({ pessoaId, token, onExpired, onSaved }: {
+export function AvaliacaoPanel({ pessoaId, token, onExpired, onSaved, reloadToken = 0 }: {
   pessoaId: string; token: string; onExpired: () => void; onSaved?: () => void | Promise<void>;
+  /** Mudou: relê a consulta sem apagar o motivo digitado (a ficha gravou algo que aparece aqui). */
+  reloadToken?: number;
 }) {
   const prefix = useId();
   const [data, setData] = useState<DetalheAvaliacao | null>(null);
@@ -40,14 +46,20 @@ export function AvaliacaoPanel({ pessoaId, token, onExpired, onSaved }: {
   const load = useCallback(async () => lerDetalheAvaliacao(await getAvaliacao(token, pessoaId)), [token, pessoaId]);
   useEffect(() => {
     let active = true;
-    load().then(value => { if (active) setData(value); }).catch(err => {
+    load().then(value => {
       if (!active) return;
-      if (err instanceof SessionExpiredError) onExpired();
+      setData(value);
+      setError(prev => prev?.retry ? null : prev);
+    }).catch(err => {
+      if (!active) return;
+      if (err instanceof SessionExpiredError) { onExpired(); return; }
+      // Na releitura, o que estava à mostra pode não valer mais.
+      setData(null);
       // 5xx e rede permitem repetir; 403/404/422 ficam como alerta (404 não vira indisponível).
-      else setError({ message: err instanceof Error ? err.message : 'Não foi possível carregar a avaliação.', retry: !(err instanceof ApiError) || err.status >= 500 });
+      setError({ message: err instanceof Error ? err.message : 'Não foi possível carregar a avaliação.', retry: !(err instanceof ApiError) || err.status >= 500 });
     });
     return () => { active = false; };
-  }, [load, onExpired, attempt]);
+  }, [load, onExpired, attempt, reloadToken]);
 
   const detalhe = data?.formato === 'v1' ? data.detalhe : null;
   const recebeDecisao = detalhe ? !detalhe.pessoa.arquivada && !detalhe.pessoa.csim : false;
@@ -112,7 +124,7 @@ export function AvaliacaoPanel({ pessoaId, token, onExpired, onSaved }: {
     {data?.formato === 'nao_reconhecido' ? <p role="note">Formato de avaliação não reconhecido nesta versão; nada é mostrado como aptidão.</p> : null}
     {detalhe ? <>
       <h4>Decisões pastorais (sem verificação de formação)</h4>
-      <ul aria-label="Critérios de formação">{detalhe.criterios.map(c => <li key={c.criterio}>{ROTULO_CRITERIO[c.criterio]}: não informada</li>)}</ul>
+      <ul aria-label="Critérios de formação">{detalhe.criterios.map(c => <li key={c.criterio}>{ROTULO_CRITERIO[c.criterio]}: {situacaoCriterio(c.criterio, detalhe.indicacao_administrativa.apto_lider)}</li>)}</ul>
       <p>{detalhe.indicacao_administrativa.apto_lider ? 'Indicação administrativa: sim (não comprova formação)' : 'Sem indicação administrativa'}</p>
       <p>{ultima ? `Última decisão pastoral: ${ROTULO_TIPO[ultima.tipo]}` : 'Nenhuma decisão pastoral registrada.'}</p>
       <p role="note">Decisões pastorais registradas aqui ficam sem efeito na liderança: quem libera para liderar continua sendo o admin.</p>

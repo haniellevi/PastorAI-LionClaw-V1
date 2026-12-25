@@ -38,6 +38,7 @@ import {
   type UpdateContactInput,
 } from "@/lib/contacts-api";
 import { ApiError, fetchCells, type Cell } from "@/lib/dashboard-api";
+import { isHidden } from "@/lib/hidden-features";
 import { Icon } from "@/lib/icons";
 
 import { ArchiveContactModal } from "./ArchiveContactModal";
@@ -45,6 +46,7 @@ import { AvaliacaoPanel } from "../enviar/AvaliacaoPanel";
 import { EditContactModal } from "./EditContactModal";
 import { LinkCellModal } from "./LinkCellModal";
 import { NewContactModal } from "./NewContactModal";
+import { ReencontroPanel } from "./ReencontroPanel";
 
 import "./people-ux-v2.css";
 
@@ -186,6 +188,9 @@ export function ContatosScreen({ selectedId }: { selectedId?: string | null }) {
   const [unarchiveTarget, setUnarchiveTarget] = useState<Contact | null>(null);
   const [unarchiveBusy, setUnarchiveBusy] = useState(false);
   const [unarchiveError, setUnarchiveError] = useState<string | null>(null);
+
+  // A avaliação ao lado mostra a marca do Reencontro: relê quando ela muda.
+  const [avaliacaoReload, setAvaliacaoReload] = useState(0);
 
   const handleSessionError = useCallback(
     (err: unknown): boolean => {
@@ -478,6 +483,20 @@ export function ContatosScreen({ selectedId }: { selectedId?: string | null }) {
       }
     },
     [token, editTarget, selected, currentPage, loadPage, flashToast, handleSessionError],
+  );
+
+  const handleReencontroSaved = useCallback(
+    (updated: Contact) => {
+      setContacts((prev) => prev.map((c) => (c.id === updated.id ? updated : c)));
+      if (selected === updated.id) setDetachedSelected(updated);
+      setAvaliacaoReload((n) => n + 1);
+      flashToast({
+        kind: "ok",
+        text: `Reencontro de ${updated.nome} ${updated.aptoLider ? "marcado" : "desmarcado"}.`,
+      });
+      void loadPage(currentPage);
+    },
+    [selected, currentPage, loadPage, flashToast],
   );
 
   // Geração da requisição de preflight: A pode ser aberto, o usuário trocar
@@ -777,7 +796,7 @@ export function ContatosScreen({ selectedId }: { selectedId?: string | null }) {
         </div>
         <p className="people-meta" role="status" aria-live="polite">
           {hasCurrentData && !error
-            ? `${pagination.total} pessoas neste filtro`
+            ? `${pagination.total} ${pagination.total === 1 ? "pessoa" : "pessoas"} neste filtro`
             : loading ? "Carregando pessoas…" : "Lista indisponível"}
         </p>
       </div>
@@ -919,8 +938,18 @@ export function ContatosScreen({ selectedId }: { selectedId?: string | null }) {
               }}
             />
           )}
+          {selectedContact && token && canEdit ? (
+            <ReencontroPanel
+              key={`reencontro-${selectedContact.id}`}
+              contact={selectedContact}
+              arquivada={selectedContact.arquivada === true || archivedInfo[selectedContact.id] !== undefined}
+              token={token}
+              onExpired={expireSession}
+              onSaved={handleReencontroSaved}
+            />
+          ) : null}
           {selectedContact && token && (roles.includes("admin") || roles.includes("pastor")) ? (
-            <AvaliacaoPanel key={selectedContact.id} pessoaId={selectedContact.id} token={token} onExpired={expireSession} onSaved={async () => {
+            <AvaliacaoPanel key={selectedContact.id} pessoaId={selectedContact.id} token={token} reloadToken={avaliacaoReload} onExpired={expireSession} onSaved={async () => {
               const updated = await fetchContactDetail(token, selectedContact.id);
               setContacts(prev => prev.map(c => c.id === updated.id ? updated : c));
               setDetachedSelected(updated);
@@ -1105,7 +1134,7 @@ function ContactDetail({
         )}
       </div>
 
-      <VisitCellSuggestions key={contact.id} personId={contact.id} onConfirmed={onVisitConfirmed} />
+      {isHidden("sugestoesPorVisita") ? null : <VisitCellSuggestions key={contact.id} personId={contact.id} onConfirmed={onVisitConfirmed} />}
       <dl className="detail-list people-context">
         <div><dt>Acompanhamento</dt><dd><StatusPill tone={status.tone}>{status.label}</StatusPill></dd></div>
         <div><dt>Célula</dt><dd>{contact.celulaId ? cellName : "Nenhuma célula vinculada"}</dd></div>

@@ -26,7 +26,7 @@ it.each(['nomear_lider','abrir_celula'])('%s exige confirmação explícita e en
 
 it('trocar a solicitação selecionada exige uma nova confirmação',async()=>{
  const base={tipo:'nomear_lider',status:'aguardando',versao_proposta:1,payload_proposto:{novo_lider_id:'candidate'}};
- mocks.list.mockResolvedValue({items:[{...base,id:'first'},{...base,id:'second'}]});
+ mocks.list.mockImplementation(async(_token:string,status:string)=>({items:status==='aguardando'?[{...base,id:'first'},{...base,id:'second'}]:[]}));
  const el=document.createElement('div');document.body.append(el);const root=createRoot(el);
  try {
   await act(async()=>root.render(<RequestsPanel token="fake" onToast={vi.fn()}/>));

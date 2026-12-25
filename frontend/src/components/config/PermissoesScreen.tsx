@@ -14,7 +14,9 @@ import "@/components/config/administration-ux-v2.css";
  *  - `admin` tem acesso total e não participa da matriz (não é linha editável);
  *  - `dashboard` é garantido a TODO papel — a coluna é travada (não editável);
  *  - `inbox` (Conversas) fica travada para papéis fora de `INBOX_ROLES` (B3);
- *  - telas Central-only ficam travadas para papéis diferentes de `pastor`.
+ *  - telas Central-only ficam travadas para papéis diferentes de `pastor`;
+ *  - abas escondidas não aparecem aqui, mas o que está gravado para elas segue no
+ *    rascunho e volta igual ao servidor ao salvar (o PUT troca a matriz inteira).
  */
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 
@@ -26,6 +28,7 @@ import {
   CENTRAL_ROLE,
   INBOX_SCREEN,
   isCentralOnlyScreen,
+  isHiddenScreen,
   isInboxEligibleRole,
   MENU_SCREENS,
   sanitizeInboxPermissions,
@@ -124,6 +127,7 @@ const UNSAVED_QUESTION = "Há permissões não salvas. Descartar alterações e 
 export function PermissoesScreen() {
   const { token, expireSession } = useAuth();
   const { setMatrix } = usePermissions();
+  const visibleScreens = MENU_SCREENS.filter((screen) => !isHiddenScreen(screen));
 
   const [draft, setDraft] = useState<Record<string, Set<string>>>(() => toDraft({}));
   const [saved, setSaved] = useState<PermissionMatrix>({});
@@ -200,7 +204,7 @@ export function PermissoesScreen() {
 
   const draftMatrix = useMemo(() => fromDraft(draft), [draft]);
   const dirty = useMemo(() => !sameMatrix(draftMatrix, saved), [draftMatrix, saved]);
-  const changes = EDITABLE_ROLES.flatMap((role) => MENU_SCREENS.flatMap((screen) => {
+  const changes = EDITABLE_ROLES.flatMap((role) => visibleScreens.flatMap((screen) => {
     if (isScreenLocked(role, screen)) return [];
     const before = saved[role]?.includes(screen) ?? false;
     const after = draft[role]?.has(screen) ?? false;
@@ -361,7 +365,7 @@ export function PermissoesScreen() {
             </div>
             <fieldset style={{ border: 0, padding: 0, margin: 0 }}>
               <legend className="panel-title">Acessos desta responsabilidade</legend>
-              {MENU_SCREENS.map((screen) => {
+              {visibleScreens.map((screen) => {
                 const label = SCREEN_LABEL[screen] ?? screen;
                 const centralLocked = selectedRole !== CENTRAL_ROLE && isCentralOnlyScreen(screen);
                 const inboxLocked = screen === INBOX_SCREEN && !isInboxEligibleRole(selectedRole);
@@ -405,7 +409,7 @@ export function PermissoesScreen() {
               <thead>
                 <tr>
                   <th scope="col">Papel</th>
-                  {MENU_SCREENS.map((screen) => (
+                  {visibleScreens.map((screen) => (
                     <th scope="col" key={screen}>{SCREEN_LABEL[screen] ?? screen}</th>
                   ))}
                 </tr>
@@ -414,7 +418,7 @@ export function PermissoesScreen() {
                 {EDITABLE_ROLES.map((role) => (
                   <tr key={role}>
                     <th scope="row">{ROLE_DEFS[role].label}</th>
-                    {MENU_SCREENS.map((screen) => {
+                    {visibleScreens.map((screen) => {
                       if (screen === "dashboard") {
                         return (
                           <td

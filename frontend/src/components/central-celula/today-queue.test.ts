@@ -83,6 +83,27 @@ describe("buildTodayQueue", () => {
     expect(items[3]?.action).toBe("Ver saúde");
   });
 
+  it("diz de qual célula é cada pedido, sem código", () => {
+    const titulos = (requests: CellRequest[], multiplications: MultiplicacaoPendente[]) =>
+      buildTodayQueue({ reports: [], requests, multiplications, health: [] }).map((item) => item.title);
+
+    expect(
+      titulos(
+        [
+          request({ celula_nome: "Célula Vida" }),
+          request({ id: "q2", tipo: "abrir_celula" }),
+          request({ id: "m1", tipo: "multiplicacao", celula_nome: "Célula Esperança" }),
+        ],
+        [multiplication(), multiplication({ id: "m2" })],
+      ),
+    ).toEqual([
+      "Alterar horário · Célula Vida",
+      "Abertura de célula",
+      "Multiplicação aguardando · Célula Esperança",
+      "Multiplicação aguardando",
+    ]);
+  });
+
   it("fica vazia quando não há exceção", () => {
     expect(
       buildTodayQueue({

@@ -23,6 +23,7 @@ import { Icon } from "@/lib/icons";
 import { SessionExpiredError } from "@/lib/api";
 import { useAuth } from "@/lib/auth-context";
 import { ApiError } from "@/lib/dashboard-api";
+import { isHidden } from "@/lib/hidden-features";
 import {
   getMyLedCells,
   getNextMeeting,
@@ -387,7 +388,7 @@ export function MinhaCelulaLider() {
 
               {activeArea === "solicitacoes" ? (
                 <div className="mc-area-panel">
-                  {token && cellId ? <NomeacaoForm token={token} cellId={cellId} onCreated={() => setRequestsReload(n => n + 1)} /> : null}
+                  {token && cellId && !isHidden("pedidoNomearLider") ? <NomeacaoForm token={token} cellId={cellId} onCreated={() => setRequestsReload(n => n + 1)} /> : null}
                   <MyRequestsList
                     token={token!}
                     reloadToken={requestsReload}
