@@ -716,7 +716,7 @@ describe("DashboardScreen — de quem é a pendência", () => {
 
       const janela = container.querySelector('[role="dialog"]')!;
       expect(document.getElementById(janela.getAttribute("aria-describedby")!)?.textContent).toBe(
-        "Conectar nova decisao a uma celula · Caio Exemplo",
+        "Conectar nova decisão a uma célula · Caio Exemplo",
       );
     },
   );
@@ -855,14 +855,17 @@ describe("DashboardScreen — concluir pendência", () => {
     expect(container.querySelector(".dh-queue-count")?.textContent).toBe("1");
   });
 
-  it("leva junto só o aviso de atraso que nasceu dela", async () => {
-    apiMock.resolveQueueItem.mockResolvedValue({ status: "resolvido", itemId: "q1", responsavelId: null });
+  it("leva junto só o aviso de atraso que nasceu dela, pelo código que a tela não mostra", async () => {
+    const [id, outra] = ["55555555-0000-4000-8000-000000000001", "55555555-0000-4000-8000-000000000009"];
+    apiMock.resolveQueueItem.mockResolvedValue({ status: "resolvido", itemId: id, responsavelId: null });
     const aviso = { tipo: "atendimento", titulo: `Escalonamento SLA: ${workItem.titulo}` };
     await abrir(
-      pendencia({}),
-      pendencia({ ...aviso, id: "aviso-dela", contexto: "SLA visitante sem resposta do líder (work_queue:q1)" }),
-      pendencia({ ...aviso, id: "aviso-de-outra", contexto: "SLA visitante sem resposta do líder (work_queue:q9)" }),
+      pendencia({ id }),
+      pendencia({ ...aviso, id: "aviso-dela", contexto: `SLA fonovisita sem resposta do líder (work_queue:${id})` }),
+      pendencia({ ...aviso, id: "aviso-de-outra", contexto: `SLA fonovisita sem resposta do líder (work_queue:${outra})` }),
     );
+    expect(container.textContent).toContain("SLA fonovisita sem resposta do líder");
+    expect(container.textContent).not.toContain("work_queue");
 
     await concluir("Conversamos na igreja.");
     await esperarSaida();

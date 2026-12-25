@@ -45,9 +45,27 @@ const words = (text: string) =>
 
 /** Título da pendência com o nome da pessoa, quando o próprio título ainda não o traz. */
 export function workItemTitle({ titulo, pessoaNome }: WorkItem): string {
+  // O servidor grava este título sem acento, e o aviso de atraso o repete.
+  const title = titulo.replace("Conectar nova decisao a uma celula", "Conectar nova decisão a uma célula");
   const nome = pessoaNome?.trim();
-  if (!nome || words(titulo).includes(words(nome))) return titulo;
-  return `${titulo} · ${nome}`;
+  if (!nome || words(title).includes(words(nome))) return title;
+  return `${title} · ${nome}`;
+}
+
+const DECISION_CONTEXT = /^Decisao [0-9a-f-]{36} \(visitante\) — conectar em ate 24h$/;
+const DELAY_CONTEXT =
+  /^SLA (relatorio|conexao|fonovisita) sem resposta do líder \((?:work_queue|consolidacao):[0-9a-f-]{36}\)$/;
+const DELAY_KIND: Record<string, string> = { relatorio: "relatório", conexao: "conexão" };
+
+/**
+ * Contexto da pendência em palavras, sem o código que o servidor grava junto.
+ * Só para exibir: o painel acha os avisos ligados à pendência pelo valor gravado.
+ * Texto de outro formato volta inteiro.
+ */
+function workItemContext(contexto: string): string {
+  return contexto
+    .replace(DECISION_CONTEXT, "Decisão de visitante. Conectar em até 24h")
+    .replace(DELAY_CONTEXT, (_, kind: string) => `SLA ${DELAY_KIND[kind] ?? kind} sem resposta do líder`);
 }
 
 export interface WorkQueueItemProps {
@@ -124,7 +142,7 @@ export function WorkQueueItem({
 
       <div className="dh-item-body">
         <strong className="dh-item-title">{title}</strong>
-        {item.contexto ? <div className="dh-item-meta">{item.contexto}</div> : null}
+        {item.contexto ? <div className="dh-item-meta">{workItemContext(item.contexto)}</div> : null}
         <div className="dh-item-line">
           {responsibleName ? (
             <span className="dh-item-resp">

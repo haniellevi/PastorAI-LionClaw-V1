@@ -271,10 +271,10 @@ describe("WorkQueueItem — de quem é a pendência", () => {
   const titulo = () => container.querySelector(".dh-item-title")!.textContent;
 
   it.each([
-    ["conectar_celula", "Conectar nova decisao a uma celula"],
-    ["atendimento", "Escalonamento SLA: Consolidação aguardando conexão"],
-  ])("%s: o nome aparece no título e em cada ação", (tipo, texto) => {
-    render(baseItem({ tipo, titulo: texto, pessoaNome: "Caio Exemplo" }), { canResolve: true });
+    ["conectar_celula", "Conectar nova decisao a uma celula", "Conectar nova decisão a uma célula"],
+    ["atendimento", "Escalonamento SLA: Consolidação aguardando conexão", "Escalonamento SLA: Consolidação aguardando conexão"],
+  ])("%s: o nome aparece no título e em cada ação", (tipo, gravado, texto) => {
+    render(baseItem({ tipo, titulo: gravado, pessoaNome: "Caio Exemplo" }), { canResolve: true });
 
     expect(titulo()).toBe(`${texto} · Caio Exemplo`);
     const acoes = [...container.querySelectorAll("button")].map((b) => b.getAttribute("aria-label"));
@@ -300,9 +300,46 @@ describe("WorkQueueItem — de quem é a pendência", () => {
   });
 
   it.each([[undefined], [null], ["  "]])("sem o nome (%j), o título fica como hoje", (pessoaNome) => {
-    render(baseItem({ titulo: "Conectar nova decisao a uma celula", pessoaNome }));
+    render(baseItem({ titulo: "Acolher quem visitou o culto", pessoaNome }));
 
-    expect(titulo()).toBe("Conectar nova decisao a uma celula");
+    expect(titulo()).toBe("Acolher quem visitou o culto");
+  });
+});
+
+describe("WorkQueueItem — textos que o servidor grava com código ou sem acento", () => {
+  const CODIGO = "6f44bbd1-2c53-4c0e-9d8a-1f2e3d4c5b6a";
+  const contexto = () => container.querySelector(".dh-item-meta")?.textContent;
+
+  it.each([
+    ["Conectar nova decisao a uma celula", "Conectar nova decisão a uma célula"],
+    ["Escalonamento SLA: Conectar nova decisao a uma celula", "Escalonamento SLA: Conectar nova decisão a uma célula"],
+  ])("o título antigo aparece com acento: %s", (gravado, mostrado) => {
+    render(baseItem({ titulo: gravado }));
+
+    expect(container.querySelector(".dh-item-title")?.textContent).toBe(mostrado);
+  });
+
+  it.each([
+    [`Decisao ${CODIGO} (visitante) — conectar em ate 24h`, "Decisão de visitante. Conectar em até 24h"],
+    [`SLA fonovisita sem resposta do líder (work_queue:${CODIGO})`, "SLA fonovisita sem resposta do líder"],
+    [`SLA relatorio sem resposta do líder (work_queue:${CODIGO})`, "SLA relatório sem resposta do líder"],
+    [`SLA conexao sem resposta do líder (consolidacao:${CODIGO})`, "SLA conexão sem resposta do líder"],
+  ])("o contexto aparece em palavras e sem código: %s", (gravado, mostrado) => {
+    render(baseItem({ contexto: gravado }));
+
+    expect(contexto()).toBe(mostrado);
+  });
+
+  it.each([
+    "Fonovisita para Camila Contato",
+    "Decisao do conselho (visitante) — conectar em ate 24h",
+    `Decisao ${CODIGO} (visitante) — conectar em ate 24h. Falar com a mãe antes`,
+    `Combinado com a Ana: SLA fonovisita sem resposta do líder (work_queue:${CODIGO})`,
+    `SLA visita sem resposta do líder (work_queue:${CODIGO})`,
+  ])("texto de outro formato aparece inteiro: %s", (gravado) => {
+    render(baseItem({ contexto: gravado }));
+
+    expect(contexto()).toBe(gravado);
   });
 });
 
