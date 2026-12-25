@@ -583,6 +583,30 @@ describe("DashboardScreen — anotação interna da fila", () => {
   });
 });
 
+describe("DashboardScreen — de quem é a pendência", () => {
+  it.each(["Conectar à célula", "Concluir", "Atribuir", "Anotação"])(
+    "a janela de %s diz o nome da pessoa",
+    async (acao) => {
+      apiMock.fetchWorkQueuePage.mockResolvedValue({
+        items: [
+          { ...workItem, titulo: "Conectar nova decisao a uma celula", pessoaNome: "Caio Exemplo" },
+        ],
+        page: 1,
+        pageSize: 25,
+        total: 1,
+      });
+      await renderScreen();
+
+      act(() => buttonWithText(acao)!.click());
+
+      const janela = container.querySelector('[role="dialog"]')!;
+      expect(document.getElementById(janela.getAttribute("aria-describedby")!)?.textContent).toBe(
+        "Conectar nova decisao a uma celula · Caio Exemplo",
+      );
+    },
+  );
+});
+
 describe("DashboardScreen — concluir pendência", () => {
   const pendencia = (over: Partial<WorkItem>): WorkItem => ({ ...workItem, ...over });
 

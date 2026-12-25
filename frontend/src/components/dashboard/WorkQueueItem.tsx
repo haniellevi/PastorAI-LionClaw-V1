@@ -34,6 +34,22 @@ const TYPE_VISUAL: Record<string, { icon: IconKey; cls: "v" | "h" | "r" }> = {
 
 const DEFAULT_VISUAL = { icon: "alert" as IconKey, cls: "h" as const };
 
+/** Só letras e números, sem acento e com um espaço em cada ponta, para comparar por palavra inteira. */
+const words = (text: string) =>
+  ` ${text
+    .normalize("NFKD")
+    .replace(/\p{M}/gu, "")
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .trim()} `;
+
+/** Título da pendência com o nome da pessoa, quando o próprio título ainda não o traz. */
+export function workItemTitle({ titulo, pessoaNome }: WorkItem): string {
+  const nome = pessoaNome?.trim();
+  if (!nome || words(titulo).includes(words(nome))) return titulo;
+  return `${titulo} · ${nome}`;
+}
+
 export interface WorkQueueItemProps {
   item: WorkItem;
   /** Ênfase preenchida reservada à primeira tarefa visível. */
@@ -80,6 +96,7 @@ export function WorkQueueItem({
   onResolve,
 }: WorkQueueItemProps) {
   const visual = TYPE_VISUAL[item.tipo] ?? DEFAULT_VISUAL;
+  const title = workItemTitle(item);
   const isLinkCellItem =
     item.tipo === "visitante" || item.tipo === "conectar_celula";
   const showLinkCellAction = canLinkCell && isLinkCellItem;
@@ -102,7 +119,7 @@ export function WorkQueueItem({
       </span>
 
       <div className="dh-item-body">
-        <strong className="dh-item-title">{item.titulo}</strong>
+        <strong className="dh-item-title">{title}</strong>
         {item.contexto ? <div className="dh-item-meta">{item.contexto}</div> : null}
         <div className="dh-item-line">
           {responsibleName ? (
@@ -126,7 +143,7 @@ export function WorkQueueItem({
             variant={priority ? "primary" : "secondary"}
             disabled={busy}
             aria-busy={busy || undefined}
-            aria-label={`Conectar à célula: ${item.titulo}`}
+            aria-label={`Conectar à célula: ${title}`}
             onClick={() => onLinkCell(item)}
           >
             <Icon name="link" />
@@ -139,7 +156,7 @@ export function WorkQueueItem({
             variant={priority ? "primary" : "secondary"}
             disabled={busy}
             aria-busy={busy || undefined}
-            aria-label={`Fonovisita: ${item.titulo}`}
+            aria-label={`Fonovisita: ${title}`}
             onClick={() => onFonovisita(item)}
           >
             <Icon name="phone" />
@@ -152,7 +169,7 @@ export function WorkQueueItem({
             variant={priority ? "primary" : "secondary"}
             disabled={busy || assumido}
             aria-busy={busy || undefined}
-            aria-label={`${assumido ? "Assumido" : "Assumir"}: ${item.titulo}`}
+            aria-label={`${assumido ? "Assumido" : "Assumir"}: ${title}`}
             onClick={() => onAssume(item)}
           >
             {assumido ? "Assumido" : "Assumir"}
@@ -164,7 +181,7 @@ export function WorkQueueItem({
             variant="secondary"
             disabled={busy}
             aria-busy={busy || undefined}
-            aria-label={`Concluir: ${item.titulo}`}
+            aria-label={`Concluir: ${title}`}
             onClick={() => onResolve(item)}
           >
             Concluir
@@ -177,14 +194,14 @@ export function WorkQueueItem({
               !assumeIsPrimary ? "Assumir" : "",
               canAssignQueue ? "Atribuir" : "",
               item.canMessage ? "Registrar anotação" : "",
-            ].filter(Boolean).join(" ou ")}<span className="sr-only">: {item.titulo}</span></summary>
+            ].filter(Boolean).join(" ou ")}<span className="sr-only">: {title}</span></summary>
             <div className="action-disclosure-body">
               {!assumeIsPrimary ? (
                 <DsButton
                   variant="tertiary"
                   disabled={busy || assumido}
                   aria-busy={busy || undefined}
-                  aria-label={`${assumido ? "Assumido" : "Assumir"}: ${item.titulo}`}
+                  aria-label={`${assumido ? "Assumido" : "Assumir"}: ${title}`}
                   onClick={() => onAssume(item)}
                 >
                   {assumido ? "Assumido" : "Assumir"}
@@ -195,7 +212,7 @@ export function WorkQueueItem({
                   variant="tertiary"
                   disabled={busy}
                   aria-busy={busy || undefined}
-                  aria-label={`Atribuir responsável: ${item.titulo}`}
+                  aria-label={`Atribuir responsável: ${title}`}
                   onClick={() => onAssign(item)}
                 >
                   Atribuir
@@ -206,7 +223,7 @@ export function WorkQueueItem({
                   variant="tertiary"
                   disabled={busy}
                   aria-busy={busy || undefined}
-                  aria-label={`Registrar anotação interna: ${item.titulo}`}
+                  aria-label={`Registrar anotação interna: ${title}`}
                   onClick={() => onMessage(item)}
                 >
                   Anotação

@@ -87,7 +87,7 @@ import { CentralPendingContext } from "./CentralPendingContext";
 import { NextActions } from "./NextActions";
 import { PrivateMemoryIndicator } from "./PrivateMemoryIndicator";
 import { TodayContext } from "./TodayContext";
-import { WorkQueueItem } from "./WorkQueueItem";
+import { WorkQueueItem, workItemTitle } from "./WorkQueueItem";
 
 const TICK_MS = 30_000;
 const RESOLVE_ANIM_MS = 220;
@@ -1554,7 +1554,7 @@ function ActionModal({
         if (kind !== "resolve" || !busy) onClose();
       }}
       title={title}
-      description={item.titulo}
+      description={workItemTitle(item)}
     >
       {kind === "assign" ? (
         <div className="dh-picker">

@@ -235,6 +235,45 @@ describe("WorkQueueItem — ação principal por tipo (Gate 7)", () => {
   });
 });
 
+describe("WorkQueueItem — de quem é a pendência", () => {
+  const titulo = () => container.querySelector(".dh-item-title")!.textContent;
+
+  it.each([
+    ["conectar_celula", "Conectar nova decisao a uma celula"],
+    ["atendimento", "Escalonamento SLA: Consolidação aguardando conexão"],
+  ])("%s: o nome aparece no título e em cada ação", (tipo, texto) => {
+    render(baseItem({ tipo, titulo: texto, pessoaNome: "Caio Exemplo" }), { canResolve: true });
+
+    expect(titulo()).toBe(`${texto} · Caio Exemplo`);
+    const acoes = [...container.querySelectorAll("button")].map((b) => b.getAttribute("aria-label"));
+    expect(acoes.length).toBeGreaterThan(3);
+    for (const acao of acoes) expect(acao).toMatch(/: .+ · Caio Exemplo$/);
+    expect(container.querySelector("summary .sr-only")?.textContent).toBe(`: ${texto} · Caio Exemplo`);
+  });
+
+  it.each([
+    ["Fonovisita: José Antônio", "José Antônio"],
+    ["Escalonamento SLA: Fonovisita: JOSE  ANTONIO", "José Antônio"],
+    ["Conectar Ana D'Ávila a uma célula", "Ana D’Avila"],
+  ])("não repete o nome que o título já traz: %s", (texto, pessoaNome) => {
+    render(baseItem({ titulo: texto, pessoaNome }));
+
+    expect(titulo()).toBe(texto);
+  });
+
+  it("nome curto dentro de outra palavra não conta como dito", () => {
+    render(baseItem({ titulo: "Falar com Mariana Lima", pessoaNome: "Ana" }));
+
+    expect(titulo()).toBe("Falar com Mariana Lima · Ana");
+  });
+
+  it.each([[undefined], [null], ["  "]])("sem o nome (%j), o título fica como hoje", (pessoaNome) => {
+    render(baseItem({ titulo: "Conectar nova decisao a uma celula", pessoaNome }));
+
+    expect(titulo()).toBe("Conectar nova decisao a uma celula");
+  });
+});
+
 function buttonWithText(text: string): HTMLButtonElement | undefined {
   return [...container.querySelectorAll("button")].find(
     (button) => button.textContent?.trim() === text,

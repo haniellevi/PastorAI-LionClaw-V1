@@ -85,6 +85,8 @@ export interface WorkItem {
   contexto: string | null;
   status: string | null;
   pessoaId: string | null;
+  /** Nome da pessoa da pendência. Ausente nos servidores que ainda não o mandam. */
+  pessoaNome?: string | null;
   responsavelId: string | null;
   prioridade: number | null;
   /** Capacidade por item, resolvida no backend conforme a conversa atribuída. */
