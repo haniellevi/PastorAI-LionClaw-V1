@@ -17,6 +17,7 @@ from types import SimpleNamespace
 import httpx
 import jwt
 import pytest
+from fastapi.testclient import TestClient
 from sqlalchemy import event
 from sqlalchemy.orm import Session
 
@@ -299,6 +300,37 @@ def test_pedir_nova_senha_nao_diz_se_a_conta_existe(engine, http, rede, com_cont
         ["brevo"] if com_conta and email == NA_LISTA else [])
     assert [um["to"] for um in rede.emails] == (
         [[{"email": NA_LISTA, "contactPixelTrackingConsent": False}]] if "brevo" in ordem else [])
+
+
+@pytest.mark.parametrize(("defeito", "tipo"), [
+    ("clerk_sem_json", "JSONDecodeError"),
+    ("gravacao_recusada", "ProgrammingError"),
+    ("banco_caiu", "OperationalError"),
+])
+def test_erro_na_nova_senha_nao_sobe_ate_o_servidor(
+    engine, http, rede, monkeypatch, caplog, defeito, tipo,  # noqa: F811
+):
+    """A resposta já saiu: um erro que subisse fecharia a conexão, com outros pedidos nela.
+
+    O registro diz só o tipo, porque a mensagem do banco repete os valores gravados.
+    """
+    conta = _quem_ja_entra(engine, rede, NA_LISTA)
+    if defeito == "clerk_sem_json":
+        monkeypatch.setattr(_Rede, "__call__", lambda *_: httpx.Response(200, text="<html></html>"))
+    elif defeito == "gravacao_recusada":
+        _executar(engine, "alter table password_reset_tokens rename to fora_do_ar")
+    else:
+        event.listen(engine, "before_cursor_execute", lambda _conexao, cursor, comando, *_: _executar(
+            engine, "select pg_terminate_backend(:p)", p=cursor.connection.info.backend_pid,
+        ) if "password_reset_tokens" in comando else None)
+
+    servidor = TestClient(http.app)  # levanta aqui o erro que chegaria ao Uvicorn
+    resposta = servidor.post("/auth/forgot-password", json={"email": NA_LISTA})
+    assert _resposta(resposta) == (200, {"status": "ok"})
+    assert rede.emails == []
+    [erro] = [um for um in caplog.records if um.levelname == "ERROR"]
+    assert erro.name == "pastorai.auth" and tipo in erro.getMessage()
+    assert NA_LISTA not in caplog.text and str(conta["id"]) not in caplog.text
 
 
 def test_link_da_nova_senha_vale_uma_vez_e_vence(engine, http, rede, monkeypatch):  # noqa: F811

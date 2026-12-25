@@ -350,6 +350,20 @@ def _send_password_reset(
         logger.warning("Password-reset e-mail failed to send")
 
 
+def _password_reset_task(
+    email: str, db: Session, clerk: ClerkClient, mailer: BrevoClient
+) -> None:
+    """Send the reset after the response left; an unexpected error stops here.
+
+    If it went up, the server would close the connection and other requests on it
+    would fail. Only the type is logged: a database message repeats stored values.
+    """
+    try:
+        _send_password_reset(email, db, clerk, mailer)
+    except Exception as exc:  # noqa: BLE001 - nobody is left to receive the error
+        logger.error("Password-reset task failed: %s", type(exc).__name__)
+
+
 @router.post("/forgot-password")
 def forgot_password(
     request: Request,
@@ -379,7 +393,7 @@ def forgot_password(
         "forgot-password",
         settings.rate_limit_forgot_password_account_limit,
     )
-    background_tasks.add_task(_send_password_reset, payload.email, db, clerk, mailer)
+    background_tasks.add_task(_password_reset_task, payload.email, db, clerk, mailer)
     return {"status": "ok"}
 
 
