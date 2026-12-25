@@ -79,6 +79,7 @@ export function ConsolidarScreen() {
   }
 
   const showSkeleton = c.loading && !c.loaded;
+  const concludedKind = isHidden("universidadeVida") ? "individual" : "individual e/ou UV";
 
   const stats: Array<{ icon: IconKey; label: string; value: string | number; delta: string; alert?: boolean }> = [
     {
@@ -92,7 +93,7 @@ export function ConsolidarScreen() {
       icon: "check",
       label: "Consolidação concluída",
       value: consolidated.length,
-      delta: "individual e/ou UV",
+      delta: concludedKind,
     },
     {
       icon: "clock",
@@ -234,7 +235,7 @@ export function ConsolidarScreen() {
           <span>
             <Icon name="check" /> Consolidação concluída
           </span>
-          <span className="count">· individual e/ou UV</span>
+          <span className="count">· {concludedKind}</span>
         </div>
         <div className="filter-bar">
           <div className="fg">

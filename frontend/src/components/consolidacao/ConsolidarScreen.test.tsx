@@ -101,6 +101,10 @@ const linha = (seletor: string, nome: string) =>
 const nomesConcluidos = () => [...container.querySelectorAll(".people-table tbody .nm")].map((el) => el.textContent);
 const blocoUv = () => [...container.querySelectorAll("details")]
   .find((el) => el.querySelector("summary")?.textContent === "Universidade da Vida: disponibilidade");
+/** Como a tela descreve a consolidação concluída: no título da lista e no resumo. */
+const tipoDosConcluidos = () => [...container.querySelectorAll(".panel-title, .stat")]
+  .filter((el) => el.textContent?.includes("Consolidação concluída"))
+  .map((el) => el.querySelector(".count, .delta")?.textContent);
 const janela = () => document.querySelector('[role="dialog"]')!;
 const clica = (dentro: ParentNode, texto: string) => act(async () => {
   [...dentro.querySelectorAll("button")].find((el) => el.textContent?.includes(texto))!.click();
@@ -198,6 +202,7 @@ it("Universidade da Vida escondida: o bloco some e quem concluiu continua em Con
   expect(blocoUv()).toBeUndefined();
   expect(container.textContent).not.toContain("Universidade da Vida");
   expect(container.textContent).not.toContain("Abrir turma da UV");
+  expect(tipoDosConcluidos()).toEqual(["· individual", "individual"]);
 });
 
 it("Universidade da Vida de volta: o bloco reaparece, com as pessoas e o botão", async () => {
@@ -207,4 +212,5 @@ it("Universidade da Vida de volta: o bloco reaparece, com as pessoas e o botão"
   await espera(() => expect(blocoUv()?.querySelectorAll(".list-row")).toHaveLength(5));
   expect(blocoUv()!.textContent).toContain("Abrir turma da UV");
   expect(nomesConcluidos()).toHaveLength(6);
+  expect(tipoDosConcluidos()).toEqual(["· individual e/ou UV", "individual e/ou UV"]);
 });
