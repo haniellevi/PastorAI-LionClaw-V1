@@ -38,6 +38,7 @@ from app.db.models import (
 from app.db.session import get_db
 from app.deps import CurrentUser, get_current_user
 from app.domain.conversations import has_full_inbox
+from app.domain.phone import normalize_phone
 from app.domain.work_queue import (
     can_resolve,
     format_internal_message,
@@ -46,6 +47,7 @@ from app.domain.work_queue import (
     resolvable_tipos,
 )
 from app.routers._common import Page, PaginationParams, choque_vira_aviso
+from app.services.pessoa_dedup import lock_canonical_phone
 from app.services.sla_engine import close_finished_escalations
 
 logger = logging.getLogger("pastorai.work_queue")
@@ -395,7 +397,10 @@ def send_internal_message(
         )
 
     if conversation is None:
-        conversation = _open_conversation(db, igreja_uuid, pessoa, estado="humano")
+        _lock_phone_to_open(db, igreja_uuid, pessoa.telefone)
+        conversation = _select_message_conversation(
+            db, current_user, pessoa.id
+        ) or _open_conversation(db, igreja_uuid, pessoa, estado="humano")
 
     texto = format_internal_message(
         current_user.nome, current_user.roles, payload.mensagem
@@ -491,6 +496,15 @@ def _messageable_person_ids(
     return set(selected)
 
 
+def _lock_phone_to_open(db: Session, igreja_id: uuid.UUID, telefone: str) -> None:
+    """A mesma trava de quem recebe mensagem, para a pessoa nunca ter duas conversas.
+
+    Pedir só quando não há conversa, antes de qualquer outra trava, e procurar de novo
+    depois dela: quem estava na frente pode ter aberto a conversa.
+    """
+    lock_canonical_phone(db, igreja_id=igreja_id, canonical=normalize_phone(telefone))
+
+
 def _open_conversation(
     db: Session, igreja_id: uuid.UUID, pessoa: Pessoa, *, estado: str
 ) -> Conversation:
@@ -530,20 +544,24 @@ def _lock_person_thread(
 ) -> tuple[Pessoa | None, Conversation | None]:
     """Trava, antes da pendência, a conversa e a pessoa dela.
 
-    É a ordem de quem recebe mensagem (conversa, depois pessoa) e a de
+    É a ordem de quem recebe mensagem (telefone, conversa, depois pessoa) e a de
     ``archive_pessoa`` (pessoa, depois fila): sem ela, concluir ao mesmo tempo que
     um dos dois derrubaria alguém.
     """
     igreja_id = uuid.UUID(current_user.igreja_id)
-    pessoa_id = db.execute(
-        select(WorkQueueItem.pessoa_id).where(
+    da_pendencia = db.execute(
+        select(Pessoa.id, Pessoa.telefone)
+        .join(WorkQueueItem, WorkQueueItem.pessoa_id == Pessoa.id)
+        .where(
+            Pessoa.igreja_id == igreja_id,
             WorkQueueItem.id == _parse_uuid(item_id),
             _work_item_scope_condition(db, current_user),
         )
-    ).scalar_one_or_none()
-    if pessoa_id is None:
+    ).one_or_none()
+    if da_pendencia is None:
         return None, None
-    conversation = db.execute(
+    pessoa_id, telefone = da_pendencia
+    da_pessoa = (
         select(Conversation)
         .where(
             Conversation.igreja_id == igreja_id, Conversation.pessoa_id == pessoa_id
@@ -551,7 +569,11 @@ def _lock_person_thread(
         .order_by(*_message_conversation_order())
         .limit(1)
         .with_for_update()
-    ).scalar_one_or_none()
+    )
+    conversation = db.execute(da_pessoa).scalar_one_or_none()
+    if conversation is None:
+        _lock_phone_to_open(db, igreja_id, telefone)
+        conversation = db.execute(da_pessoa).scalar_one_or_none()
     pessoa = db.execute(
         select(Pessoa)
         .where(Pessoa.id == pessoa_id, Pessoa.igreja_id == igreja_id)

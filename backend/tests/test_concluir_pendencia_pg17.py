@@ -7,14 +7,19 @@ os encontros, os de ``test_salvar_ao_mesmo_tempo_pg17``. Dados fictícios.
 from __future__ import annotations
 
 import uuid
+from itertools import product
 
 import pytest
+from sqlalchemy.orm import Session
 
+from app.domain.conversations import parse_message_event
+from app.workers.queue_worker import IngestionResult, ingest_message_event_ex
 from tests.conftest_rls import rls_database_url  # noqa: F401
 from tests.test_arquivar_depois_da_decisao_pg17 import casa  # noqa: F401 - fixture reutilizada
 from tests.test_cap20_u1_pg17 import engine, template  # noqa: F401 - fixtures reutilizadas
 from tests.test_cap20_u1_pg17_concorrencia import ROW, _await_waiters, _Call, _Holder
 from tests.test_salvar_ao_mesmo_tempo_pg17 import (  # noqa: F401 - fixtures reutilizadas
+    OUTRA_ALTERACAO,
     _celula,
     _conta,
     _encontros,
@@ -38,6 +43,27 @@ def _agir(casa, quem, item, acao, **corpo):  # noqa: F811
 
 def _concluir(casa, quem, item, mensagem=FEITO):  # noqa: F811
     return _agir(casa, quem, item, "resolve", mensagem=mensagem)
+
+
+def _anotar(casa, quem, item, mensagem="Anotação comum"):  # noqa: F811
+    return casa.pedir(quem, "POST", f"/work-queue/{item}/message", {"mensagem": mensagem})
+
+
+def _mensagem(casa, pessoa):  # noqa: F811
+    """A pessoa escreve para o número da igreja: o caminho da fila até a mensagem ficar guardada."""
+    instancia = f"ficticia-{casa.id}"
+    _executar(casa.engine, "insert into whatsapp_connections(igreja_id, instance) values (:i, :n) "
+              "on conflict do nothing", i=casa.id, n=instancia)
+    (telefone,), = _executar(casa.engine, "select telefone from pessoas where id = :p", p=pessoa)
+    evento = parse_message_event({"event": "messages.upsert", "instance": instancia, "data": {
+        "key": {"remoteJid": f"{telefone}@s.whatsapp.net", "fromMe": False, "id": uuid.uuid4().hex},
+        "message": {"conversation": "Mensagem fictícia"}}})
+
+    def chegar() -> IngestionResult:
+        with Session(casa.engine, autoflush=False, expire_on_commit=False) as db:
+            return ingest_message_event_ex(db, evento).result
+
+    return chegar
 
 
 def _situacao(casa, item) -> tuple:  # noqa: F811
@@ -70,6 +96,12 @@ def _conversas(casa, pessoa) -> list[tuple]:  # noqa: F811
         casa.engine, "select c.id, c.estado::text, c.assumido_por, c.numero_oficial, c.ultima_mensagem, "
         "c.telefone = p.telefone from conversations c join pessoas p on p.id = c.pessoa_id "
         "where c.igreja_id = :i and c.pessoa_id = :p", i=casa.id, p=pessoa)]
+
+
+def _fio(casa, pessoa) -> tuple[int, int]:  # noqa: F811
+    """Quantas conversas a pessoa tem e quantas mensagens há nelas."""
+    return tuple(_executar(casa.engine, "select count(distinct c.id), count(m.id) from conversations c "
+                           "left join messages m on m.conversation_id = c.id where c.pessoa_id = :p", p=pessoa)[0])
 
 
 def _anotacoes(casa) -> list[tuple]:  # noqa: F811
@@ -147,7 +179,7 @@ def test_o_texto_fica_guardado_como_a_anotacao_da_fila(casa):  # noqa: F811
     pessoa, pastor = casa.pessoa(), _conta(casa.engine, casa.id, "pastor")
     conversa = _conversa(casa, pessoa, estado="humano", assumido_por=casa.admin["id"])
     item = casa.item(pessoa, "atendimento")
-    assert _status(casa.pedir(pastor, "POST", f"/work-queue/{item}/message", {"mensagem": "Anotação comum"}),
+    assert _status(_anotar(casa, pastor, item),
                    _concluir(casa, pastor, item, f"  {FEITO}  ")) == [(200, "")] * 2
     comum, conclusao = _anotacoes(casa)
     assert comum == (conversa, "out", "humano", None, None, None, None, "texto", "Conta Fictícia [Pastor]: Anotação comum")
@@ -161,7 +193,7 @@ def test_responsavel_conclui_mesmo_sem_estar_com_a_conversa(casa):  # noqa: F811
     conversa = _conversa(casa, pessoa, estado="humano", assumido_por=casa.admin["id"])
     item = casa.item(pessoa, "visitante")
     _agir(casa, casa.admin, item, "assign", responsavelId=str(lider["id"]))
-    assert casa.pedir(lider, "POST", f"/work-queue/{item}/message", {"mensagem": "Oi"}).status_code == 404
+    assert _anotar(casa, lider, item).status_code == 404
     assert _status(_concluir(casa, lider, item)) == [(200, "")]
     texto = f"Conta Fictícia [Líder de Célula]: {FEITO}"
     assert [(nota[0], nota[-1]) for nota in _anotacoes(casa)] == [(conversa, texto)]
@@ -347,9 +379,62 @@ def test_concluir_ao_mesmo_tempo_que_arquivam(engine, casa, concluir_primeiro, c
     for um, dois, pessoa, notas in _encontros(engine, preparar):
         concluiu, arquivou = (um, dois) if concluir_primeiro else (dois, um)
         assert _status(arquivou) == [(200, "")]
-        assert concluiu.status_code in (200, 409), concluiu.text
+        assert concluiu.status_code in (200, 409) and OUTRA_ALTERACAO not in concluiu.text, concluiu.text
         assert {status for *_, status in casa.fila(pessoa)} == {"resolvido"}
         assert len(_anotacoes(casa)) == notas + (concluiu.status_code == 200)
+
+
+@pytest.mark.parametrize("com_conversa", [False, True], ids=["sem_conversa", "com_conversa"])
+@pytest.mark.parametrize("concluir_primeiro", [True, False], ids=["concluir_antes", "vincular_antes"])
+def test_concluir_ao_mesmo_tempo_que_vinculam(engine, casa, concluir_primeiro, com_conversa):  # noqa: F811
+    """Vincular trava a célula, a pessoa e depois a mesma pendência de conexão."""
+
+    def preparar():
+        pessoa, celula = casa.pessoa(), _celula(engine, casa.id, _pessoa(engine, casa.id))
+        casa.decidir(pessoa, "visitante")
+        if com_conversa:
+            _conversa(casa, pessoa)
+        item, notas = _da_fila(casa, pessoa, "conectar_celula"), len(_anotacoes(casa))
+        pedidos = [lambda: _concluir(casa, casa.admin, item), lambda: casa.pedir(
+            casa.admin, "POST", f"/contacts/{pessoa}/cell", {"celulaId": str(celula)})]
+        return (*(pedidos if concluir_primeiro else reversed(pedidos)), item, notas)
+
+    for um, dois, item, notas in _encontros(engine, preparar):
+        concluiu, vinculou = (um, dois) if concluir_primeiro else (dois, um)
+        assert _status(vinculou) == [(200, "")]
+        assert concluiu.status_code in (200, 409) and OUTRA_ALTERACAO not in concluiu.text, concluiu.text
+        assert _situacao(casa, item)[0] == "resolvido"
+        assert len(_anotacoes(casa)) == notas + (concluiu.status_code == 200)
+
+
+ABREM_CONVERSA = {
+    "concluir": lambda casa, _pessoa_, item: lambda: _concluir(casa, casa.admin, item),
+    "anotar": lambda casa, _pessoa_, item: lambda: _anotar(casa, casa.admin, item),
+    "mensagem": lambda casa, pessoa, _item: _mensagem(casa, pessoa),
+}
+
+
+@pytest.mark.parametrize(("um", "dois", "com_conversa"), [
+    *((um, dois, False) for um, dois in product(ABREM_CONVERSA, repeat=2)),
+    ("concluir", "mensagem", True), ("mensagem", "concluir", True)])
+def test_a_pessoa_nunca_fica_com_duas_conversas(engine, casa, um, dois, com_conversa):  # noqa: F811
+    """A decisão de visitante abre duas pendências, e a pessoa pode escrever enquanto alguém conclui.
+
+    Com duas conversas, a fila deixa de aceitar as mensagens dela.
+    """
+
+    def preparar():
+        pessoa = casa.pessoa()
+        if com_conversa:
+            _conversa(casa, pessoa)
+        pedidos = [ABREM_CONVERSA[lado](casa, pessoa, casa.item(pessoa, tipo))
+                   for lado, tipo in ((um, "conectar_celula"), (dois, "fonovisita"))]
+        return (*pedidos, pessoa)
+
+    for *respostas, pessoa in _encontros(engine, preparar):
+        assert {getattr(r, "status_code", r) for r in respostas} <= {200, IngestionResult.REGISTERED}
+        assert _fio(casa, pessoa) == (1, 2)
+        assert _mensagem(casa, pessoa)() is IngestionResult.REGISTERED
 
 
 @pytest.mark.parametrize("concluir_primeiro", [True, False], ids=["concluir_antes", "motor_antes"])
