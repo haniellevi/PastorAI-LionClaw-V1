@@ -321,6 +321,7 @@ describe("WorkQueueItem — textos que o servidor grava com código ou sem acent
 
   it.each([
     [`Decisao ${CODIGO} (visitante) — conectar em ate 24h`, "Decisão de visitante. Conectar em até 24h"],
+    [`Decisão ${CODIGO} (visitante), conectar em até 24h`, "Decisão de visitante. Conectar em até 24h"],
     [`SLA fonovisita sem resposta do líder (work_queue:${CODIGO})`, "SLA fonovisita sem resposta do líder"],
     [`SLA relatorio sem resposta do líder (work_queue:${CODIGO})`, "SLA relatório sem resposta do líder"],
     [`SLA conexao sem resposta do líder (consolidacao:${CODIGO})`, "SLA conexão sem resposta do líder"],
@@ -334,6 +335,7 @@ describe("WorkQueueItem — textos que o servidor grava com código ou sem acent
     "Fonovisita para Camila Contato",
     "Decisao do conselho (visitante) — conectar em ate 24h",
     `Decisao ${CODIGO} (visitante) — conectar em ate 24h. Falar com a mãe antes`,
+    `Decisão ${CODIGO} (visitante), conectar em até 24h. Falar com a mãe antes`,
     `Combinado com a Ana: SLA fonovisita sem resposta do líder (work_queue:${CODIGO})`,
     `SLA visita sem resposta do líder (work_queue:${CODIGO})`,
   ])("texto de outro formato aparece inteiro: %s", (gravado) => {

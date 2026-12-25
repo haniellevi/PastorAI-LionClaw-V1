@@ -52,7 +52,8 @@ export function workItemTitle({ titulo, pessoaNome }: WorkItem): string {
   return `${title} · ${nome}`;
 }
 
-const DECISION_CONTEXT = /^Decisao [0-9a-f-]{36} \(visitante\) — conectar em ate 24h$/;
+// Duas escritas do mesmo aviso: a antiga, sem acento e com travessão, e a que o banco grava hoje.
+const DECISION_CONTEXT = /^Decis[aã]o [0-9a-f-]{36} \(visitante\)(?: —|,) conectar em at[eé] 24h$/;
 const DELAY_CONTEXT =
   /^SLA (relatorio|conexao|fonovisita) sem resposta do líder \((?:work_queue|consolidacao):[0-9a-f-]{36}\)$/;
 const DELAY_KIND: Record<string, string> = { relatorio: "relatório", conexao: "conexão" };
