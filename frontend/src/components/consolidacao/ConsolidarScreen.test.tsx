@@ -116,6 +116,18 @@ it("Em acompanhamento: mostra o nome, diz quando não há responsável e não su
   });
 });
 
+it.each([
+  ["uma pessoa em cada lista", 1, "1 pessoa"],
+  ["duas pessoas em cada lista", 2, "2 pessoas"],
+])("contagem com %s", async (_, quantas, esperado) => {
+  noConsolidar = [...pessoas.slice(0, quantas), ...concluidas.slice(0, quantas)];
+  await render(<ConsolidarScreen />);
+  await espera(() => {
+    expect(container.querySelector(".people-work-list .count")?.textContent).toBe(`${esperado} na lista`);
+    expect(container.querySelector(".fcount")?.textContent).toBe(esperado);
+  });
+});
+
 it("falha ao ler a equipe: avisa e não inventa nome", async () => {
   equipeFalha = true;
   await render(<ConsolidarScreen />);

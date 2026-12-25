@@ -4364,6 +4364,7 @@ table.data-table {
   color: var(--accent);
 }
 .choice .cs {
+  display: block; /* embaixo do nome, que na janela é inline-flex */
   font-size: 12px;
   color: var(--muted);
   margin-top: 3px;
@@ -6533,10 +6534,9 @@ table.data-table {
   color: color-mix(in oklch, var(--text-on-action) 82%, transparent);
 }
 
-/* Ações sensíveis (dado da célula → Solicitação para a Central).
-   Escopado a .mc-stack: .chip-actions também é usada pelo RequestDecisionPanel
-   da Central (fora deste escopo) — não restilizar aquela superfície. */
-.mc-stack .chip-actions {
+/* Grupo de botões que quebra de linha com respiro: os dados da célula (Minha
+   Célula) e a decisão do pedido (Central). */
+.chip-actions {
   display: flex;
   flex-wrap: wrap;
   gap: var(--s3);

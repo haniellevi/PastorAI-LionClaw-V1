@@ -160,7 +160,7 @@ export function ConsolidarScreen() {
             <span>
               <Icon name="user" /> Em acompanhamento
             </span>
-            <span className="count">{showSkeleton ? "Carregando…" : c.loaded ? `${pending.length} pessoas na lista` : "Lista indisponível"}</span>
+            <span className="count">{showSkeleton ? "Carregando…" : c.loaded ? `${pending.length} ${pending.length === 1 ? "pessoa" : "pessoas"} na lista` : "Lista indisponível"}</span>
           </div>
           {showSkeleton ? (
             <div className="queue">
@@ -257,7 +257,7 @@ export function ConsolidarScreen() {
             </select>
           </div>
           {c.loaded ? <div className="fcount">
-            <strong>{filteredConsolidated.length}</strong> pessoas
+            <strong>{filteredConsolidated.length}</strong> {filteredConsolidated.length === 1 ? "pessoa" : "pessoas"}
           </div> : null}
         </div>
         {showSkeleton ? (

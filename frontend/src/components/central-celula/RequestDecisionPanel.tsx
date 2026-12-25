@@ -222,7 +222,7 @@ export function RequestDecisionPanel({
               error={fieldError ?? undefined}
               placeholder="Explique para o líder o que precisa ser revisto."
             />
-            <div className="chip-actions" style={{ marginTop: "var(--s3)" }}>
+            <div className="chip-actions">
               <DsButton
                 variant={mode === "reject" ? "danger" : "primary"}
                 onClick={() => void submitObservacao()}
@@ -244,7 +244,7 @@ export function RequestDecisionPanel({
             </div>
           </div>
         ) : (
-          <div className="chip-actions" style={{ marginTop: "var(--s3)" }}>
+          <div className="chip-actions">
             {isReturned ? null : (
               <>
                 <DsButton variant="primary" onClick={() => void approve()} loading={busy === "approve"} disabled={anyBusy || (isNomeacao && (!confirmed || !request.versao_proposta))}>
