@@ -856,7 +856,7 @@ describe("DashboardScreen — concluir pendência", () => {
   });
 
   it("leva junto só o aviso de atraso que nasceu dela, pelo código que a tela não mostra", async () => {
-    const [id, outra] = ["55555555-0000-4000-8000-000000000001", "55555555-0000-4000-8000-000000000009"];
+    const [id, outra] = ["aaaaaaaa-0000-4000-8000-000000000001", "aaaaaaaa-0000-4000-8000-000000000009"];
     apiMock.resolveQueueItem.mockResolvedValue({ status: "resolvido", itemId: id, responsavelId: null });
     const aviso = { tipo: "atendimento", titulo: `Escalonamento SLA: ${workItem.titulo}` };
     await abrir(
