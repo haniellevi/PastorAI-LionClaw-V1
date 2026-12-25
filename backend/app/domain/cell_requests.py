@@ -312,5 +312,6 @@ def referenced_pessoa_ids(tipo: str, payload: dict) -> list[str]:
             value = payload.get(key)
             if value:
                 ids.append(str(value))
-        ids.extend(str(m) for m in payload.get("membros_transferidos_ids") or [])
+        membros = payload.get("membros_transferidos_ids")
+        ids.extend(str(m) for m in (membros if isinstance(membros, list) else []))
     return ids

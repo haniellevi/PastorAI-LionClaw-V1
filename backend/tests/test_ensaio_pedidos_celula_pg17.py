@@ -360,6 +360,24 @@ def test_lider_so_le_o_nome_de_quem_ele_ja_ve_em_contatos(engine, painel):  # no
     assert nomes(cena.lia) == todos
 
 
+def test_id_que_nao_converte_fica_sem_nome_e_nao_derruba_a_lista(engine, painel):  # noqa: F811
+    cena = _cenario(engine)
+    ana = str(cena.ana)
+    guardados = {str(_executar(
+        engine, "insert into celula_solicitacao(igreja_id, celula_id, solicitante_id, tipo, status, "
+        "payload_proposto) values (:i, :c, :l, :t, 'rejeitada', cast(:j as jsonb)) returning id",
+        i=cena.igreja, c=cena.celula, l=cena.lia["pessoa"], t=tipo, j=json.dumps(proposta))[0][0]): nomes
+        for tipo, proposta, nomes in (
+            ("alterar_anfitriao", {"anfitriao_id": "sem-id"}, {}),
+            ("transferir_membro", {"pessoa_id": ana, "celula_destino_id": "sem-id"}, {ana: "Ana Fictícia"}),
+            ("transferir_membro", {"pessoa_id": 7, "celula_destino_id": ["sem-id"]}, {}),
+            ("multiplicacao", {"novo_lider_id": {"id": 7}, "membros_transferidos_ids": ["sem-id", None, ana]},
+             {ana: "Ana Fictícia"}),
+            ("multiplicacao", {"membros_transferidos_ids": 7}, {}))}
+    for quem in (cena.lia, cena.paulo):
+        assert {pedido: _lido(painel, quem, pedido)["nomes_citados"] for pedido in guardados} == guardados
+
+
 def test_nome_de_outra_igreja_nao_aparece(engine, painel):  # noqa: F811
     cena, vizinha = _cenario(engine), _cenario(engine)
     nina = str(cena.nina["pessoa"])

@@ -228,6 +228,14 @@ def _load_solicitacao(
     return solicitacao
 
 
+def _as_uuid(value: object) -> uuid.UUID | None:
+    """Um id guardado que não converte fica sem nome, e a lista continua."""
+    try:
+        return uuid.UUID(str(value))
+    except ValueError:
+        return None
+
+
 def _with_names(
     db: Session, current_user: CurrentUser, solicitacoes: list[CelulaSolicitacao]
 ) -> list[CellRequestOut]:
@@ -247,7 +255,7 @@ def _with_names(
     )
     itens = [CellRequestOut.from_model(s) for s in solicitacoes]
     pessoas = [referenced_pessoa_ids(i.tipo, i.payload_proposto) for i in itens]
-    destinos = [i.payload_proposto.get("celula_destino_id") for i in itens]
+    destinos = [str(i.payload_proposto.get("celula_destino_id")) for i in itens]
     nomes: dict[str, str] = {}
     for modelo, visiveis, ids in (
         (Celula, (da_igreja,), [*(i.celula_id for i in itens), *destinos]),
@@ -256,7 +264,7 @@ def _with_names(
         rows = db.execute(
             select(modelo.id, modelo.nome).where(
                 *visiveis,
-                modelo.id.in_({uuid.UUID(value) for value in ids if value}),
+                modelo.id.in_({_as_uuid(value) for value in ids} - {None}),
             )
         ).all()
         nomes.update((str(row_id), nome) for row_id, nome in rows)
