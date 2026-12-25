@@ -6,6 +6,8 @@
  *   • Reenviar — apenas em 'ajuste_solicitado': abre o formulário do pedido com o que
  *     foi proposto e a observação da Central, para corrigir e mandar de novo;
  *   • Cancelar — em 'aguardando' ou 'ajuste_solicitado' (toast "Solicitação cancelada.").
+ * O pastor e o administrador recebem os pedidos da igreja toda: para eles, as ações
+ * só aparecem nos que eles mesmos fizeram.
  * Auto-carrega e recarrega quando `reloadToken` muda (ex.: após criar solicitação).
  * Estados: loading (skeleton) · empty · erro (retry).
  */
@@ -16,7 +18,8 @@ import { NomeacaoForm } from "../enviar/NomeacaoForm";
 import { Button } from "@/components/ui/Button";
 import { StatusPill, type PillTone } from "@/components/dashboard/StatusPill";
 import { Icon } from "@/lib/icons";
-import { ApiError } from "@/lib/dashboard-api";
+import { useAuth } from "@/lib/auth-context";
+import { ApiError, fetchTeamLookup } from "@/lib/dashboard-api";
 import { isHidden } from "@/lib/hidden-features";
 import { proposalRows, requestTypeLabel } from "@/lib/cell-request-view";
 import { listRequests, cancelRequest, type CellRequest } from "@/lib/cell-requests-api";
@@ -60,6 +63,11 @@ export function MyRequestsList({
   reloadToken: number;
   onToast: FlashToast;
 }) {
+  const { user } = useAuth();
+  const userId = user?.appUserId;
+  const seesAll = user?.roles.some((role) => role === "admin" || role === "pastor") ?? false;
+  /** Pessoa ligada à conta, para achar os próprios pedidos entre os da igreja toda. */
+  const [ownId, setOwnId] = useState<string | null>(null);
   const [editing, setEditing] = useState<{ request: CellRequest; members: CellMember[] } | null>(null);
   const [items, setItems] = useState<CellRequest[]>([]);
   const [loading, setLoading] = useState(true);
@@ -72,19 +80,28 @@ export function MyRequestsList({
     async (mode: "initial" | "reload") => {
       if (mode === "initial") setLoading(true);
       setError(null);
-      try {
-        const page = await listRequests(token);
-        setItems(page.items);
+      const [page, team] = await Promise.allSettled([
+        listRequests(token),
+        seesAll ? fetchTeamLookup(token) : null,
+      ]);
+      if (team.status === "fulfilled") {
+        setOwnId(team.value?.items.find((member) => member.usuarioId === userId)?.pessoaId ?? null);
+      } else {
+        setOwnId(null);
+        setError("Não foi possível conferir quais solicitações são suas.");
+      }
+      if (page.status === "fulfilled") {
+        setItems(page.value.items);
         setLoaded(true);
-      } catch (err) {
+      } else {
+        const err: unknown = page.reason;
         setError(
           err instanceof ApiError ? err.message : "Não foi possível carregar as solicitações.",
         );
-      } finally {
-        setLoading(false);
       }
+      setLoading(false);
     },
-    [token],
+    [token, seesAll, userId],
   );
 
   useEffect(() => {
@@ -195,8 +212,9 @@ export function MyRequestsList({
         <div>
           {items.map((req) => {
             const meta = statusMeta(req.status);
-            const canCancel = OPEN_STATES.has(req.status);
-            const canResubmit = req.status === "ajuste_solicitado" && hasForm(req.tipo);
+            const isMine = !seesAll || (ownId !== null && req.solicitante_id === ownId);
+            const canCancel = isMine && OPEN_STATES.has(req.status);
+            const canResubmit = isMine && req.status === "ajuste_solicitado" && hasForm(req.tipo);
             const rowBusy = pendingId === req.id;
             // O servidor que ainda não manda os nomes não manda este campo: a lista fica como era.
             const proposal = req.nomes_citados ? proposalRows(req) : [];

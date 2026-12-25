@@ -7,9 +7,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "@/lib/dashboard-api";
 
 const mocks = vi.hoisted(() => ({
-  list: vi.fn(), cancel: vi.fn(), resubmit: vi.fn(), create: vi.fn(), members: vi.fn(), contacts: vi.fn(), toast: vi.fn(),
-  escondidas: new Set<string>(),
+  list: vi.fn(), cancel: vi.fn(), resubmit: vi.fn(), create: vi.fn(), members: vi.fn(), contacts: vi.fn(), toast: vi.fn(), team: vi.fn(),
+  escondidas: new Set<string>(), papeis: [] as string[],
 }));
+vi.mock("@/lib/auth-context", () => ({ useAuth: () => ({ user: { appUserId: "eu", roles: mocks.papeis } }) }));
+vi.mock("@/lib/dashboard-api", async (original) => ({ ...(await original<object>()), fetchTeamLookup: mocks.team }));
 vi.mock("@/lib/hidden-features", () => ({ isHidden: (parte: string) => mocks.escondidas.has(parte) }));
 vi.mock("@/lib/cell-requests-api", () => ({
   listRequests: mocks.list, cancelRequest: mocks.cancel, resubmitRequest: mocks.resubmit, createRequest: mocks.create,
@@ -66,7 +68,8 @@ const caixa = (nome: string) =>
 
 beforeEach(() => {
   mocks.escondidas.clear();
-  for (const mock of [mocks.list, mocks.cancel, mocks.resubmit, mocks.create, mocks.members, mocks.contacts, mocks.toast]) mock.mockReset();
+  mocks.papeis = ["lider_celula"];
+  for (const mock of [mocks.list, mocks.cancel, mocks.resubmit, mocks.create, mocks.members, mocks.contacts, mocks.toast, mocks.team]) mock.mockReset();
   mocks.contacts.mockResolvedValue({ items: [] });
   mocks.resubmit.mockResolvedValue({});
   mocks.cancel.mockResolvedValue({});
@@ -135,6 +138,58 @@ describe("quem tem Reenviar", () => {
     await clicar("Reenviar", container.querySelectorAll(".req-item")[1]);
     expect(container.textContent).toContain("Formulário de abertura");
     expect(mocks.resubmit).not.toHaveBeenCalled();
+  });
+});
+
+describe("de quem é o pedido", () => {
+  const daIgreja = () => [
+    pedido("alterar_dia", { solicitante_id: "pessoa-minha" }),
+    pedido("alterar_endereco", { solicitante_id: "pessoa-minha", status: "aguardando" }),
+    pedido("alterar_horario", { solicitante_id: "outra-pessoa" }),
+    pedido("multiplicacao", { solicitante_id: "outra-pessoa", status: "aguardando" }),
+    pedido("alterar_auxiliar", { solicitante_id: null }),
+  ];
+  const equipe = (pessoaId: string | null) => ({
+    items: [{ usuarioId: "outra-conta", pessoaId: "outra-pessoa" }, { usuarioId: "eu", pessoaId }],
+  });
+
+  it.each(["pastor", "admin"])("%s recebe os da igreja toda e só refaz ou cancela o que pediu", async (papel) => {
+    mocks.papeis = [papel, "lider_celula"];
+    mocks.team.mockResolvedValue(equipe("pessoa-minha"));
+    await abrir(...daIgreja());
+    expect(acoes()).toEqual({
+      "Alterar dia": ["Reenviar", "Cancelar"],
+      "Alterar endereço": ["Cancelar"],
+      "Alterar horário": [],
+      "Multiplicação": [],
+      "Alterar auxiliar": [],
+    });
+  });
+
+  it("conta sem pessoa ligada não mexe em nenhum, nem no que está sem autor", async () => {
+    mocks.papeis = ["admin"];
+    mocks.team.mockResolvedValue(equipe(null));
+    await abrir(...daIgreja());
+    expect(Object.values(acoes()).flat()).toEqual([]);
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+  });
+
+  it("o líder recebe só os dele: os botões continuam, sem nenhuma consulta a mais", async () => {
+    await abrir(pedido("alterar_dia"), pedido("alterar_endereco", { status: "aguardando" }));
+    expect(acoes()).toEqual({ "Alterar dia": ["Reenviar", "Cancelar"], "Alterar endereço": ["Cancelar"] });
+    expect(mocks.team).not.toHaveBeenCalled();
+  });
+
+  it("sem conseguir saber quais são os seus, mostra a lista sem os botões, avisa e deixa tentar de novo", async () => {
+    mocks.papeis = ["pastor"];
+    mocks.team.mockRejectedValueOnce(new ApiError(500, "Não foi possível carregar a equipe.")).mockResolvedValue(equipe("pessoa-minha"));
+    await abrir(...daIgreja());
+    expect(Object.keys(acoes())).toHaveLength(5);
+    expect(Object.values(acoes()).flat()).toEqual([]);
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain("Não foi possível conferir quais solicitações são suas.");
+    await clicar("Tentar novamente");
+    expect(acoes()["Alterar dia"]).toEqual(["Reenviar", "Cancelar"]);
+    expect(container.querySelector('[role="alert"]')).toBeNull();
   });
 });
 
