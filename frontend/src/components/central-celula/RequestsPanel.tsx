@@ -155,11 +155,11 @@ export function RequestsPanel({
           </div>
         ) : (
           <div>
-            {waiting.length === 0 ? (
+            {waiting.map(renderRow)}
+            {/* Com erro não se sabe se a fila está vazia: fica só o aviso, com o "Tentar novamente". */}
+            {waiting.length === 0 && !error ? (
               <DsEmptyState illustration={<Icon name="check" />} title="Nenhuma solicitação aguardando." />
-            ) : (
-              waiting.map(renderRow)
-            )}
+            ) : null}
             {returned.length ? (
               <>
                 <div className="panel-title">

@@ -111,6 +111,36 @@ describe("lista", () => {
   });
 });
 
+describe("lista que não carrega", () => {
+  const ERRO = "Não foi possível carregar as solicitações.";
+  const VAZIO = "Nenhuma solicitação aguardando.";
+  const clicar = (nome: string) =>
+    act(async () => [...container.querySelectorAll("button")].find((botao) => botao.textContent === nome)!.click());
+
+  it("mostra só o erro; o vazio espera a lista carregar de verdade", async () => {
+    mocks.list.mockRejectedValueOnce(new Error("sem rede"));
+    await abrir([]);
+    expect(container.textContent).toContain(ERRO);
+    expect(container.textContent).not.toContain(VAZIO);
+
+    await clicar("Tentar novamente");
+    expect(container.textContent).not.toContain(ERRO);
+    expect(container.textContent).toContain(VAZIO);
+  });
+
+  it("a recarga que falha depois de decidir também não diz que a fila acabou", async () => {
+    mocks.approve.mockResolvedValue(pedido({ status: "aprovada" }));
+    await abrir([pedido()]);
+    await act(async () => linha().click());
+    mocks.list.mockRejectedValue(new Error("sem rede"));
+    await clicar("Aprovar");
+
+    expect(container.querySelectorAll(".req-row")).toHaveLength(0);
+    expect(container.textContent).toContain(ERRO);
+    expect(container.textContent).not.toContain(VAZIO);
+  });
+});
+
 describe("decisão", () => {
   it("abre com a célula, quem pediu e a proposta em palavras", async () => {
     await abrir([pedido({ payload_atual: { anfitriao_id: id(5) }, nomes_citados: { [id(4)]: "Marta Membro", [id(5)]: "Otavio Anfitriao" } })]);
