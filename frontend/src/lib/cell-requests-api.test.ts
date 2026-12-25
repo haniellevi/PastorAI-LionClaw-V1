@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { approveRequest, rejectRequest } from "./cell-requests-api";
+import { approveRequest, rejectRequest, resubmitRequest } from "./cell-requests-api";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -22,5 +22,13 @@ describe("recusas dos pedidos de célula, em palavras", () => {
     recusa(422, detail);
     await expect(approveRequest("fake", "s1")).rejects.toMatchObject({ status: 422, message: esperado });
     await expect(rejectRequest("fake", "s1", "Reveja.")).rejects.toMatchObject({ status: 422, message: esperado });
+  });
+
+  it("reenviar o que a Central já decidiu", async () => {
+    recusa(409, "Só é possível reenviar solicitação em ajuste_solicitado");
+    await expect(resubmitRequest("fake", "s1", {})).rejects.toMatchObject({
+      status: 409,
+      message: "Esta solicitação não está mais devolvida para ajuste. Feche e veja a situação dela na lista.",
+    });
   });
 });

@@ -10,6 +10,8 @@ import "../cells/operations-ux-v2.css";
  * Central — M7B-W1.3). O payload por tipo espelha EXATAMENTE o backend
  * (cell_requests.py). 409 (já existe solicitação aberta conflitante) vira toast
  * explicativo. Sucesso: "Solicitação enviada para aprovação.".
+ * Com `request`, refaz a solicitação que a Central devolveu: abre com o que foi
+ * pedido e com a observação dela, e reenvia em vez de criar outra.
  */
 import { useState } from "react";
 
@@ -19,8 +21,15 @@ import { Dialog as DsDialog } from "@/components/ds/Dialog";
 import { Field } from "@/components/ui/Field";
 import { Icon } from "@/lib/icons";
 import { ApiError } from "@/lib/dashboard-api";
-import { createRequest, CellRequestConflictError } from "@/lib/cell-requests-api";
+import {
+  createRequest,
+  resubmitRequest,
+  CellRequestConflictError,
+  type CellRequest,
+} from "@/lib/cell-requests-api";
 import type { CellMember } from "@/lib/cells-api";
+import { outsiderLabel } from "@/lib/cell-request-view";
+import { ReturnedRequestNote } from "./ReturnedRequestNote";
 import type { FlashToast } from "./types";
 
 /** Tipos de campo sensível da célula que o líder pode solicitar por esta tela. */
@@ -43,19 +52,25 @@ const DAYS = [
   "Sábado",
 ];
 
-const TITLES: Record<SensitiveCellRequestType, string> = {
-  alterar_dia: "Solicitar alteração — dia da reunião",
-  alterar_horario: "Solicitar alteração — horário",
-  alterar_endereco: "Solicitar alteração — endereço",
-  alterar_anfitriao: "Solicitar alteração — anfitrião",
-  alterar_auxiliar: "Solicitar alteração — auxiliar",
+/** O único campo que cada tipo propõe: a chave no servidor e o nome na tela. */
+const FIELDS: Record<SensitiveCellRequestType, { key: string; name: string }> = {
+  alterar_dia: { key: "dia_reuniao", name: "dia da reunião" },
+  alterar_horario: { key: "horario", name: "horário" },
+  alterar_endereco: { key: "endereco", name: "endereço" },
+  alterar_anfitriao: { key: "anfitriao_id", name: "anfitrião" },
+  alterar_auxiliar: { key: "auxiliar_id", name: "auxiliar" },
 };
+
+export function isSensitiveType(tipo: string): tipo is SensitiveCellRequestType {
+  return tipo in FIELDS;
+}
 
 export function SensitiveFieldRequestModal({
   token,
   cellId,
   tipo,
   members,
+  request,
   onClose,
   onToast,
   onCreated,
@@ -65,64 +80,49 @@ export function SensitiveFieldRequestModal({
   tipo: SensitiveCellRequestType;
   /** Membros ativos (para anfitrião/auxiliar). */
   members: CellMember[];
+  /** Solicitação devolvida pela Central, para corrigir e reenviar. */
+  request?: CellRequest;
   onClose: () => void;
   onToast: FlashToast;
   onCreated: () => void;
 }) {
-  const [dia, setDia] = useState("");
-  const [horario, setHorario] = useState("");
-  const [endereco, setEndereco] = useState("");
-  const [pessoaId, setPessoaId] = useState("");
+  const { key, name } = FIELDS[tipo];
+  const isPerson = tipo === "alterar_anfitriao" || tipo === "alterar_auxiliar";
+  const asked = String(request?.payload_proposto[key] ?? "");
+  const askedOutsider = isPerson && asked !== "" && !members.some((m) => m.pessoa_id === asked);
+  const [value, setValue] = useState(asked);
   const [motivo, setMotivo] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [touched, setTouched] = useState(false);
 
   const horaError =
-    tipo === "alterar_horario" && horario.trim() && !HORA_RE.test(horario.trim())
+    tipo === "alterar_horario" && value.trim() && !HORA_RE.test(value.trim())
       ? "Use o formato 24h HH:MM (ex.: 20:00)."
       : undefined;
-
-  function buildPayload(): Record<string, unknown> | null {
-    switch (tipo) {
-      case "alterar_dia":
-        if (!dia) return null;
-        return { dia_reuniao: dia };
-      case "alterar_horario":
-        if (!horario.trim() || !HORA_RE.test(horario.trim())) return null;
-        return { horario: horario.trim() };
-      case "alterar_endereco":
-        if (!endereco.trim()) return null;
-        return { endereco: endereco.trim() };
-      case "alterar_anfitriao":
-        if (!pessoaId) return null;
-        return { anfitriao_id: pessoaId };
-      case "alterar_auxiliar":
-        if (!pessoaId) return null;
-        return { auxiliar_id: pessoaId };
-      default:
-        return null;
-    }
-  }
 
   async function submit() {
     setTouched(true);
     if (horaError) return;
-    const payload = buildPayload();
-    if (!payload) {
+    if (!value.trim()) {
       setError("Preencha os campos obrigatórios da solicitação.");
       return;
     }
+    const payload = { [key]: value.trim() };
     setBusy(true);
     setError(null);
     try {
-      await createRequest(token, {
-        celula_id: cellId,
-        tipo,
-        payload_proposto: payload,
-        motivo: motivo.trim() || null,
-      });
-      onToast({ kind: "ok", text: "Solicitação enviada para aprovação." });
+      if (request) {
+        await resubmitRequest(token, request.id, payload);
+      } else {
+        await createRequest(token, {
+          celula_id: cellId,
+          tipo,
+          payload_proposto: payload,
+          motivo: motivo.trim() || null,
+        });
+      }
+      onToast({ kind: "ok", text: request ? "Solicitação reenviada." : "Solicitação enviada para aprovação." });
       onCreated();
       onClose();
     } catch (err) {
@@ -139,8 +139,6 @@ export function SensitiveFieldRequestModal({
     }
   }
 
-  const title = TITLES[tipo];
-
   return (
     // Gate 9: shell migrado mecanicamente para o DsDialog (Esc/trap/
     // backdrop/retorno de foco do primitive; fechar bloqueado em busy).
@@ -149,11 +147,16 @@ export function SensitiveFieldRequestModal({
       onClose={() => {
         if (!busy) onClose();
       }}
-      title={title}
-      description="Campos sensíveis não mudam na hora. Esta solicitação vai para a Central aprovar; o dado só muda após a aprovação."
+      title={request ? `Ajustar solicitação: ${name}` : `Solicitar alteração — ${name}`}
+      description={
+        request
+          ? "A Central devolveu esta solicitação. Corrija e reenvie; o dado só muda após a aprovação."
+          : "Campos sensíveis não mudam na hora. Esta solicitação vai para a Central aprovar; o dado só muda após a aprovação."
+      }
     >
       <>
 
+      {request ? <ReturnedRequestNote request={request} citesOutsider={askedOutsider} /> : null}
 
       {error ? <DsBanner kind="error">{error}</DsBanner> : null}
 
@@ -170,8 +173,8 @@ export function SensitiveFieldRequestModal({
               <select
                 id="req-dia"
                 data-autofocus=""
-                value={dia}
-                onChange={(e) => setDia(e.target.value)}
+                value={value}
+                onChange={(e) => setValue(e.target.value)}
                 disabled={busy}
               >
                 <option value="">Selecione…</option>
@@ -188,8 +191,8 @@ export function SensitiveFieldRequestModal({
             <Field
               label="Novo horário"
               placeholder="Ex.: 20:00"
-              value={horario}
-              onChange={(e) => setHorario(e.target.value)}
+              value={value}
+              onChange={(e) => setValue(e.target.value)}
               error={horaError}
               disabled={busy}
               maxLength={5}
@@ -205,8 +208,8 @@ export function SensitiveFieldRequestModal({
                 id="req-endereco"
                 data-autofocus=""
                 rows={2}
-                value={endereco}
-                onChange={(e) => setEndereco(e.target.value)}
+                value={value}
+                onChange={(e) => setValue(e.target.value)}
                 disabled={busy}
                 maxLength={300}
                 placeholder="Rua, número, bairro, referência…"
@@ -214,7 +217,7 @@ export function SensitiveFieldRequestModal({
             </div>
           ) : null}
 
-          {tipo === "alterar_anfitriao" || tipo === "alterar_auxiliar" ? (
+          {isPerson ? (
             <div className="field">
               <label htmlFor="req-pessoa">
                 {tipo === "alterar_anfitriao" ? "Novo anfitrião" : "Novo auxiliar"}
@@ -222,11 +225,14 @@ export function SensitiveFieldRequestModal({
               <select
                 id="req-pessoa"
                 data-autofocus=""
-                value={pessoaId}
-                onChange={(e) => setPessoaId(e.target.value)}
+                value={value}
+                onChange={(e) => setValue(e.target.value)}
                 disabled={busy}
               >
                 <option value="">Selecione…</option>
+                {askedOutsider ? (
+                  <option value={asked}>{outsiderLabel(request?.nomes_citados, asked)}</option>
+                ) : null}
                 {members.map((m) => (
                   <option key={m.pessoa_id} value={m.pessoa_id}>
                     {m.nome}
@@ -236,18 +242,31 @@ export function SensitiveFieldRequestModal({
             </div>
           ) : null}
 
-          <div className="field">
-            <label htmlFor="req-motivo">Motivo (opcional)</label>
-            <textarea
-              id="req-motivo"
-              rows={2}
-              value={motivo}
-              onChange={(e) => setMotivo(e.target.value)}
-              disabled={busy}
-              maxLength={500}
-              placeholder="Explique o motivo para a Central."
-            />
-          </div>
+          {request ? (
+            // O servidor não aceita trocar o motivo no reenvio.
+            <p className="muted-note">
+              {request.motivo ? (
+                <>
+                  <strong>Motivo enviado:</strong> {request.motivo}
+                  <br />
+                </>
+              ) : null}
+              Para mudar o motivo, cancele esta solicitação e faça outra.
+            </p>
+          ) : (
+            <div className="field">
+              <label htmlFor="req-motivo">Motivo (opcional)</label>
+              <textarea
+                id="req-motivo"
+                rows={2}
+                value={motivo}
+                onChange={(e) => setMotivo(e.target.value)}
+                disabled={busy}
+                maxLength={500}
+                placeholder="Explique o motivo para a Central."
+              />
+            </div>
+          )}
 
           <div className="modal-foot">
             <DsButton variant="tertiary" onClick={onClose} disabled={busy}>
@@ -255,7 +274,7 @@ export function SensitiveFieldRequestModal({
             </DsButton>
             <DsButton type="submit" loading={busy} disabled={touched && Boolean(horaError)}>
               <Icon name="send" />
-              <span>{busy ? "Enviando…" : "Enviar solicitação"}</span>
+              <span>{busy ? "Enviando…" : request ? "Reenviar solicitação" : "Enviar solicitação"}</span>
             </DsButton>
           </div>
         </form>

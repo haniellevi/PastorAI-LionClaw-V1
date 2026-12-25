@@ -2,9 +2,9 @@
 
 /**
  * US-14 — minhas solicitações (líder). Lista as solicitações do próprio líder com
- * status e a observação da Central (quando houver). Ações do autor:
- *   • Reenviar — apenas em 'ajuste_solicitado' (resubmitRequest), e só se o formulário
- *     do pedido estiver à mostra;
+ * status, o que foi pedido e a observação da Central (quando houver). Ações do autor:
+ *   • Reenviar — apenas em 'ajuste_solicitado': abre o formulário do pedido com o que
+ *     foi proposto e a observação da Central, para corrigir e mandar de novo;
  *   • Cancelar — em 'aguardando' ou 'ajuste_solicitado' (toast "Solicitação cancelada.").
  * Auto-carrega e recarrega quando `reloadToken` muda (ex.: após criar solicitação).
  * Estados: loading (skeleton) · empty · erro (retry).
@@ -17,15 +17,13 @@ import { Button } from "@/components/ui/Button";
 import { StatusPill, type PillTone } from "@/components/dashboard/StatusPill";
 import { Icon } from "@/lib/icons";
 import { ApiError } from "@/lib/dashboard-api";
-import { isHidden, type HiddenFeature } from "@/lib/hidden-features";
-import { requestTypeLabel } from "@/lib/cell-request-view";
-import {
-  listRequests,
-  cancelRequest,
-  resubmitRequest,
-  type CellRequest,
-} from "@/lib/cell-requests-api";
+import { isHidden } from "@/lib/hidden-features";
+import { proposalRows, requestTypeLabel } from "@/lib/cell-request-view";
+import { listRequests, cancelRequest, type CellRequest } from "@/lib/cell-requests-api";
+import { getCellMembers, type CellMember } from "@/lib/cells-api";
 import { formatPublishedAt } from "./format";
+import { MultiplicationRequestModal } from "./MultiplicationRequestModal";
+import { SensitiveFieldRequestModal, isSensitiveType } from "./SensitiveFieldRequestModal";
 import type { FlashToast } from "./types";
 
 const STATUS_META: Record<string, { label: string; tone: PillTone }> = {
@@ -38,16 +36,16 @@ const STATUS_META: Record<string, { label: string; tone: PillTone }> = {
 
 const OPEN_STATES = new Set(["aguardando", "ajuste_solicitado"]);
 
-/** Pedidos que o Reenviar refaz num formulário próprio. Escondido o formulário, o botão some. */
-const FORM_FEATURE: Partial<Record<string, HiddenFeature>> = {
-  nomear_lider: "pedidoNomearLider",
-  abrir_celula: "pedidoAbrirCelula",
-};
-
-function formHidden(tipo: string): boolean {
-  const feature = FORM_FEATURE[tipo];
-  return feature !== undefined && isHidden(feature);
+/** Há formulário à mostra para refazer este pedido? Sem ele, o Reenviar não aparece. */
+function hasForm(tipo: string): boolean {
+  if (tipo === "nomear_lider") return !isHidden("pedidoNomearLider");
+  if (tipo === "abrir_celula") return !isHidden("pedidoAbrirCelula");
+  // Transferir e remover membro ficam de fora: são da Central, e o servidor recusa o reenvio.
+  return tipo === "multiplicacao" || isSensitiveType(tipo);
 }
+
+/** Pedidos que citam gente da célula: o formulário precisa da lista de membros de hoje. */
+const NEEDS_MEMBERS = new Set(["alterar_anfitriao", "alterar_auxiliar", "multiplicacao"]);
 
 function statusMeta(status: string): { label: string; tone: PillTone } {
   return STATUS_META[status] ?? { label: status, tone: "muted" };
@@ -62,13 +60,13 @@ export function MyRequestsList({
   reloadToken: number;
   onToast: FlashToast;
 }) {
-  const [editing, setEditing] = useState<CellRequest | null>(null);
+  const [editing, setEditing] = useState<{ request: CellRequest; members: CellMember[] } | null>(null);
   const [items, setItems] = useState<CellRequest[]>([]);
   const [loading, setLoading] = useState(true);
   const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [pendingId, setPendingId] = useState<string | null>(null);
-  const [pendingAction, setPendingAction] = useState<"cancel" | "resubmit" | null>(null);
+  const [pendingAction, setPendingAction] = useState<"cancel" | "open" | null>(null);
 
   const load = useCallback(
     async (mode: "initial" | "reload") => {
@@ -112,25 +110,47 @@ export function MyRequestsList({
     }
   }
 
-  async function resubmit(req: CellRequest) {
-    if (req.tipo === "nomear_lider" || req.tipo === "abrir_celula") { setEditing(req); return; }
+  async function openForm(req: CellRequest) {
     if (pendingId) return;
     setPendingId(req.id);
-    setPendingAction("resubmit");
+    setPendingAction("open");
     try {
-      // Reenvia com o payload existente (já validado na criação); mandar null
-      // faria o backend revalidar {} contra o schema estrito e devolver 422.
-      await resubmitRequest(token, req.id, req.payload_proposto);
-      onToast({ kind: "ok", text: "Solicitação reenviada." });
-      await load("reload");
+      const members =
+        NEEDS_MEMBERS.has(req.tipo) && req.celula_id
+          ? (await getCellMembers(token, req.celula_id)).members.filter((m) => m.ativo)
+          : [];
+      setEditing({ request: req, members });
     } catch (err) {
-      const text =
-        err instanceof ApiError ? err.message : "Não foi possível reenviar a solicitação.";
+      const text = err instanceof ApiError ? err.message : "Não foi possível abrir a solicitação.";
       onToast({ kind: "err", text });
     } finally {
       setPendingId(null);
       setPendingAction(null);
     }
+  }
+
+  /** Recarrega mesmo sem envio: a Central pode ter decidido o pedido com a janela aberta. */
+  function closeForm() {
+    setEditing(null);
+    void load("reload");
+  }
+
+  function renderForm() {
+    if (!editing) return null;
+    const { request, members } = editing;
+    if (request.tipo === "abrir_celula") return <AberturaForm key={request.id} token={token} request={request} onCreated={closeForm} />;
+    if (request.tipo === "nomear_lider") return <NomeacaoForm key={request.id} token={token} request={request} onCreated={closeForm} />;
+    const modal = {
+      token,
+      cellId: request.celula_id ?? "",
+      members,
+      request,
+      onClose: closeForm,
+      onToast,
+      onCreated: () => {},
+    };
+    if (request.tipo === "multiplicacao") return <MultiplicationRequestModal {...modal} />;
+    return isSensitiveType(request.tipo) ? <SensitiveFieldRequestModal {...modal} tipo={request.tipo} /> : null;
   }
 
   const showSkeleton = loading && !loaded;
@@ -142,7 +162,7 @@ export function MyRequestsList({
         {items.length ? <span className="count">· {items.length}</span> : null}
       </div>
 
-      {editing?.tipo === "abrir_celula" ? <AberturaForm key={editing.id} token={token} request={editing} onCreated={() => { setEditing(null); void load("reload"); }} /> : editing ? <NomeacaoForm key={editing.id} token={token} request={editing} onCreated={() => { setEditing(null); void load("reload"); }} /> : null}
+      {renderForm()}
       {error ? (
         <div className="error-banner" role="alert">
           <Icon name="alert" />
@@ -176,36 +196,42 @@ export function MyRequestsList({
           {items.map((req) => {
             const meta = statusMeta(req.status);
             const canCancel = OPEN_STATES.has(req.status);
-            const canResubmit = req.status === "ajuste_solicitado" && !formHidden(req.tipo);
+            const canResubmit = req.status === "ajuste_solicitado" && hasForm(req.tipo);
             const rowBusy = pendingId === req.id;
+            // O servidor que ainda não manda os nomes não manda este campo: a lista fica como era.
+            const proposal = req.nomes_citados ? proposalRows(req) : [];
             return (
               <div className="req-item" key={req.id}>
-                <div className="req-head">
-                  <span className="req-type">{requestTypeLabel(req.tipo)}</span>
+                <div className="req-head notice-head">
+                  <span className="req-type notice-title">{requestTypeLabel(req.tipo)}</span>
                   <StatusPill tone={meta.tone}>{meta.label}</StatusPill>
                 </div>
                 {req.created_at ? (
-                  <div className="req-time">{formatPublishedAt(req.created_at)}</div>
+                  <div className="req-time notice-time">{formatPublishedAt(req.created_at)}</div>
+                ) : null}
+                {proposal.length ? (
+                  <p className="notice-body">{proposal.map(({ label, after }) => `${label}: ${after}`).join(" · ")}</p>
                 ) : null}
                 {req.observacao_central ? (
-                  <div className="req-obs">
+                  <div className="req-obs notice-head notice-body">
                     <Icon name="info" />
                     <span>{req.observacao_central}</span>
                   </div>
                 ) : null}
                 {canCancel || canResubmit ? (
-                  <div className="req-actions">
+                  <div className="req-actions meeting-actions">
                     {canResubmit ? (
                       <Button
                         variant="primary"
                         size="sm"
-                        onClick={() => void resubmit(req)}
-                        loading={rowBusy && pendingAction === "resubmit"}
-                        loadingText="Reenviando…"
+                        onClick={() => void openForm(req)}
+                        // Sem `loading`, que desabilita o botão: ele precisa continuar com o
+                        // foco para recebê-lo de volta quando a janela fechar.
+                        aria-busy={(rowBusy && pendingAction === "open") || undefined}
                         disabled={pendingId !== null && !rowBusy}
                       >
                         <Icon name="refresh" />
-                        <span>Reenviar</span>
+                        <span>{rowBusy && pendingAction === "open" ? "Abrindo…" : "Reenviar"}</span>
                       </Button>
                     ) : null}
                     {canCancel ? (

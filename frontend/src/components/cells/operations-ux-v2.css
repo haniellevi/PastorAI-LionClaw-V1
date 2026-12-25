@@ -124,6 +124,7 @@
 .ops-dialog .detail-head { gap: var(--s3); }
 .ops-dialog .detail-head h3 { overflow-wrap: anywhere; }
 .ops-dialog .ds-dialog-title { overflow-wrap: anywhere; }
+.ops-dialog .ds-banner + .ds-banner { margin-top: var(--s2); }
 .ops-v2 .panel-title { color: var(--text-primary); font: 700 18px/1.4 var(--font-display); }
 .ops-v2 .panel-title .count { color: var(--text-secondary); font: 500 14px/1.5 var(--font); }
 .ops-v2 :is(.list-row, .qitem, .cc-cell-row, .health-row, .req-row) { min-width: 0; }

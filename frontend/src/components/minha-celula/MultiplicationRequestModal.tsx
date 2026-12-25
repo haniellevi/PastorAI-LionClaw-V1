@@ -7,7 +7,9 @@ import "../cells/operations-ux-v2.css";
  * Solicitação (`POST /cell-requests` tipo `multiplicacao`, RF-14): não multiplica
  * na hora, vai para a Central aprovar. Payload espelha `MultiplicacaoPayload`
  * (backend, extra="forbid"): nome_nova_celula + novo_lider_id + N membros
- * transferidos (o novo líder é sempre incluído) + descendência (opcional).
+ * transferidos (o novo líder incluído, se for da célula) + descendência (opcional).
+ * Com `request`, refaz a solicitação que a Central devolveu: abre com o que foi
+ * pedido e com a observação dela, e reenvia em vez de criar outra.
  */
 import { useEffect, useMemo, useState } from "react";
 
@@ -19,16 +21,21 @@ import { Icon } from "@/lib/icons";
 import { ApiError } from "@/lib/dashboard-api";
 import {
   createRequest,
+  resubmitRequest,
   CellRequestConflictError,
+  type CellRequest,
 } from "@/lib/cell-requests-api";
 import { fetchContacts, type Contact } from "@/lib/contacts-api";
 import type { CellMember } from "@/lib/cells-api";
+import { outsiderLabel } from "@/lib/cell-request-view";
+import { ReturnedRequestNote } from "./ReturnedRequestNote";
 import type { FlashToast } from "./types";
 
 export function MultiplicationRequestModal({
   token,
   cellId,
   members,
+  request,
   onClose,
   onToast,
   onCreated,
@@ -37,14 +44,30 @@ export function MultiplicationRequestModal({
   cellId: string;
   /** Membros ativos da célula (candidatos a novo líder / transferidos). */
   members: CellMember[];
+  /** Solicitação devolvida pela Central, para corrigir e reenviar. */
+  request?: CellRequest;
   onClose: () => void;
   onToast: FlashToast;
   onCreated: () => void;
 }) {
-  const [nome, setNome] = useState("");
-  const [novoLiderId, setNovoLiderId] = useState("");
-  const [selected, setSelected] = useState<Set<string>>(new Set());
-  const [descendencia, setDescendencia] = useState("");
+  const asked = request?.payload_proposto ?? {};
+  const askedLeader = String(asked.novo_lider_id ?? "");
+  const askedMembers = Array.isArray(asked.membros_transferidos_ids) ? asked.membros_transferidos_ids.map(String) : [];
+  const isMember = (id: string) => members.some((m) => m.pessoa_id === id);
+  const askedLeaderOutsider = askedLeader !== "" && !isMember(askedLeader);
+  /** Quem pode mudar de célula: os membros de hoje e quem o pedido já citava. */
+  const transferable = [
+    ...members,
+    ...askedMembers
+      .filter((id) => id !== askedLeader && !isMember(id))
+      .map((id) => ({ pessoa_id: id, nome: outsiderLabel(request?.nomes_citados, id) })),
+  ];
+
+  const [nome, setNome] = useState(String(asked.nome_nova_celula ?? ""));
+  const [novoLiderId, setNovoLiderId] = useState(askedLeader);
+  // O líder entra sozinho na lista: se ele mudar, o anterior não fica marcado.
+  const [selected, setSelected] = useState(() => new Set(askedMembers.filter((id) => id !== askedLeader)));
+  const [descendencia, setDescendencia] = useState(String(asked.descendencia ?? ""));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -75,12 +98,13 @@ export function MultiplicationRequestModal({
     return null;
   }
 
-  // O novo líder é sempre um dos transferidos (invariante do backend).
+  // O novo líder que é da célula vai junto com os transferidos. O de fora, não: o
+  // servidor recusa transferir quem não está na célula de origem.
   const membroIds = useMemo(() => {
     const ids = new Set(selected);
-    if (novoLiderId) ids.add(novoLiderId);
+    if (members.some((m) => m.pessoa_id === novoLiderId)) ids.add(novoLiderId);
     return [...ids];
-  }, [selected, novoLiderId]);
+  }, [selected, novoLiderId, members]);
 
   function toggle(pessoaId: string) {
     setSelected((prev) => {
@@ -100,24 +124,34 @@ export function MultiplicationRequestModal({
       setError("Escolha o novo líder.");
       return;
     }
+    // Só acontece ao refazer: o líder já vem escolhido, mesmo que hoje a lista não deixe escolhê-lo.
+    const blocked = leaderBlockReason(novoLiderId);
+    if (blocked) {
+      const name = members.find((m) => m.pessoa_id === novoLiderId)?.nome ?? outsiderLabel(request?.nomes_citados, novoLiderId);
+      setError(`Escolha outro líder. ${name}: ${blocked}.`);
+      return;
+    }
     if (membroIds.length === 0) {
       setError("Selecione ao menos um membro para a nova célula.");
       return;
     }
+    const payload = {
+      // Dia, endereço e outros que este formulário não mostra seguem como estavam.
+      ...asked,
+      nome_nova_celula: nome.trim(),
+      novo_lider_id: novoLiderId,
+      membros_transferidos_ids: membroIds,
+      descendencia: descendencia.trim() || null,
+    };
     setBusy(true);
     setError(null);
     try {
-      await createRequest(token, {
-        celula_id: cellId,
-        tipo: "multiplicacao",
-        payload_proposto: {
-          nome_nova_celula: nome.trim(),
-          novo_lider_id: novoLiderId,
-          membros_transferidos_ids: membroIds,
-          ...(descendencia.trim() ? { descendencia: descendencia.trim() } : {}),
-        },
+      if (request) await resubmitRequest(token, request.id, payload);
+      else await createRequest(token, { celula_id: cellId, tipo: "multiplicacao", payload_proposto: payload });
+      onToast({
+        kind: "ok",
+        text: request ? "Solicitação reenviada." : "Solicitação de multiplicação enviada para aprovação.",
       });
-      onToast({ kind: "ok", text: "Solicitação de multiplicação enviada para aprovação." });
       onCreated();
       onClose();
     } catch (err) {
@@ -142,11 +176,21 @@ export function MultiplicationRequestModal({
       onClose={() => {
         if (!busy) onClose();
       }}
-      title="Solicitar multiplicação"
-      description="A multiplicação não acontece na hora: esta solicitação vai para a Central aprovar. A nova célula só é criada após a aprovação."
+      title={request ? "Ajustar multiplicação" : "Solicitar multiplicação"}
+      description={
+        request
+          ? "A Central devolveu esta solicitação. Corrija e reenvie; a nova célula só é criada após a aprovação."
+          : "A multiplicação não acontece na hora: esta solicitação vai para a Central aprovar. A nova célula só é criada após a aprovação."
+      }
     >
       <>
 
+      {request ? (
+        <ReturnedRequestNote
+          request={request}
+          citesOutsider={askedLeaderOutsider || transferable.length > members.length}
+        />
+      ) : null}
 
       {error ? <DsBanner kind="error">{error}</DsBanner> : null}
 
@@ -176,6 +220,9 @@ export function MultiplicationRequestModal({
               disabled={busy}
             >
               <option value="">Selecione…</option>
+              {askedLeaderOutsider ? (
+                <option value={askedLeader}>{outsiderLabel(request?.nomes_citados, askedLeader)}</option>
+              ) : null}
               {members.map((m) => {
                 const reason = leaderBlockReason(m.pessoa_id);
                 return (
@@ -195,7 +242,7 @@ export function MultiplicationRequestModal({
           <div className="field">
             <label>Membros que vão para a nova célula</label>
             <div className="check-list">
-              {members.map((m) => {
+              {transferable.map((m) => {
                 const isLeader = m.pessoa_id === novoLiderId;
                 const checked = isLeader || selected.has(m.pessoa_id);
                 return (
@@ -213,7 +260,7 @@ export function MultiplicationRequestModal({
                   </label>
                 );
               })}
-              {members.length === 0 ? (
+              {transferable.length === 0 ? (
                 <p className="muted-note">Nenhum membro ativo para transferir.</p>
               ) : null}
             </div>
@@ -238,7 +285,7 @@ export function MultiplicationRequestModal({
             </DsButton>
             <DsButton type="submit" loading={busy}>
               <Icon name="send" />
-              <span>{busy ? "Enviando…" : "Enviar solicitação"}</span>
+              <span>{busy ? "Enviando…" : request ? "Reenviar solicitação" : "Enviar solicitação"}</span>
             </DsButton>
           </div>
         </form>

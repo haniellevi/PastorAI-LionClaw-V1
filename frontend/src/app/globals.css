@@ -6815,6 +6815,14 @@ table.data-table {
   outline: 2px solid var(--selection-strong);
   outline-offset: -2px;
 }
+/* Pedido na lista do líder: mesmo respiro das outras listas dentro de cartão. */
+.req-item {
+  padding: var(--s3) var(--s4);
+  border-bottom: 1px solid var(--border);
+}
+.req-item:last-child {
+  border-bottom: none;
+}
 .req-row .nm {
   font-weight: 560;
   font-size: 13.5px;

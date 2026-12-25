@@ -112,8 +112,11 @@ export class CellRequestConflictError extends ApiError {
   }
 }
 
-/** Algumas recusas citam o nome interno do campo ou da regra; na tela fica só a frase. */
+/** Algumas recusas citam o nome interno do campo, da regra ou da situação; na tela fica só a frase. */
 function inPlainWords(detail: string): string {
+  if (detail.includes("em ajuste_solicitado")) {
+    return "Esta solicitação não está mais devolvida para ajuste. Feche e veja a situação dela na lista.";
+  }
   const text = detail.replace(/^[a-z]+(_[a-z]+)+: /, "").replace(/ \(segregação [\d.]+\)$/, "");
   return text.charAt(0).toUpperCase() + text.slice(1);
 }

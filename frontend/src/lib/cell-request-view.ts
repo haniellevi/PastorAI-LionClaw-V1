@@ -1,6 +1,6 @@
 /**
- * Pedido de célula em palavras, para quem decide: o tipo, as pessoas citadas e a
- * proposta. Nenhum código chega à tela: sem o nome, o texto diz que ele falta.
+ * Pedido de célula em palavras, para quem pede e para quem decide: o tipo, as pessoas
+ * citadas e a proposta. Nenhum código chega à tela: sem o nome, o texto diz que ele falta.
  */
 import type { CellRequest } from "./cell-requests-api";
 import { formatLongDate } from "./events-api";
@@ -20,6 +20,16 @@ const TYPE_LABELS: Record<string, string> = {
 
 export function requestTypeLabel(tipo: string): string {
   return TYPE_LABELS[tipo] ?? "Solicitação";
+}
+
+const NO_NAME = "Nome não disponível";
+
+/**
+ * Quem o pedido cita e não está na célula de hoje. O servidor só manda ao líder o
+ * nome de quem ele já vê em Contatos.
+ */
+export function outsiderLabel(names: CellRequest["nomes_citados"], id: string): string {
+  return `${names?.[id] ?? NO_NAME} (fora da célula)`;
 }
 
 type Kind = "text" | "date" | "name" | "names";
@@ -53,7 +63,7 @@ function inWords(value: unknown, kind: Kind, names: Record<string, string>): str
   }
   const text = typeof value === "string" ? value.trim() : "";
   if (!text) return null;
-  if (kind === "name") return names[text] ?? "Nome não disponível";
+  if (kind === "name") return names[text] ?? NO_NAME;
   return kind === "date" ? formatLongDate(text) : text;
 }
 
