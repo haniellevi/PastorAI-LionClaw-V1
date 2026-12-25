@@ -203,7 +203,7 @@ test("CAP-13: exibe aviso apenas quando envioBloqueado=true e 409 preserva texto
   const warnings = page.locator('.ib-banners .ds-banner--warning[role="status"]');
   const warningBanner = warnings.filter({ hasText: "Envio manual bloqueado" });
   await expect(warningBanner).toBeVisible();
-  await expect(warnings.filter({ hasText: "O envio pelo painel está fechado para quem não é da equipe." })).toBeVisible();
+  await expect(warnings.filter({ hasText: "O envio pelo painel está fechado." })).toBeVisible();
 
   // Tentativa de envio de texto com 409
   await composer.fill("Rascunho preservado após 409");

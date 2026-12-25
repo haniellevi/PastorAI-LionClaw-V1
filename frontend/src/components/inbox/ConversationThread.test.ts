@@ -310,7 +310,7 @@ describe("ConversationThread — anotação interna da fila", () => {
 });
 
 describe("ConversationThread — envio pelo painel fechado", () => {
-  const AVISO = "O envio pelo painel está fechado para quem não é da equipe. A resposta sai pelo celular da igreja.";
+  const AVISO = "O envio pelo painel está fechado. A resposta sai pelo celular da igreja.";
 
   it("avisa assim que a conversa é minha, antes de escrever, sem travar o campo", () => {
     render(conv({ estado: "humano", assumidoPor: "me" }), "active", [], { draft: "Rascunho guardado" });

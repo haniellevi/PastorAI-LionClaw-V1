@@ -656,7 +656,7 @@ export function ConversationThread({
         <DsBanner kind="info">{isMine ? "Em atendimento por você. A IA está pausada nesta conversa." : copy.bannerText}</DsBanner>
         {isMine && !degraded ? (
           <DsBanner kind="warning">
-            O envio pelo painel está fechado para quem não é da equipe. A resposta sai pelo celular da igreja.
+            O envio pelo painel está fechado. A resposta sai pelo celular da igreja.
           </DsBanner>
         ) : null}
         {heldByOther ? (
