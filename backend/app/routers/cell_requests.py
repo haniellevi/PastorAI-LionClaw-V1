@@ -56,6 +56,7 @@ from app.domain.cell_requests import (
     validate_payload,
 )
 from app.routers._common import Page, PaginationParams, choque_vira_aviso
+from app.routers.contacts import _contact_scope_conditions
 from app.services import cell_requests_service
 from app.services.celula_membro import assert_pessoas_nao_arquivadas
 
@@ -137,7 +138,8 @@ class CellRequestOut(BaseModel):
     created_at: dt.datetime | None = None
     updated_at: dt.datetime | None = None
     # Só na lista e no detalhe. `nomes_citados` liga cada id que aparece em
-    # `payload_proposto` ao nome da pessoa (ou da célula de destino).
+    # `payload_proposto` ao nome da pessoa (ou da célula de destino). Pessoa que quem
+    # pergunta não vê em Contatos fica sem nome.
     celula_nome: str | None = None
     solicitante_nome: str | None = None
     nomes_citados: dict[str, str] | None = None
@@ -227,26 +229,33 @@ def _load_solicitacao(
 
 
 def _with_names(
-    db: Session, igreja_id: uuid.UUID, solicitacoes: list[CelulaSolicitacao]
+    db: Session, current_user: CurrentUser, solicitacoes: list[CelulaSolicitacao]
 ) -> list[CellRequestOut]:
     """Saída com os nomes que a Central lê para decidir, uma consulta por tabela.
 
     Os nomes ficam fora de `payload_proposto`: o painel devolve esse campo igual no
     reenvio, e chave desconhecida é recusada (422).
+
+    O líder pode citar alguém de fora da célula, como o novo líder da multiplicação.
+    Por isso o nome de pessoa segue a mesma regra de Contatos.
     """
     if not solicitacoes:
         return []
+    da_igreja = Celula.igreja_id == uuid.UUID(current_user.igreja_id)
+    em_contatos = _contact_scope_conditions(
+        db, current_user, include_assigned_conversation=True
+    )
     itens = [CellRequestOut.from_model(s) for s in solicitacoes]
     pessoas = [referenced_pessoa_ids(i.tipo, i.payload_proposto) for i in itens]
     destinos = [i.payload_proposto.get("celula_destino_id") for i in itens]
     nomes: dict[str, str] = {}
-    for modelo, ids in (
-        (Celula, [*(i.celula_id for i in itens), *destinos]),
-        (Pessoa, [*(i.solicitante_id for i in itens), *chain(*pessoas)]),
+    for modelo, visiveis, ids in (
+        (Celula, (da_igreja,), [*(i.celula_id for i in itens), *destinos]),
+        (Pessoa, em_contatos, [*(i.solicitante_id for i in itens), *chain(*pessoas)]),
     ):
         rows = db.execute(
             select(modelo.id, modelo.nome).where(
-                modelo.igreja_id == igreja_id,
+                *visiveis,
                 modelo.id.in_({uuid.UUID(value) for value in ids if value}),
             )
         ).all()
@@ -482,7 +491,7 @@ def list_cell_requests(
     ).scalars().all()
 
     return Page[CellRequestOut](
-        items=_with_names(db, igreja_id, list(rows)),
+        items=_with_names(db, current_user, list(rows)),
         page=pagination.page,
         pageSize=pagination.page_size,
         total=int(total),
@@ -514,7 +523,7 @@ def get_cell_request(
                 detail="Solicitação não encontrada",
             )
 
-    [base] = _with_names(db, igreja_id, [solicitacao])
+    [base] = _with_names(db, current_user, [solicitacao])
     return CellRequestDetailOut.from_models(base, _load_events(db, solicitacao))
 
 

@@ -146,6 +146,14 @@ def _pedidos(painel, quem, status=None) -> list[dict]:
     return resposta.json()["items"]
 
 
+def _lido(painel, quem, pedido) -> dict:
+    """O pedido como a tela recebe. A lista e o detalhe dizem a mesma coisa."""
+    [na_lista] = [p for p in _pedidos(painel, quem) if p["id"] == pedido]
+    detalhe = painel.get(f"/cell-requests/{pedido}", headers=quem["headers"]).json()
+    assert detalhe.items() >= na_lista.items()
+    return na_lista
+
+
 def _celula_na_tela(painel, cena, celula=None) -> dict:
     vistas = [painel.get(f"/cells/{celula or cena.celula}", headers=quem["headers"]).json()
               for quem in (cena.lia, cena.paulo)]
@@ -316,14 +324,40 @@ def test_lista_diz_a_celula_quem_pediu_e_as_pessoas_citadas(engine, painel):  # 
     # Quem foi arquivado depois continua com nome: a Central precisa saber de quem se trata.
     _executar(engine, "update pessoas set arquivada_em = now() where id = :p", p=cena.beto)
     for quem in (cena.lia, cena.paulo):
-        lista = _pedidos(painel, quem)
-        assert {pedido["id"]: pedido["tipo"] for pedido in lista} == abertos
-        for pedido in lista:
-            detalhe = painel.get(f"/cell-requests/{pedido['id']}", headers=quem["headers"]).json()
-            for visto in (pedido, detalhe):
-                assert (visto["celula_nome"], visto["solicitante_nome"], visto["nomes_citados"]) == (
-                    "Célula da Lia", "Lia Fictícia", citados[pedido["tipo"]]), pedido["tipo"]
-                assert visto["payload_proposto"].items() >= _proposta(cena, pedido["tipo"]).items()
+        assert {pedido["id"]: pedido["tipo"] for pedido in _pedidos(painel, quem)} == abertos
+        for pedido, tipo in abertos.items():
+            visto = _lido(painel, quem, pedido)
+            assert (visto["celula_nome"], visto["solicitante_nome"], visto["nomes_citados"]) == (
+                "Célula da Lia", "Lia Fictícia", citados[tipo]), tipo
+            assert visto["payload_proposto"].items() >= _proposta(cena, tipo).items()
+
+
+def test_lider_so_le_o_nome_de_quem_ele_ja_ve_em_contatos(engine, painel):  # noqa: F811
+    """O pedido aceita gente de fora da célula, como o novo líder da multiplicação. O nome, não."""
+    cena = _cenario(engine)
+    ana, davi = str(cena.ana), str(_ficha(engine, cena.igreja, "Davi Fictício"))
+    _executar(engine, "insert into celula_membro(igreja_id, celula_id, pessoa_id, papel) "
+              "values (:i, :c, :p, 'membro')", i=cena.igreja, c=cena.outra, p=davi)
+    pedidos = {
+        _pedir(painel, cena, tipo, proposta)().json()["id"]: visiveis for tipo, proposta, visiveis in (
+            ("alterar_anfitriao", {"anfitriao_id": davi}, {}),
+            ("multiplicacao", {"nome_nova_celula": "Célula do Davi", "novo_lider_id": davi,
+                               "membros_transferidos_ids": [ana]}, {ana: "Ana Fictícia"}))}
+
+    def nomes(quem) -> dict:
+        assert {_lido(painel, quem, pedido)["solicitante_nome"] for pedido in pedidos} == {"Lia Fictícia"}
+        return {pedido: _lido(painel, quem, pedido)["nomes_citados"] for pedido in pedidos}
+
+    todos = {pedido: {**visiveis, davi: "Davi Fictício"} for pedido, visiveis in pedidos.items()}
+    assert painel.get(f"/contacts/{davi}", headers=cena.lia["headers"]).status_code == 404
+    assert nomes(cena.lia) == pedidos
+    assert nomes(cena.paulo) == nomes(cena.rute) == todos
+
+    # Com a conversa dele nas mãos da Lia, ela já o vê em Contatos.
+    _executar(engine, "insert into conversations(igreja_id, pessoa_id, telefone, estado, assumido_por) "
+              "select igreja_id, id, telefone, 'humano', :u from pessoas where id = :p", u=cena.lia["id"], p=davi)
+    assert painel.get(f"/contacts/{davi}", headers=cena.lia["headers"]).status_code == 200
+    assert nomes(cena.lia) == todos
 
 
 def test_nome_de_outra_igreja_nao_aparece(engine, painel):  # noqa: F811
