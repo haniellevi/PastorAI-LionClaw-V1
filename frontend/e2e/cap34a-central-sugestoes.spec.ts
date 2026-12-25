@@ -94,6 +94,8 @@ test.describe("CAP34a · Central: estado de indisponibilidade das sugestões", (
     await resetHarness(request, { publishedCentralSuggestions404: true });
     const safety = await armBrowserSafety(page);
     await showHiddenFeatures(page);
+    // Sem a entrada de 200 ms do SupportReveal: o axe media "Totais da igreja" ainda meio transparente.
+    await page.emulateMedia({ reducedMotion: "reduce" });
     await mountPublishedCentralReads(page);
 
     await loginThroughUi(page);
