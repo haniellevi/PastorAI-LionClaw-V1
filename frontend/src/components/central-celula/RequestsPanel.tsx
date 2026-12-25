@@ -15,26 +15,28 @@ import { DsEmptyState } from "@/components/ds/EmptyState";
 import { StatusPill } from "@/components/dashboard/StatusPill";
 import { Icon } from "@/lib/icons";
 import { ApiError } from "@/lib/dashboard-api";
+import { citedPeople, requestTypeLabel } from "@/lib/cell-request-view";
 import { listRequests, type CellRequest } from "@/lib/cell-requests-api";
 import { formatPublishedAt } from "@/components/minha-celula/format";
 import { RequestDecisionPanel } from "./RequestDecisionPanel";
 import type { FlashToast } from "./types";
 
-const TYPE_LABELS: Record<string, string> = {
-  alterar_dia: "Alterar dia",
-  alterar_horario: "Alterar horário",
-  alterar_endereco: "Alterar endereço",
-  alterar_anfitriao: "Alterar anfitrião",
-  alterar_auxiliar: "Alterar auxiliar",
-  transferir_membro: "Transferir membro",
-  remover_membro: "Remover membro",
-  multiplicacao: "Multiplicação",
-  nomear_lider: "Nomeação de líder",
-  abrir_celula: "Abertura de célula",
-};
+/** Quantas pessoas citadas cabem na linha da lista; as outras viram "e mais N". */
+const PEOPLE_IN_ROW = 3;
 
-function typeLabel(tipo: string): string {
-  return TYPE_LABELS[tipo] ?? tipo;
+function rowTitle(req: CellRequest): string {
+  const type = requestTypeLabel(req.tipo);
+  if (req.tipo === "nomear_lider") {
+    return `${type} · ${req.candidato_nome ?? "Candidato"} → ${req.celula_nome ?? "Célula"}`;
+  }
+  return req.celula_nome ? `${type} · ${req.celula_nome}` : type;
+}
+
+function peopleLine(req: CellRequest): string | null {
+  const people = citedPeople(req);
+  if (people.length === 0) return null;
+  const others = people.length - PEOPLE_IN_ROW;
+  return `Pessoas citadas: ${people.slice(0, PEOPLE_IN_ROW).join(", ")}${others > 0 ? ` e mais ${others}` : ""}`;
 }
 
 export function RequestsPanel({
@@ -130,11 +132,19 @@ export function RequestsPanel({
               >
                 <span style={{ minWidth: 0 }}>
                   <span className="nm" style={{ display: "block" }}>
-                    {typeLabel(req.tipo)}{req.tipo === "nomear_lider" ? ` · ${req.candidato_nome ?? "Candidato"} → ${req.celula_nome ?? "Célula"}` : ""}
+                    {rowTitle(req)}
                   </span>
-                  {req.created_at ? (
-                    <span className="sub">{formatPublishedAt(req.created_at)}</span>
-                  ) : null}
+                  {[
+                    req.solicitante_nome ? `Pedido por ${req.solicitante_nome}` : null,
+                    peopleLine(req),
+                    formatPublishedAt(req.created_at),
+                  ]
+                    .filter(Boolean)
+                    .map((line) => (
+                      <span className="sub" style={{ display: "block" }} key={line}>
+                        {line}
+                      </span>
+                    ))}
                 </span>
                 <StatusPill tone="warn">Aguardando</StatusPill>
               </button>

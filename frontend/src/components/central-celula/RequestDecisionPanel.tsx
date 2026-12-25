@@ -17,6 +17,7 @@ import { DsIconButton } from "@/components/ds/IconButton";
 import { StatusPill, type PillTone } from "@/components/dashboard/StatusPill";
 import { Icon } from "@/lib/icons";
 import { ApiError } from "@/lib/dashboard-api";
+import { proposalRows, requestTypeLabel } from "@/lib/cell-request-view";
 import {
   approveRequest,
   rejectRequest,
@@ -26,19 +27,6 @@ import {
 import { formatPublishedAt } from "@/components/minha-celula/format";
 import type { FlashToast } from "./types";
 
-const TYPE_LABELS: Record<string, string> = {
-  alterar_dia: "Alterar dia",
-  alterar_horario: "Alterar horário",
-  alterar_endereco: "Alterar endereço",
-  alterar_anfitriao: "Alterar anfitrião",
-  alterar_auxiliar: "Alterar auxiliar",
-  transferir_membro: "Transferir membro",
-  remover_membro: "Remover membro",
-  multiplicacao: "Multiplicação",
-  nomear_lider: "Nomeação de líder",
-  abrir_celula: "Abertura de célula",
-};
-
 const STATUS_META: Record<string, { label: string; tone: PillTone }> = {
   aguardando: { label: "Aguardando", tone: "warn" },
   ajuste_solicitado: { label: "Ajuste solicitado", tone: "accent" },
@@ -46,30 +34,6 @@ const STATUS_META: Record<string, { label: string; tone: PillTone }> = {
   rejeitada: { label: "Rejeitada", tone: "danger" },
   cancelada: { label: "Cancelada", tone: "muted" },
 };
-
-const PAYLOAD_LABELS: Record<string, string> = {
-  dia_reuniao: "Dia",
-  horario: "Horário",
-  endereco: "Endereço",
-  anfitriao_id: "Anfitrião",
-  auxiliar_id: "Auxiliar",
-  membro_id: "Membro",
-  celula_destino_id: "Célula destino",
-  novo_lider_id: "Novo líder",
-  membros_transferidos_ids: "Membros transferidos",
-  nome_nova_celula: "Nome da nova célula",
-};
-
-function typeLabel(tipo: string): string {
-  return TYPE_LABELS[tipo] ?? tipo;
-}
-
-function renderValue(value: unknown): string {
-  if (value === null || value === undefined || value === "") return "—";
-  if (Array.isArray(value)) return value.length ? value.join(", ") : "—";
-  if (typeof value === "object") return JSON.stringify(value);
-  return String(value);
-}
 
 type Mode = null | "reject" | "adjust";
 
@@ -97,7 +61,7 @@ export function RequestDecisionPanel({
   const isAbertura = request.tipo === "abrir_celula";
   const isNomeacao = request.tipo === "nomear_lider" || isAbertura;
   const isMultiplicacao = request.tipo === "multiplicacao";
-  const payloadEntries = Object.entries(request.payload_proposto ?? {});
+  const proposal = proposalRows(request);
 
   async function approve() {
     if (busy || (isNomeacao && !confirmed)) return;
@@ -159,7 +123,7 @@ export function RequestDecisionPanel({
   return (
     <section className="card" aria-label="Decisão da solicitação">
       <div className="panel-title">
-        <Icon name="document" /> {typeLabel(request.tipo)}
+        <Icon name="document" /> {requestTypeLabel(request.tipo)}
         <div className="right">
           <StatusPill tone={status.tone}>{status.label}</StatusPill>
           {onClose ? (
@@ -183,22 +147,37 @@ export function RequestDecisionPanel({
           </p>
         ) : null}
 
-        {isNomeacao ? <p><strong>{request.candidato_nome ?? request.candidato_id}</strong> para liderar <strong>{request.celula_nome ?? String(request.payload_proposto.nome ?? request.celula_id)}</strong>. Proposta {request.versao_proposta}.</p> : null}
+        {isNomeacao ? <p><strong>{request.candidato_nome ?? "Pessoa sem nome disponível"}</strong> para liderar <strong>{request.celula_nome ?? String(request.payload_proposto.nome ?? "a célula")}</strong>. Proposta {request.versao_proposta}.</p> : null}
         {isAbertura && request.status === "aprovada" && request.celula_criada_id ? (
           <p><a href={`#celulas/${request.celula_criada_id}`}>Ver célula criada</a></p>
         ) : null}
-        {/* Payload proposto — LEITURA apenas (Central não edita). */}
+        {/* De onde vem e o que propõe — LEITURA apenas (Central não edita). */}
         <dl className="payload-view">
-          {payloadEntries.length === 0 ? (
-            <dd>Sem dados adicionais.</dd>
-          ) : (
-            payloadEntries.map(([k, v]) => (
-              <div key={k}>
-                <dt>{PAYLOAD_LABELS[k] ?? k}</dt>
-                <dd>{renderValue(v)}</dd>
-              </div>
-            ))
-          )}
+          {request.celula_nome ? (
+            <div>
+              <dt>Célula</dt>
+              <dd>{request.celula_nome}</dd>
+            </div>
+          ) : null}
+          {request.solicitante_nome ? (
+            <div>
+              <dt>Quem pediu</dt>
+              <dd>{request.solicitante_nome}</dd>
+            </div>
+          ) : null}
+          {proposal.map(({ label, before, after }) => (
+            <div key={label}>
+              <dt>{label}</dt>
+              {before ? <dd>Antes: {before}</dd> : null}
+              <dd>{before ? `Depois: ${after}` : after}</dd>
+            </div>
+          ))}
+          {proposal.length === 0 ? (
+            <div>
+              <dt>Proposta</dt>
+              <dd>Sem dados adicionais.</dd>
+            </div>
+          ) : null}
         </dl>
 
         {request.observacao_central ? (

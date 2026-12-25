@@ -18,6 +18,7 @@ import { StatusPill, type PillTone } from "@/components/dashboard/StatusPill";
 import { Icon } from "@/lib/icons";
 import { ApiError } from "@/lib/dashboard-api";
 import { isHidden, type HiddenFeature } from "@/lib/hidden-features";
+import { requestTypeLabel } from "@/lib/cell-request-view";
 import {
   listRequests,
   cancelRequest,
@@ -26,19 +27,6 @@ import {
 } from "@/lib/cell-requests-api";
 import { formatPublishedAt } from "./format";
 import type { FlashToast } from "./types";
-
-const TYPE_LABELS: Record<string, string> = {
-  alterar_dia: "Alterar dia",
-  alterar_horario: "Alterar horário",
-  alterar_endereco: "Alterar endereço",
-  alterar_anfitriao: "Alterar anfitrião",
-  alterar_auxiliar: "Alterar auxiliar",
-  transferir_membro: "Transferir membro",
-  remover_membro: "Remover membro",
-  multiplicacao: "Multiplicação",
-  nomear_lider: "Nomeação de líder",
-  abrir_celula: "Abertura de célula",
-};
 
 const STATUS_META: Record<string, { label: string; tone: PillTone }> = {
   aguardando: { label: "Aguardando", tone: "warn" },
@@ -59,10 +47,6 @@ const FORM_FEATURE: Partial<Record<string, HiddenFeature>> = {
 function formHidden(tipo: string): boolean {
   const feature = FORM_FEATURE[tipo];
   return feature !== undefined && isHidden(feature);
-}
-
-function typeLabel(tipo: string): string {
-  return TYPE_LABELS[tipo] ?? tipo;
 }
 
 function statusMeta(status: string): { label: string; tone: PillTone } {
@@ -197,7 +181,7 @@ export function MyRequestsList({
             return (
               <div className="req-item" key={req.id}>
                 <div className="req-head">
-                  <span className="req-type">{typeLabel(req.tipo)}</span>
+                  <span className="req-type">{requestTypeLabel(req.tipo)}</span>
                   <StatusPill tone={meta.tone}>{meta.label}</StatusPill>
                 </div>
                 {req.created_at ? (

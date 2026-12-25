@@ -3,6 +3,7 @@ import type {
   CentralDashboard,
   PendingReportItem,
 } from "@/lib/cell-central-api";
+import { requestTypeLabel } from "@/lib/cell-request-view";
 import type { CellRequest } from "@/lib/cell-requests-api";
 import type { MultiplicacaoPendente } from "@/lib/multiplicacoes-api";
 
@@ -20,27 +21,12 @@ export interface TodayItem {
   sortAt: number;
 }
 
-const REQUEST_LABELS: Record<string, string> = {
-  alterar_dia: "Alterar dia",
-  alterar_horario: "Alterar horário",
-  alterar_endereco: "Alterar endereço",
-  alterar_anfitriao: "Alterar anfitrião",
-  alterar_auxiliar: "Alterar auxiliar",
-  transferir_membro: "Transferir membro",
-  remover_membro: "Remover membro",
-  multiplicacao: "Multiplicação",
-};
-
 const KIND_WEIGHT: Record<TodayKind, number> = {
   report: 0,
   request: 1,
   multiplication: 2,
   health: 3,
 };
-
-export function requestTypeLabel(tipo: string): string {
-  return REQUEST_LABELS[tipo] ?? tipo;
-}
 
 export function countActionableItems(dashboard: CentralDashboard | null): number {
   if (!dashboard) return 0;
@@ -83,12 +69,17 @@ export function buildTodayQueue(input: {
     sortAt: stamp(report.data),
   }));
 
+  // A lista de multiplicações não traz o nome da célula; a de solicitações traz.
+  const cellNames = new Map(input.requests.map((request) => [request.id, request.celula_nome]));
+  const withCell = (title: string, requestId: string) =>
+    [title, cellNames.get(requestId)].filter(Boolean).join(" · ");
+
   for (const request of input.requests) {
     if (request.tipo === "multiplicacao") continue;
     items.push({
       id: `request:${request.id}`,
       kind: "request",
-      title: requestTypeLabel(request.tipo),
+      title: withCell(requestTypeLabel(request.tipo), request.id),
       meta: request.created_at ?? "Aguardando decisão",
       action: "Decidir",
       goTo: "requests",
@@ -100,7 +91,7 @@ export function buildTodayQueue(input: {
     items.push({
       id: `mult:${multiplication.id}`,
       kind: "multiplication",
-      title: "Multiplicação aguardando",
+      title: withCell("Multiplicação aguardando", multiplication.id),
       meta: multiplication.created_at ?? "Aguardando decisão",
       action: "Decidir",
       goTo: "requests",

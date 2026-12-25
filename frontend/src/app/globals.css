@@ -6838,12 +6838,12 @@ table.data-table {
   font-size: 12px;
 }
 .payload-view dd {
-  margin: 0 0 var(--s2);
+  margin: 0;
   font-weight: 540;
   word-break: break-word;
 }
-.payload-view dd:last-child {
-  margin-bottom: 0;
+.payload-view div + div {
+  margin-top: var(--s2);
 }
 .central-stack {
   display: grid;
