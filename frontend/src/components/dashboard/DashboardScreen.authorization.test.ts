@@ -346,6 +346,53 @@ describe("DashboardScreen — navegação semântica", () => {
   });
 });
 
+describe("DashboardScreen — relatórios pendentes no resumo", () => {
+  const resumo = {
+    scope: "igreja",
+    total: 0,
+    decisoesJesus: 0,
+    celulasAtivas: 0,
+    lideresCelula: 0,
+    semInteresse: 0,
+    porTipo: {},
+    porEtapa: {},
+  };
+
+  async function linhaDosRelatorios() {
+    await renderScreen();
+    const linha = [...container.querySelectorAll(".dh-summary-row")].find(
+      (row) => row.querySelector(".dh-summary-label")?.textContent === "Relatórios pendentes",
+    );
+    expect(linha, "o resumo deve ter a linha dos relatórios").toBeDefined();
+    return {
+      numero: linha!.querySelector(".dh-summary-val")?.textContent,
+      explicacao: linha!.querySelector(".dh-summary-hint")?.textContent,
+    };
+  }
+
+  it.each([[3], [0]])("mostra as reuniões sem relatório que o servidor contou: %i", async (contagem) => {
+    // A pendência da fila é outra coisa: não entra na conta.
+    apiMock.fetchWorkQueuePage.mockResolvedValue({
+      items: [{ ...workItem, tipo: "relatorio" }],
+      page: 1,
+      pageSize: 25,
+      total: 1,
+    });
+    apiMock.fetchOverview.mockResolvedValue({ ...resumo, relatoriosPendentes: contagem });
+
+    expect(await linhaDosRelatorios()).toEqual({
+      numero: String(contagem),
+      explicacao: "reuniões sem relatório enviado",
+    });
+  });
+
+  it("se o servidor ainda não conta, mostra traço em vez de um zero falso", async () => {
+    apiMock.fetchOverview.mockResolvedValue(resumo);
+
+    expect((await linhaDosRelatorios()).numero).toBe("—");
+  });
+});
+
 describe("DashboardScreen — autorização para atribuir fila", () => {
   const allowedRoleCases: Array<[label: string, roles: string[]]> = [
     ["admin", ["admin"]],

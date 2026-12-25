@@ -133,6 +133,8 @@ export interface OverviewStats {
   semInteresse: number;
   porTipo: Record<string, number>;
   porEtapa: Record<string, number>;
+  /** Reuniões passadas sem relatório enviado. Ausente nos servidores que ainda não as contam. */
+  relatoriosPendentes?: number;
 }
 
 export interface QueueActionResult {

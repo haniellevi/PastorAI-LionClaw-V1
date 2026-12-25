@@ -717,10 +717,6 @@ export function DashboardScreen() {
     : Math.max(queueTotal, openItems.length);
 
   // ---- resumo do escopo (dados reais; sem deltas inventados) ----------------
-  const relatoriosPendentes = useMemo(
-    () => openItems.filter((i) => i.tipo === "relatorio").length,
-    [openItems],
-  );
   const membros = overview?.porTipo?.membro;
   const summaryRows: SummaryRow[] = [
     {
@@ -751,8 +747,8 @@ export function DashboardScreen() {
       key: "relatorios",
       label: "Relatórios pendentes",
       icon: "document",
-      value: relatoriosPendentes,
-      sub: "itens abertos no seu escopo",
+      value: overview?.relatoriosPendentes,
+      sub: "reuniões sem relatório enviado",
       target: "relatorios",
     },
     {
