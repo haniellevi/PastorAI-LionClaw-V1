@@ -796,7 +796,7 @@ export function ContatosScreen({ selectedId }: { selectedId?: string | null }) {
         </div>
         <p className="people-meta" role="status" aria-live="polite">
           {hasCurrentData && !error
-            ? `${pagination.total} pessoas neste filtro`
+            ? `${pagination.total} ${pagination.total === 1 ? "pessoa" : "pessoas"} neste filtro`
             : loading ? "Carregando pessoas…" : "Lista indisponível"}
         </p>
       </div>

@@ -288,6 +288,15 @@ describe("LoginScreen: redefinição e ativação", () => {
     expect(api.activateInvite).not.toHaveBeenCalled();
   });
 
+  it.each([
+    [true, "Olá, Pessoa convite. Complete seu cadastro e defina sua senha para acessar Igreja Laboratório."],
+    [false, "Olá, Pessoa convite. Defina sua senha para acessar Igreja Laboratório."],
+  ])("convite com cadastro a completar = %s: a frase começa com maiúscula", async (precisaCadastro, frase) => {
+    api.fetchInvite.mockResolvedValueOnce({ ...invite("convite"), precisaCadastro });
+    await render("ativar/convite");
+    expect(container.querySelector(".login-card p.sub")?.textContent).toBe(frase);
+  });
+
   it("ativação pede telefone somente quando necessário e preserva dados após falha", async () => {
     api.fetchInvite.mockResolvedValueOnce({ ...invite("cadastro"), precisaCadastro: true });
     await render("ativar/token-cadastro");

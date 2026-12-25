@@ -156,6 +156,8 @@
 .dh-lead { font-size: 16px; color: #d9ecf8; margin-top: 8px; }
 .dh-lead strong { color: var(--text-on-action); }
 .dh-hero-actions .ds-btn--secondary { color: white; border-color: #91aac0; background: transparent; }
+/* Vale também no toque: o celular mantém o :hover do último toque, e o fundo claro do botão comum apagaria a letra branca. */
+.dh-hero-actions .ds-btn--secondary:hover:not(:disabled) { background: #173957; border-color: #d9ecf8; color: white; }
 .dh-hero-actions { padding-left: 0; }
 .dh-hero-actions .ds-btn--secondary:disabled { opacity: 0.7; }
 .dh-hero-actions :focus-visible { outline-color: #bce7ff; }
@@ -181,7 +183,6 @@
 
 @media (hover: hover) and (pointer: fine) {
   :where(.btn, .ds-btn, .nav-item, .auth-link-button) { transition: background-color 140ms, border-color 140ms, color 140ms; }
-  .dh-hero-actions .ds-btn--secondary:hover:not(:disabled) { background: #173957; border-color: #d9ecf8; color: white; }
   .sidebar .nav-item.active:hover { background: #d4e8f7; color: #1b3b6f; }
 }
 @media (max-width: 860px) {
