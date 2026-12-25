@@ -171,23 +171,22 @@ def execute_multiplication(
                 CelulaMembro.ativo.is_(True),
             )
         ).scalar_one_or_none()
-        # Todo transferido tem de ser membro ATIVO da origem: fecha o vazamento
-        # cross-tenant (pessoa de outra igreja não tem vínculo aqui) E evita o
-        # IntegrityError do índice único parcial (pessoa ativa em outra célula)
-        # que virava 500 opaco na aprovação. 422 acionável para a Central.
-        if antigo is None:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail=(
-                    f"membro {pessoa_id} não é membro ativo da célula de origem"
-                ),
-            )
-
         pessoa = db.execute(
             select(Pessoa).where(
                 Pessoa.id == pessoa_id, Pessoa.igreja_id == igreja_id
             )
         ).scalar_one_or_none()
+
+        # Todo transferido tem de ser membro ATIVO da origem: fecha o vazamento
+        # cross-tenant (pessoa de outra igreja não tem vínculo aqui) E evita o
+        # IntegrityError do índice único parcial (pessoa ativa em outra célula)
+        # que virava 500 opaco na aprovação. 422 acionável para a Central.
+        if antigo is None:
+            quem = pessoa.nome if pessoa is not None else "Uma das pessoas citadas"
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=f"{quem} não está mais na célula de origem. Peça um ajuste ao líder.",
+            )
 
         # Sai da origem em qualquer caso (líder ou membro comum).
         antigo.ativo = False

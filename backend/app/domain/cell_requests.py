@@ -69,7 +69,7 @@ ACAO_AJUSTE_SOLICITADO = "ajuste_solicitado"
 ACAO_CANCELADA = "cancelada"
 
 # Limites textuais (SPEC §6.1 / E1).
-_ENDERECO_MAX = 255
+_ENDERECO_MAX = 400  # o mesmo do cadastro da célula; o painel deixa escrever 300
 _MOTIVO_MAX = 1000
 _NOME_CELULA_MAX = 120
 _DIA_MAX = 120
@@ -312,5 +312,6 @@ def referenced_pessoa_ids(tipo: str, payload: dict) -> list[str]:
             value = payload.get(key)
             if value:
                 ids.append(str(value))
-        ids.extend(str(m) for m in payload.get("membros_transferidos_ids") or [])
+        membros = payload.get("membros_transferidos_ids")
+        ids.extend(str(m) for m in (membros if isinstance(membros, list) else []))
     return ids

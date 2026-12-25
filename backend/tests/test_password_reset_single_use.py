@@ -16,11 +16,13 @@ então o teste de reuso abaixo prova a mesma invariante por reuso sequencial
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import jwt
+from fastapi import BackgroundTasks
 from fastapi.testclient import TestClient
 
 from app.config import Settings
@@ -297,9 +299,11 @@ def test_forgot_password_generates_tracker_safe_path_without_testclient(
         rate_limit_forgot_password_account_limit=5,
     )
     monkeypatch.setattr(auth_router, "get_settings", lambda: settings)
+    background_tasks = BackgroundTasks()
 
     result = auth_router.forgot_password(
         request=object(),
+        background_tasks=background_tasks,
         payload=auth_router.ForgotPasswordRequest(email="pastor@igreja.com"),
         db=session,
         clerk=_KnownEmailClerk(),
@@ -308,6 +312,7 @@ def test_forgot_password_generates_tracker_safe_path_without_testclient(
     )
 
     assert result == {"status": "ok"}
+    asyncio.run(background_tasks())  # o que o servidor faz depois de responder
     assert len(mailer.links) == 1
     assert mailer.links[0].startswith(
         "https://app.igreja12.com.br/redefinir-senha/"

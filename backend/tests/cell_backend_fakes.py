@@ -379,6 +379,12 @@ class CellSession:
         if ent is CelulaReuniao:
             if "row_number() over" in sql.lower():
                 return self._select_health_window(statement)
+            if name == "data":  # count_pending_reports: só data e hora
+                return _R(
+                    rows=[
+                        (r.data, r.hora) for r in self._filter(self.reunioes, statement)
+                    ]
+                )
             return self._select(self.reunioes, statement)
         if ent is CelulaMembro:
             if name == "celula_id" and "count(" in sql.lower():

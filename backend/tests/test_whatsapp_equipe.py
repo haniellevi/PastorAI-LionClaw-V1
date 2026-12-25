@@ -532,8 +532,7 @@ def test_mensagem_da_equipe_aciona_o_robo(monkeypatch) -> None:
     assert _aciona(monkeypatch, _recebida())
 
 
-@pytest.mark.parametrize("texto", ["oi", "SAIR", "quero falar com uma pessoa"])
-@pytest.mark.parametrize(
+_quem_esta_fora = pytest.mark.parametrize(
     ("recebida", "config"),
     [
         ({"sender_phone": _FORA, "telefone": _FORA}, {}),
@@ -556,12 +555,51 @@ def test_mensagem_da_equipe_aciona_o_robo(monkeypatch) -> None:
         "sem piloto",
     ],
 )
+
+
+@pytest.mark.parametrize("texto", ["oi", "quero falar com uma pessoa", "vou sair"])
+@_quem_esta_fora
 def test_quem_esta_fora_nao_aciona_o_robo(
     monkeypatch, caplog, recebida: dict, config: dict, texto: str
 ) -> None:
     with caplog.at_level("INFO"):
         assert not _aciona(monkeypatch, _recebida(texto, **recebida), **config)
     assert not re.search(r"\d{6}", caplog.text)
+
+
+@_quem_esta_fora
+def test_sair_de_fora_so_abre_o_banco_para_marcar_a_pessoa(
+    monkeypatch, recebida: dict, config: dict
+) -> None:
+    """A gravação é provada com banco real em ``test_whatsapp_equipe_pg17.py``."""
+    marcadas: list[dict] = []
+
+    def marcar(_sessao, **pessoa) -> SimpleNamespace:
+        marcadas.append(pessoa)
+        return SimpleNamespace(handled=True)
+
+    def proibido(*_args, **_kwargs):
+        raise AssertionError("SAIR de fora não aciona robô, reserva nem envio")
+
+    sessao = SimpleNamespace(close=lambda: None)
+    monkeypatch.setattr(agent_runtime, "record_inbound_optout", marcar)
+    monkeypatch.setattr(agent_runtime, "process_inbound_message", proibido)
+    monkeypatch.setattr(queue_worker, "_run_active_tier_a_turn", proibido)
+    monkeypatch.setattr(queue_worker, "_reserve_agent_reply_intent", proibido)
+    monkeypatch.setattr(
+        queue_worker, "_scope_agent_session", lambda _s, chegou: chegou.igreja_id
+    )
+    monkeypatch.setattr(queue_worker, "get_settings", lambda: _abertas(**config))
+    chegou = _recebida("SAIR", idade=None, **recebida)
+    fim = queue_worker.run_agent_for_message(
+        lambda: sessao, chegou, evolution_client=SimpleNamespace()
+    )
+    assert fim is queue_worker.AgentRunDisposition.COMPLETED
+    igrejas = [chegou.igreja_id] if chegou.igreja_id else []  # sem igreja, nada
+    assert [pessoa["igreja_id"] for pessoa in marcadas] == igrejas
+    assert [pessoa["conversation_id"] for pessoa in marcadas] == [
+        chegou.conversation_id for _ in igrejas
+    ]
 
 
 @pytest.mark.parametrize("idade", [-110, 0, 590])

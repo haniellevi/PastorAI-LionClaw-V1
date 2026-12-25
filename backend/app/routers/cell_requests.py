@@ -12,8 +12,9 @@ desses tipos é barrada aqui (403), sem afetar a DECISÃO da Central sobre event
 solicitações legadas nem os fluxos administrativos da Central.
 
 Contrato de saída em snake_case (espelha as colunas): `celula_id`,
-`payload_proposto`, `observacao_central`, `created_at`, `decidido_em`… A Central
-NUNCA edita o payload (SPEC §3.6). Criação nasce `aguardando`, NÃO altera o dado
+`payload_proposto`, `observacao_central`, `created_at`, `decidido_em`… A lista e o
+detalhe trazem também os nomes de quem e do que o pedido cita. A Central NUNCA edita
+o payload (SPEC §3.6). Criação nasce `aguardando`, NÃO altera o dado
 real e barra (409) uma segunda solicitação aberta conflitante (matriz E13/§6.8).
 """
 
@@ -21,6 +22,7 @@ from __future__ import annotations
 
 import datetime as dt
 import uuid
+from itertools import chain
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, ConfigDict
@@ -33,6 +35,7 @@ from app.db.models import (
     Celula,
     CelulaSolicitacao,
     CelulaSolicitacaoEvento,
+    Pessoa,
 )
 from app.db.session import get_db
 from app.deps import (
@@ -53,6 +56,7 @@ from app.domain.cell_requests import (
     validate_payload,
 )
 from app.routers._common import Page, PaginationParams, choque_vira_aviso
+from app.routers.contacts import _contact_scope_conditions
 from app.services import cell_requests_service
 from app.services.celula_membro import assert_pessoas_nao_arquivadas
 
@@ -133,6 +137,12 @@ class CellRequestOut(BaseModel):
     decidido_em: dt.datetime | None = None
     created_at: dt.datetime | None = None
     updated_at: dt.datetime | None = None
+    # Só na lista e no detalhe. `nomes_citados` liga cada id que aparece em
+    # `payload_proposto` ao nome da pessoa (ou da célula de destino). Pessoa que quem
+    # pergunta não vê em Contatos fica sem nome.
+    celula_nome: str | None = None
+    solicitante_nome: str | None = None
+    nomes_citados: dict[str, str] | None = None
 
     @classmethod
     def from_model(cls, s: CelulaSolicitacao) -> "CellRequestOut":
@@ -184,10 +194,9 @@ class CellRequestDetailOut(CellRequestOut):
     @classmethod
     def from_models(
         cls,
-        s: CelulaSolicitacao,
+        base: CellRequestOut,
         eventos: list[CelulaSolicitacaoEvento],
     ) -> "CellRequestDetailOut":
-        base = CellRequestOut.from_model(s)
         return cls(
             **base.model_dump(),
             eventos=[CellRequestEventOut.from_model(e) for e in eventos],
@@ -217,6 +226,53 @@ def _load_solicitacao(
     if solicitacao is None:
         raise not_found
     return solicitacao
+
+
+def _as_uuid(value: object) -> uuid.UUID | None:
+    """Um id guardado que não converte fica sem nome, e a lista continua."""
+    try:
+        return uuid.UUID(str(value))
+    except ValueError:
+        return None
+
+
+def _with_names(
+    db: Session, current_user: CurrentUser, solicitacoes: list[CelulaSolicitacao]
+) -> list[CellRequestOut]:
+    """Saída com os nomes que a Central lê para decidir, uma consulta por tabela.
+
+    Os nomes ficam fora de `payload_proposto`: o painel devolve esse campo igual no
+    reenvio, e chave desconhecida é recusada (422).
+
+    O líder pode citar alguém de fora da célula, como o novo líder da multiplicação.
+    Por isso o nome de pessoa segue a mesma regra de Contatos.
+    """
+    if not solicitacoes:
+        return []
+    da_igreja = Celula.igreja_id == uuid.UUID(current_user.igreja_id)
+    em_contatos = _contact_scope_conditions(
+        db, current_user, include_assigned_conversation=True
+    )
+    itens = [CellRequestOut.from_model(s) for s in solicitacoes]
+    pessoas = [referenced_pessoa_ids(i.tipo, i.payload_proposto) for i in itens]
+    destinos = [str(i.payload_proposto.get("celula_destino_id")) for i in itens]
+    nomes: dict[str, str] = {}
+    for modelo, visiveis, ids in (
+        (Celula, (da_igreja,), [*(i.celula_id for i in itens), *destinos]),
+        (Pessoa, em_contatos, [*(i.solicitante_id for i in itens), *chain(*pessoas)]),
+    ):
+        rows = db.execute(
+            select(modelo.id, modelo.nome).where(
+                *visiveis,
+                modelo.id.in_({_as_uuid(value) for value in ids} - {None}),
+            )
+        ).all()
+        nomes.update((str(row_id), nome) for row_id, nome in rows)
+    for item, citadas, destino in zip(itens, pessoas, destinos, strict=True):
+        item.celula_nome = nomes.get(item.celula_id)
+        item.solicitante_nome = nomes.get(item.solicitante_id)
+        item.nomes_citados = {v: nomes[v] for v in (*citadas, destino) if v in nomes}
+    return itens
 
 
 def _load_events(
@@ -443,7 +499,7 @@ def list_cell_requests(
     ).scalars().all()
 
     return Page[CellRequestOut](
-        items=[CellRequestOut.from_model(s) for s in rows],
+        items=_with_names(db, current_user, list(rows)),
         page=pagination.page,
         pageSize=pagination.page_size,
         total=int(total),
@@ -475,8 +531,8 @@ def get_cell_request(
                 detail="Solicitação não encontrada",
             )
 
-    eventos = _load_events(db, solicitacao)
-    return CellRequestDetailOut.from_models(solicitacao, eventos)
+    [base] = _with_names(db, current_user, [solicitacao])
+    return CellRequestDetailOut.from_models(base, _load_events(db, solicitacao))
 
 
 # ---------------------------------------------------------------------------

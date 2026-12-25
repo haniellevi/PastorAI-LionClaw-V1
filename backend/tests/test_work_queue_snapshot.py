@@ -41,7 +41,7 @@ def queue_db(rls_database_url):
         CREATE TABLE app_users (id uuid PRIMARY KEY, igreja_id uuid, pessoa_id uuid);
         CREATE TABLE celulas (id uuid PRIMARY KEY, igreja_id uuid, lider_id uuid, ativo boolean);
         CREATE TABLE celula_membros (igreja_id uuid, celula_id uuid, pessoa_id uuid, ativo boolean);
-        CREATE TABLE pessoas (id uuid PRIMARY KEY, igreja_id uuid);
+        CREATE TABLE pessoas (id uuid PRIMARY KEY, igreja_id uuid, nome text);
     """))
     for table in ("work_queue_items", "app_users", "celulas", "celula_membros", "pessoas"):
         connection.execute(text(f'ALTER TABLE {table} ENABLE ROW LEVEL SECURITY'))

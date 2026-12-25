@@ -5,6 +5,8 @@ serializam retries, edição, publicação e revogação. Não executa texto nem
 """
 import hashlib
 import json
+import re
+import unicodedata
 from uuid import UUID
 
 from fastapi import HTTPException
@@ -14,6 +16,16 @@ from sqlalchemy.exc import DBAPIError, IntegrityError
 from app.domain.conhecimento import PUBLICADORES, REVISORES
 from app.services.conhecimento import (actor, rows, contexto_leitura, sqlstate,
                                        versoes_legiveis, LEITURA_SQL, editor_autorizado)
+
+
+# Busca: o mesmo desmonte tira o acento do documento (no banco) e da consulta (aqui).
+ACENTOS='[\u0300-\u036f]'
+SEM_ACENTO="regexp_replace(normalize({},nfkd),:acentos,'','g')"
+VAZIAS=frozenset('a ao aos as com como da das de do dos e em eu na nas no nos o onde os para '
+                 'pela pelo por qual quais quando que quem sao se tem um uma'.split())
+# "reuniões" acha "reunião", "jovem" acha "jovens": compara sem o fim que muda no plural.
+PLURAL=re.compile(r'(?<=\w{4})(?:oes|ao|ns|m|es|s)$')
+MAX_RESULTADOS=20
 
 
 def require(roles,allowed):
@@ -199,6 +211,50 @@ def ler(db,user,vid):
             version.pop(field, None)
         version['publicos'] = []
     return version
+
+
+def buscar(db,user,consulta):
+    """Um trecho por documento publicado que a pessoa já pode ler; título primeiro.
+
+    Todas as palavras precisam aparecer, no começo de alguma palavra do documento.
+    A permissão é conferida antes de comparar e na mesma consulta que lê: texto
+    fechado não entra no trecho, na contagem nem no limite.
+    """
+    simples=re.sub(ACENTOS,'',unicodedata.normalize('NFKD',consulta)).lower()
+    palavras=re.findall(r'\w+',simples)
+    if not palavras:
+        raise HTTPException(422,'Escreva uma palavra para buscar.')
+    # "O que é?" só tem palavra vazia: nesse caso valem todas.
+    uteis=[p for p in palavras if p not in VAZIAS] or palavras
+    termos=[PLURAL.sub('',p) for p in dict.fromkeys(uteis)]
+    achados=rows(db,f'''with autorizadas as materialized (
+        select v.id,v.conteudo,v.publicada_em,d.titulo,d.assunto
+        from conhecimento_versoes v join conhecimento_documentos d
+        on d.igreja_id=v.igreja_id and d.id=v.documento_id
+        where v.igreja_id=:t and v.estado='publicada' and d.vigente_id=v.id and {LEITURA_SQL})
+        select id,titulo,conteudo from autorizadas
+        where {SEM_ACENTO.format("concat_ws(' ',titulo,assunto,conteudo)")} ~* all(cast(:termos as text[]))
+        order by {SEM_ACENTO.format('titulo')} ~* all(cast(:termos as text[])) desc,publicada_em desc,id
+        limit :limite''',**contexto_leitura(db,user),acentos=ACENTOS,
+        termos=[rf'\m{termo}' for termo in termos],limite=MAX_RESULTADOS)
+    return [_trecho(achado,termos) for achado in achados]
+
+
+def _trecho(achado,termos):
+    """A parte do texto em volta da primeira palavra achada; só no título, o começo."""
+    texto=unicodedata.normalize('NFC',achado['conteudo'])
+    # Uma letra por letra: a posição achada sem acento vale no texto original.
+    simples=''.join(unicodedata.normalize('NFKD',letra)[0] for letra in texto)
+    palavra=re.search(rf"\b(?:{'|'.join(termos)})",simples,re.IGNORECASE)
+    onde=palavra.start() if palavra else 0
+    antes,depois=texto[:onde],texto[onde:]
+    ordem=max(1,sum(bool(linha.strip()) for linha in texto[:onde+1].splitlines()))
+    if len(antes)>100:
+        antes='…'+re.sub(r'^\S*\s','',antes[-100:])
+    if len(depois)>200:
+        depois=re.sub(r'\s\S*$','',depois[:200])+'…'
+    return dict(titulo=achado['titulo'],versao_id=achado['id'],secao=f'Parágrafo {ordem}',
+                trecho=' '.join((antes+depois).split()),ordem=ordem)
 
 
 def painel(db, user, pagina=1):

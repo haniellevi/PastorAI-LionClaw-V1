@@ -41,6 +41,7 @@ from tests.test_cap20_u1_pg17 import (  # noqa: F401 - fixtures reutilizadas
     template,
 )
 from tests.test_cap20_u1_pg17_concorrencia import (
+    ADVISORY,
     ROW,
     WAIT,
     _await_waiters,
@@ -52,7 +53,8 @@ from tests.test_cap20_u1_pg17_concorrencia import (
 pytestmark = pytest.mark.rls_integration
 
 OUTRA_ALTERACAO = "Outra alteração estava em andamento. Tente de novo."
-TRAVA = re.compile(r"\bFOR (NO KEY |KEY )?(UPDATE|SHARE)\b|^(INSERT|UPDATE|DELETE)\b", re.I)
+TRAVA = re.compile(
+    r"\bFOR (NO KEY |KEY )?(UPDATE|SHARE)\b|\bpg_advisory_xact_lock\b|^(INSERT|UPDATE|DELETE)\b", re.I)
 
 # Tela da ficha: método, caminho, corpo e o que fica gravado na pessoa.
 FICHA = {
@@ -216,10 +218,10 @@ def _parada(engine, onde: Callable[[list[str]], bool]) -> Iterator[tuple]:  # no
 
 
 def _concluir_ou_esperar(engine, *chamadas) -> None:  # noqa: F811
-    """Volta quando cada chamada terminou ou está esperando uma linha travada."""
+    """Volta quando cada chamada terminou ou está esperando uma linha ou um telefone travado."""
     limite = time.monotonic() + WAIT
     while time.monotonic() < limite:
-        if _waiters(engine, ROW) >= sum(chamada.is_alive() for chamada in chamadas):
+        if _waiters(engine, (*ROW, *ADVISORY)) >= sum(chamada.is_alive() for chamada in chamadas):
             return
         time.sleep(0.01)
     raise AssertionError("barreira: alguém não concluiu nem ficou esperando")

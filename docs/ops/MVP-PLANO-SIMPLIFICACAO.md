@@ -481,7 +481,7 @@ UV e Capacitação, e Enviar editável.
 | B12 | `V1-FINALIZATION-MAP.md` desatualizado (cita PR #257 como aberto) | docs | 0 |
 | B13 | Frontend (Vercel, automático) à frente do backend (deploy manual, último release registrado de 26/08): rotas novas dão 404, como "Não foi possível carregar o status do Jev". Mensagem clara no console em 26/09; a correção é o deploy | deploy, `admin-api.ts` | 1 |
 | B14 | Custo de IA (em US$) exibido como R$ no console. Corrigido em 26/09 | `AdminConsole.tsx`, `ChurchPage.tsx` | 0 |
-| B15 | `is_optout_request` perde "me tira da lista", "pare" e "stop"; `looks_like_report` responde "Relatório recebido!" a "vou mandar o relatório amanhã" e troca números no formato em linhas | `domain/consent.py`, `domain/report.py` | 2 |
+| B15 | `is_optout_request` perde "me tira da lista", "pare" e "stop"; `parse_cell_report` troca números no formato em linhas. Destes, só o "Relatório recebido!" foi corrigido em código, em 24/12 (o robô diz que por ali não grava e aponta o painel); falta deploy | `domain/consent.py`, `domain/report.py` | 2 |
 | B16 | `queue-worker` caiu em PROD (27/09) com `TimeoutError` do Redis: 2 s de margem entre o BRPOPLPUSH e o `socket_timeout`, e nenhum retry no laço. Corrigido em código em 27/09; falta deploy | `queue_worker.py` | 4 |
 | B17 | Anotação interna da fila de trabalho entrava no histórico que a IA lê, e a IA podia repeti-la à pessoa. Corrigido em código em 23/12; falta deploy | `agent/runtime.py` | 1 |
 | L1 | UV e Capacitação são placeholders; Enviar é só leitura | frontend | 5 |

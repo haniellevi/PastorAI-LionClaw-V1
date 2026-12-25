@@ -34,7 +34,7 @@ import logging
 import uuid
 from collections.abc import Callable
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from app.agent.masking import release_agent_event, reserve_agent_event
@@ -83,10 +83,14 @@ NOTIFY_RESERVATION_LEASE = dt.timedelta(minutes=15)
 
 
 def _admin_phones(db: Session, igreja_id: uuid.UUID) -> list[str]:
-    """Phones of admins (via their linked pessoa) for upgrade notifications."""
+    """Phones of active admins (via their linked pessoa) for upgrade notifications."""
     admin_ids = db.execute(
-        select(UserRole.user_id).where(
-            UserRole.igreja_id == igreja_id, UserRole.papel == ADMIN_ROLE
+        select(UserRole.user_id)
+        .join(AppUser, AppUser.id == UserRole.user_id)
+        .where(
+            UserRole.igreja_id == igreja_id,
+            UserRole.papel == ADMIN_ROLE,
+            or_(AppUser.status.is_(None), AppUser.status == "ativo"),
         )
     ).scalars().all()
     phones: list[str] = []

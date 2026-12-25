@@ -12,7 +12,7 @@ from app.db.models import AppUser, Conversation, Pessoa, WorkQueueItem
 from app.db.session import get_db
 from app.deps import CurrentUser, get_current_user
 from app.domain.work_queue import has_tenant_queue_scope
-from app.routers.work_queue import _messageable_person_ids, _work_item_scope_condition
+from app.routers.work_queue import _items_out, _work_item_scope_condition
 
 _IGREJA = "00000000-0000-0000-0000-000000000001"
 _USER = "00000000-0000-0000-0000-0000000000a1"
@@ -21,9 +21,10 @@ _ITEM = "00000000-0000-0000-0000-0000000000d1"
 
 
 class _Result:
-    def __init__(self, *, scalar=None, scalars=None) -> None:
+    def __init__(self, *, scalar=None, scalars=None, rows=None) -> None:
         self._scalar = scalar
         self._scalars = scalars or []
+        self._rows = rows or []
 
     def scalar_one_or_none(self):
         return self._scalar
@@ -33,6 +34,9 @@ class _Result:
 
     def scalars(self):
         return SimpleNamespace(all=lambda: list(self._scalars))
+
+    def all(self):
+        return list(self._rows)
 
 
 class ScopeSession:
@@ -95,7 +99,7 @@ class ScopeSession:
             return _Result(scalars=self.assigned_conversations)
         if entity is Pessoa and name == "id":
             self.pessoa_sql.append(sql)
-            return _Result(scalars=self.valid_person_ids)
+            return _Result(rows=[(value, "Pessoa") for value in self.valid_person_ids])
         if entity is WorkQueueItem or "work_queue_items" in sql:
             self.work_item_sql.append(sql)
             visible_items = [
@@ -150,6 +154,21 @@ def _user(*roles: str) -> CurrentUser:
         nome="Líder",
         roles=frozenset(roles),
     )
+
+
+def _item(**changes) -> SimpleNamespace:
+    fields = {
+        "id": uuid.UUID(_ITEM),
+        "tipo": "visitante",
+        "titulo": "Acompanhar visitante",
+        "contexto": None,
+        "status": "aberto",
+        "pessoa_id": uuid.UUID(_PESSOA),
+        "responsavel_id": None,
+        "prioridade": 1,
+        "prazo": None,
+    }
+    return SimpleNamespace(**(fields | changes))
 
 
 def _compiled_scope(session: ScopeSession, user: CurrentUser) -> str:
@@ -236,11 +255,11 @@ def test_message_capability_for_restricted_role_uses_assigned_conversation() -> 
         assigned_conversation_person_ids=[_PESSOA],
         valid_person_ids=[_PESSOA],
     )
-    rows = [SimpleNamespace(pessoa_id=uuid.UUID(_PESSOA))]
 
-    visible = _messageable_person_ids(session, _user("lider_celula"), rows)
+    [out] = _items_out(session, _user("lider_celula"), [_item()])
 
-    assert visible == {uuid.UUID(_PESSOA)}
+    assert out.canMessage is True
+    assert out.pessoaNome == "Pessoa"
     assert len(session.pessoa_sql) == 1
     assert "pessoas.igreja_id" in session.pessoa_sql[0]
     assert len(session.conversation_sql) == 1
@@ -257,11 +276,11 @@ def test_message_capability_for_restricted_role_uses_assigned_conversation() -> 
 
 def test_message_capability_for_pastor_validates_person_without_conversation_lookup() -> None:
     session = ScopeSession(_PESSOA, valid_person_ids=[_PESSOA])
-    rows = [SimpleNamespace(pessoa_id=uuid.UUID(_PESSOA))]
 
-    visible = _messageable_person_ids(session, _user("pastor"), rows)
+    [out] = _items_out(session, _user("pastor"), [_item()])
 
-    assert visible == {uuid.UUID(_PESSOA)}
+    assert out.canMessage is True
+    assert out.pessoaNome == "Pessoa"
     assert len(session.pessoa_sql) == 1
     assert "pessoas.igreja_id" in session.pessoa_sql[0]
     assert session.conversation_sql == []
@@ -269,32 +288,21 @@ def test_message_capability_for_pastor_validates_person_without_conversation_loo
 
 def test_message_capability_fails_closed_for_person_outside_tenant() -> None:
     session = ScopeSession(_PESSOA, valid_person_ids=[])
-    rows = [SimpleNamespace(pessoa_id=uuid.UUID(_PESSOA))]
 
-    visible = _messageable_person_ids(session, _user("pastor"), rows)
+    [out] = _items_out(session, _user("pastor"), [_item()])
 
-    assert visible == set()
+    assert out.canMessage is False
+    assert out.pessoaNome is None
     assert len(session.pessoa_sql) == 1
     assert "pessoas.igreja_id" in session.pessoa_sql[0]
     assert session.conversation_sql == []
 
 
 def test_list_projects_server_resolved_message_capability(app) -> None:
-    item = SimpleNamespace(
-        id=uuid.UUID(_ITEM),
-        tipo="visitante",
-        titulo="Acompanhar visitante",
-        contexto=None,
-        status="aberto",
-        pessoa_id=uuid.UUID(_PESSOA),
-        responsavel_id=None,
-        prioridade=1,
-        prazo=None,
-    )
     session = ScopeSession(
         _PESSOA,
         assigned_conversation_person_ids=[_PESSOA],
-        work_items=[item],
+        work_items=[_item()],
     )
 
     response = _client(app, session, _user("lider_celula")).get("/work-queue")
@@ -305,16 +313,11 @@ def test_list_projects_server_resolved_message_capability(app) -> None:
 
 def test_list_includes_legacy_null_and_excludes_resolved_before_pagination(app) -> None:
     def item(index: int, item_status: str | None):
-        return SimpleNamespace(
+        return _item(
             id=uuid.UUID(int=800 + index),
-            tipo="visitante",
             titulo=f"Item {index}",
-            contexto=None,
             status=item_status,
-            pessoa_id=uuid.UUID(_PESSOA),
-            responsavel_id=None,
             prioridade=index,
-            prazo=None,
         )
 
     session = ScopeSession(

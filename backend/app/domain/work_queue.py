@@ -24,6 +24,9 @@ TENANT_QUEUE_SCOPE_ROLES: frozenset[str] = frozenset(
     {ADMIN_ROLE, "pastor", "lider_g12", "lider_consol"}
 )
 
+# Quem conclui a pendência que está com outra pessoa e troca quem está cuidando dela.
+QUEUE_MANAGER_ROLES: frozenset[str] = frozenset({ADMIN_ROLE, "pastor"})
+
 # Roles allowed to resolve each work_queue_items.tipo (besides admin).
 TIPO_RESOLVER_ROLES: dict[str, frozenset[str]] = {
     "visitante": frozenset({"lider_celula", "lider_consol", "lider_g12", "pastor"}),
@@ -84,6 +87,11 @@ def resolvable_tipos(roles: Iterable[str]) -> set[str]:
 def has_tenant_queue_scope(roles: Iterable[str]) -> bool:
     """True quando algum papel acumulado concede escopo de fila da igreja."""
     return bool(set(roles) & TENANT_QUEUE_SCOPE_ROLES)
+
+
+def manages_queue(roles: Iterable[str]) -> bool:
+    """True para quem conclui ou troca o responsável de qualquer pendência da igreja."""
+    return bool(set(roles) & QUEUE_MANAGER_ROLES)
 
 
 def primary_role(roles: Iterable[str]) -> str:

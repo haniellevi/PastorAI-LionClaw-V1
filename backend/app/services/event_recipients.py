@@ -25,7 +25,7 @@ from __future__ import annotations
 
 import uuid
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from app.db.models import AppUser, Celula, Event, EventNotifyTarget, Pessoa, UserRole
@@ -95,6 +95,7 @@ def _candidates_por_papel(
 
     ``app_users.pessoa_id`` é nullable: um usuário do papel sem pessoa vinculada
     não tem telefone e simplesmente não vira candidato (limitação conhecida).
+    Conta convidada ou revogada também não entra.
     """
     rows = db.execute(
         select(Pessoa)
@@ -104,6 +105,7 @@ def _candidates_por_papel(
             UserRole.papel == papel,
             UserRole.igreja_id == igreja_id,
             Pessoa.igreja_id == igreja_id,
+            or_(AppUser.status.is_(None), AppUser.status == "ativo"),
         )
     ).scalars().all()
     return [Candidate(str(p.id), p.telefone, p.optout) for p in rows]

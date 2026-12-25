@@ -3501,6 +3501,39 @@ def _only_records(texto: str | None) -> bool:
     return is_optout_request(texto) or is_handoff_request(texto)
 
 
+def _record_outsider_optout(
+    session_factory: Any,
+    outcome: IngestionOutcome,
+    ownership_guard: ClaimGuard | None,
+) -> None:
+    """SAIR de quem está fora das listas: marca a pessoa, em silêncio.
+
+    Vale também para mensagem atrasada ou sem data. Qualquer outra mensagem não
+    chega a abrir o banco.
+    """
+    if not is_optout_request(outcome.texto):
+        return
+    if outcome.igreja_id is None or outcome.conversation_id is None:
+        return
+
+    from app.agent.runtime import record_inbound_optout  # noqa: PLC0415
+
+    session: Session = session_factory()
+    try:
+        result = record_inbound_optout(
+            session,
+            igreja_id=_scope_agent_session(session, outcome),
+            conversation_id=outcome.conversation_id,
+            ownership_guard=ownership_guard,
+        )
+    finally:
+        session.close()
+    if result.handled:
+        logger.info("SAIR registrado: remetente fora da equipe")
+    else:
+        logger.warning("SAIR de fora da equipe não registrado: %s", result.reason)
+
+
 @dataclass(frozen=True)
 class TurnBudget:
     """Wall-clock budget for external Tier A planning, never Evolution send."""
@@ -4287,13 +4320,16 @@ def run_agent_for_message(
     """
     # Piloto do MVP: o agente só roda para igrejas listadas em
     # WHATSAPP_PILOTO_IGREJA_IDS. Primeira instrução: fora da lista a mensagem
-    # fica só ingerida (inbox), sem identidade, sessão, reserva, LLM ou envio.
+    # fica só ingerida (inbox), sem identidade, reserva, LLM ou envio. Só o SAIR
+    # é gravado: esse direito não depende de lista nenhuma.
     if not _whatsapp_reply_enabled(outcome.igreja_id):
+        _record_outsider_optout(session_factory, outcome, ownership_guard)
         return AgentRunDisposition.COMPLETED
     # Trava por pessoa: quem está fora da equipe também só fica no painel. A
     # saída confere de novo, em ``EvolutionClient``.
     if not _sender_is_team(outcome):
         logger.info("Agente não acionado: remetente fora da equipe")
+        _record_outsider_optout(session_factory, outcome, ownership_guard)
         return AgentRunDisposition.COMPLETED
     # Mensagem atrasada idem, mas SAIR e pedido de uma pessoa continuam valendo.
     if not _reply_is_timely(outcome) and not _only_records(outcome.texto):

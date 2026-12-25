@@ -35,10 +35,7 @@ from app.deps import CurrentUser, require_central
 from app.domain.cell_meetings_schedule import meeting_has_passed
 from app.domain.cell_requests import STATUS_AGUARDANDO, TIPO_MULTIPLICACAO
 from app.services import cell_health_service
-from app.services.cell_health_service import (
-    RELATORIO_ENVIADO,
-    STATUS_CANCELADA,
-)
+from app.services.cell_health_service import STATUS_CANCELADA
 
 router = APIRouter(prefix="/cell-central", tags=["cell-central"])
 
@@ -110,17 +107,8 @@ def get_dashboard(
     now = dt.datetime.now(dt.timezone.utc)
     recent_cutoff = now - dt.timedelta(days=RECENT_DAYS)
 
-    # relatorios_pendentes — reuniões passadas não canceladas com relatório
-    # não enviado.
-    reunioes = db.execute(
-        select(CelulaReuniao).where(CelulaReuniao.igreja_id == igreja_id)
-    ).scalars().all()
-    relatorios_pendentes = sum(
-        1
-        for r in reunioes
-        if r.status != STATUS_CANCELADA
-        and r.relatorio_status != RELATORIO_ENVIADO
-        and meeting_has_passed(data=r.data, hora=r.hora)
+    relatorios_pendentes = cell_health_service.count_pending_reports(
+        db, igreja_id, now=now
     )
 
     # solicitacoes_aguardando / multiplicacoes_pendentes.

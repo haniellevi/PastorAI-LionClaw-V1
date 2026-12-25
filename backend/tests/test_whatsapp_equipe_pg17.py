@@ -173,10 +173,14 @@ class _Conversa:
         idade: float | None = 0,
         instancia: str = "igreja-a",
         da_igreja: bool = False,
+        repetida: bool = False,
     ) -> list[str]:
-        """Entrega uma mensagem e devolve o que saiu por causa dela."""
+        """Entrega uma mensagem e devolve o que saiu por causa dela.
+
+        ``repetida``: a Evolution entrega de novo a mesma mensagem.
+        """
         antes = len(self.saidas)
-        self._numero += 1
+        self._numero += not repetida
         dados = {
             "key": {"remoteJid": jid, "fromMe": da_igreja, "id": f"m{self._numero}"},
             "message": {"conversation": texto},
@@ -272,6 +276,39 @@ class _Conversa:
                     )
                 )
             sessao.commit()
+
+    def guardado(self, telefone: str = _FORA) -> dict[str, object]:
+        """Tudo que a mensagem de uma pessoa deixou no banco, fora ela mesma."""
+        with self.banco() as sessao:
+            pessoa = sessao.scalars(
+                select(Pessoa).where(Pessoa.telefone == telefone)
+            ).one()
+            fio = sessao.scalars(
+                select(Conversation).where(Conversation.pessoa_id == pessoa.id)
+            ).one()
+            aceites = sessao.scalars(
+                select(ConsentRecord.termo_versao).where(
+                    ConsentRecord.pessoa_id == pessoa.id
+                )
+            )
+            eventos = sessao.execute(
+                select(AgentConversationLog.evento, AgentConversationLog.payload).where(
+                    AgentConversationLog.conversation_id == fio.id
+                )
+            )
+            return {
+                "saiu": pessoa.optout,
+                "atendimento": (fio.estado, fio.espera_desde),
+                "aceites": list(aceites),
+                "eventos": [(evento, sorted(dados or {})) for evento, dados in eventos],
+            }
+
+    def reservas(self) -> int:
+        """Respostas do robô guardadas no banco, mesmo as que não saíram."""
+        with self.banco() as sessao:
+            return len(
+                sessao.scalars(select(Message.id).where(Message.direcao == "out")).all()
+            )
 
     def recebidas(self) -> list[str]:
         with self.banco() as sessao:
@@ -520,6 +557,167 @@ def test_quem_esta_fora_so_fica_guardado_no_painel(
         assert sessao.scalars(select(Conversation)).one().nao_lidas == 2
     for telefone in (_EQUIPE, _FORA, "123456789012345"):
         assert telefone not in caplog.text
+
+
+# ---------------------------------------------------------------------------
+# SAIR de quem está fora da equipe: marca a pessoa, em silêncio
+# ---------------------------------------------------------------------------
+_JID_FORA = f"{_FORA}@s.whatsapp.net"
+_CODIGO_INTERNO = "123456789012345"
+
+
+def _so_guardada() -> dict[str, object]:
+    return {"saiu": False, "atendimento": ("ia", None), "aceites": [], "eventos": []}
+
+
+def _saiu() -> dict[str, object]:
+    return {
+        "saiu": True,
+        "atendimento": ("ia", None),
+        "aceites": [f"optout:{_versao()}"],
+        "eventos": [("optout_inbound_persisted", ["conversationId", "pessoaId"])],
+    }
+
+
+def test_sair_de_fora_deixa_o_mesmo_registro_de_quem_esta_na_lista(conversar) -> None:
+    conversa = conversar()
+    assert conversa.chega("SAIR") == []
+    da_lista = conversa.reservas()
+    assert conversa.chega("SAIR", jid=_JID_FORA) == []
+    assert conversa.guardado(_FORA) == conversa.guardado(_EQUIPE) == _saiu()
+    assert conversa.reservas() == da_lista  # nenhuma para quem está fora
+    assert conversa.http == [] and conversa.prompts == []
+
+
+@pytest.mark.parametrize(
+    ("config", "mensagem", "telefone"),
+    [
+        ({}, {"jid": _JID_FORA, "idade": 36_000}, _FORA),
+        ({}, {"jid": _JID_FORA, "idade": None}, _FORA),
+        ({}, {"jid": f"{_CODIGO_INTERNO}@lid"}, _CODIGO_INTERNO),
+        ({"whatsapp_equipe_telefones": ""}, {}, _EQUIPE),
+        ({"whatsapp_equipe_telefones": f"{_EQUIPE},erro"}, {}, _EQUIPE),
+        ({"whatsapp_piloto_igreja_ids": ""}, {}, _EQUIPE),
+        ({}, {"instancia": "igreja-b"}, _EQUIPE),
+        (
+            {
+                "allow_real_sends": False,
+                "whatsapp_piloto_igreja_ids": "",
+                "whatsapp_equipe_telefones": "",
+            },
+            {"jid": _JID_FORA},
+            _FORA,
+        ),
+    ],
+    ids=[
+        "10h atrasada",
+        "sem data",
+        "codigo interno",
+        "lista vazia",
+        "lista com erro",
+        "sem piloto",
+        "outra igreja",
+        "envios fechados",
+    ],
+)
+def test_sair_vale_para_qualquer_pessoa_de_fora_e_nao_responde(
+    conversar, caplog, config: dict, mensagem: dict, telefone: str
+) -> None:
+    conversa = conversar(**config)
+    with caplog.at_level("INFO"):
+        assert conversa.chega("SAIR", **mensagem) == []
+    assert conversa.guardado(telefone) == _saiu()
+    assert conversa.recebidas() == ["SAIR"]
+    assert conversa.reservas() == 0
+    assert conversa.http == [] and conversa.prompts == []
+    assert telefone not in caplog.text
+
+
+def test_repetir_o_sair_de_fora_nao_grava_duas_vezes(conversar) -> None:
+    conversa = conversar()
+    assert conversa.chega("SAIR", jid=_JID_FORA) == []
+    assert conversa.chega("SAIR", jid=_JID_FORA, repetida=True) == []
+    assert conversa.chega("sair!", jid=_JID_FORA) == []  # a pessoa insiste
+    assert conversa.guardado() == _saiu()
+    assert conversa.recebidas() == ["SAIR", "sair!"]
+
+
+def test_falha_no_meio_do_sair_de_fora_nao_perde_nem_duplica(
+    conversar, monkeypatch
+) -> None:
+    conversa = conversar()
+    barrar, falhas = agent_runtime.fence_agent_replies_for_handoff, [1]
+
+    def cair_na_primeira(*args, **kwargs) -> None:
+        if falhas:
+            raise RuntimeError(f"simulada {falhas.pop()}")
+        barrar(*args, **kwargs)
+
+    monkeypatch.setattr(
+        agent_runtime, "fence_agent_replies_for_handoff", cair_na_primeira
+    )
+    assert conversa.chega("SAIR", jid=_JID_FORA) == []
+    assert falhas == []
+    assert conversa.guardado() == _saiu()
+    assert conversa.recebidas() == ["SAIR"]
+
+
+def test_quem_perdeu_a_mensagem_para_outro_consumidor_nao_marca(conversar) -> None:
+    conversa = conversar()
+    chegou: list[queue_worker.IngestionOutcome] = []
+    conversa.worker._agent_runner = lambda _banco, recebida, *_a: chegou.append(recebida)
+    conversa.chega("SAIR", jid=_JID_FORA)
+
+    def perdeu() -> None:
+        raise queue_worker.ClaimOwnershipLost("simulada")
+
+    with pytest.raises(queue_worker.ClaimOwnershipLost):
+        queue_worker.run_agent_for_message(conversa.banco, chegou[0], perdeu)
+    assert conversa.guardado() == _so_guardada()
+
+
+def test_sair_de_fora_vale_so_na_igreja_que_recebeu(conversar) -> None:
+    conversa = conversar()
+    assert conversa.chega("oi", jid=_JID_FORA) == []
+    assert conversa.chega("SAIR", jid=_JID_FORA, instancia="igreja-b") == []
+    with conversa.banco() as sessao:
+        saiu = dict(sessao.execute(select(Pessoa.igreja_id, Pessoa.optout)).all())
+    assert saiu == {uuid.UUID(_PILOTO): False, uuid.UUID(_OUTRA): True}
+
+
+@pytest.mark.parametrize(
+    "texto",
+    [
+        "aceito",
+        "vou sair mais cedo",
+        "quero sair do grupo de jovens",
+        "quero falar com uma pessoa",
+        "quero morrer",
+    ],
+)
+def test_outra_mensagem_de_fora_continua_so_guardada(conversar, texto: str) -> None:
+    conversa = conversar()
+    assert conversa.chega(texto, jid=_JID_FORA) == []
+    assert conversa.guardado() == _so_guardada()
+    assert conversa.recebidas() == [texto]
+    assert conversa.reservas() == 0
+    assert conversa.http == [] and conversa.prompts == []
+
+
+def test_sair_de_numero_com_duas_fichas_vai_para_a_lista_de_erro(conversar) -> None:
+    """Sem saber de quem é, a fila recusa a mensagem inteira: ninguém é marcado."""
+    conversa = conversar()
+    ddd, final = _FORA[2:4], _FORA[4:]
+    with conversa.banco() as sessao:
+        for telefone in (_FORA, f"({ddd}) {final[:5]}-{final[5:]}"):
+            sessao.add(Pessoa(igreja_id=_PILOTO, nome="Repetida", telefone=telefone))
+        sessao.commit()
+    assert conversa.chega("SAIR", jid=_JID_FORA) == []
+    with conversa.banco() as sessao:
+        assert sessao.scalars(select(Pessoa.optout)).all() == [False, False]
+    assert conversa.recebidas() == []
+    (recusada,) = conversa.redis.lists[queue_worker.DEAD_LETTER_QUEUE]
+    assert json.loads(recusada)["failure"]["error_class"] == "AmbiguousPessoaIdentity"
 
 
 @pytest.mark.parametrize("caminho", ["agente", "plano pronto"])

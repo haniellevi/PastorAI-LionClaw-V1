@@ -873,8 +873,7 @@ def test_process_inbound_report_capture_respects_ministerial_privilege_in_langgr
     assert ministerial.handled is True
     assert ministerial.route == ROUTE_REPORT
     assert ministerial.tools_executed == []
-    assert "10 presentes, 2 visitantes, 1 decisões" in (ministerial.response or "")
-    assert "confirmação humana" in (ministerial.response or "")
+    assert "não dá para gravar o relatório" in (ministerial.response or "")
     assert [call["evento"] for call in audit_calls] == ["intake", "report_captured"]
     assert usage_calls == []
 

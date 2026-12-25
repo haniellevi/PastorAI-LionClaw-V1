@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import time
+
 import pytest
 
 from app.domain import consent
@@ -137,6 +139,44 @@ def test_terminal_sair_token_is_an_explicit_optout_without_broadening_phrases() 
     assert consent.is_optout_request("sair...")
     assert not consent.is_optout_request("quero sair da célula")
     assert not consent.is_optout_request("sair das mensagens")
+
+
+@pytest.mark.parametrize("frase", ["não quero mais receber", "não me envie mais"])
+def test_espacos_repetidos_valem_como_um_so(frase: str) -> None:
+    assert consent.is_optout_request(frase.replace(" ", " \t ") + " \n\n .")
+
+
+@pytest.mark.parametrize("quebra", ["\n", "\r\n", " \n\n\t\n "])
+def test_linhas_diferentes_nao_viram_uma_frase_so(quebra: str) -> None:
+    assert not consent.is_optout_request(f"Não{quebra}Quero receber mensagens")
+
+
+@pytest.mark.parametrize(
+    "texto",
+    [
+        "quero sair\nda lista",
+        "pare\nde me enviar\n\nmensagens",
+        "cancelar o\nenvio de\navisos",
+        "remova meu número\nda lista de\ntransmissão",
+        "opt\nout",
+        "não quero mais receber\n\n!",
+        "não quero mais\nreceber\nmensagens",
+        "não desejo receber\nmais\navisos",
+        "não me envie\nmais\nnada",
+        "não me envie mais\n\n",
+        "\n\nSAIR\n\n!",
+    ],
+)
+def test_pedido_em_mais_de_uma_linha_continua_valendo(texto: str) -> None:
+    assert consent.is_optout_request(texto)
+
+
+@pytest.mark.parametrize("espaco", [" ", "\n"])
+@pytest.mark.parametrize("frase", ["não quero mais receber", "não me envie mais"])
+def test_texto_muito_longo_e_lido_rapido(frase: str, espaco: str) -> None:
+    inicio = time.process_time()
+    assert not consent.is_optout_request(frase + espaco * 65_536 + "x")
+    assert time.process_time() - inicio < 2
 
 
 # ---- report parsing (US-24 / delta-041) -----------------------------------

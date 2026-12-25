@@ -1580,6 +1580,74 @@ def _apply_tier_a_terminal_reply(
     return conversation
 
 
+def record_inbound_optout(
+    session: Session,
+    *,
+    igreja_id: uuid.UUID,
+    conversation_id: uuid.UUID,
+    ownership_guard: Callable[[], None] | None = None,
+    reply_provider_message_id: str | None = None,
+) -> AgentTurnResult:
+    """Marca a pessoa que escreveu SAIR; a sessão já está na igreja dela.
+
+    É a mesma gravação para quem está e para quem não está na lista da equipe.
+    Não responde, não reserva resposta e não chama IA. Repetir não grava de novo.
+    """
+    conversation = _lock_tier_a_conversation(
+        session,
+        igreja_id=igreja_id,
+        conversation_id=conversation_id,
+    )
+    if conversation is None:
+        return AgentTurnResult(handled=False, reason="conversation_not_found")
+    # Reload under a short row lock.  A second inbound ``SAIR`` that waited
+    # behind the first sees the persisted flag instead of the stale ORM
+    # identity-map value, so it never writes a second withdrawal record.
+    pessoa = session.execute(
+        select(Pessoa)
+        .where(Pessoa.id == conversation.pessoa_id, Pessoa.igreja_id == igreja_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    ).scalar_one_or_none()
+    if pessoa is None:
+        return AgentTurnResult(handled=False, reason="pessoa_not_found")
+    if ownership_guard is not None:
+        ownership_guard()
+    already_out = pessoa.optout
+    if not already_out:
+        _apply_optout(
+            pessoa, igreja_id, session, get_settings().agent_term_version
+        )
+        log_agent_event(
+            session,
+            igreja_id=igreja_id,
+            evento="optout_inbound_persisted",
+            payload={
+                "conversationId": str(conversation_id),
+                "pessoaId": str(pessoa.id),
+            },
+            conversation_id=conversation_id,
+        )
+    fence_agent_replies_for_handoff(
+        session,
+        igreja_id=igreja_id,
+        conversation_id=conversation_id,
+    )
+    _suppress_tier_a_current_reply(
+        session,
+        conversation=conversation,
+        reply_provider_message_id=reply_provider_message_id,
+    )
+    session.commit()
+    return AgentTurnResult(
+        handled=True,
+        route=ROUTE_OPTOUT,
+        response=None,
+        suppressed=True,
+        reason="optout" if already_out else "optout_aplicado",
+    )
+
+
 def process_inbound_message(
     session: Session,
     *,
@@ -1744,79 +1812,14 @@ def process_inbound_message(
             (tier_a_preflight or defer_onboarding_plan)
             and has_persisted_inbound_anchor
         )
-        locked_conversation = _lock_tier_a_conversation(
+        return record_inbound_optout(
             session,
             igreja_id=igreja_id,
             conversation_id=conv_uuid,
-        )
-        if locked_conversation is None:
-            return AgentTurnResult(handled=False, reason="conversation_not_found")
-        # Reload under a short row lock.  A second inbound ``SAIR`` that waited
-        # behind the first sees the persisted flag instead of the stale ORM
-        # identity-map value, so it never writes a second withdrawal record.
-        locked_pessoa = session.execute(
-            select(Pessoa)
-            .where(Pessoa.id == pessoa.id, Pessoa.igreja_id == igreja_id)
-            .with_for_update()
-            .execution_options(populate_existing=True)
-        ).scalar_one_or_none()
-        if locked_pessoa is None:
-            return AgentTurnResult(handled=False, reason="pessoa_not_found")
-        if locked_pessoa.optout:
-            if tier_a_ownership_guard is not None:
-                tier_a_ownership_guard()
-            fence_agent_replies_for_handoff(
-                session,
-                igreja_id=igreja_id,
-                conversation_id=conv_uuid,
-            )
-            if tier_a_terminal:
-                _suppress_tier_a_current_reply(
-                    session,
-                    conversation=locked_conversation,
-                    reply_provider_message_id=tier_a_reply_provider_message_id,
-                )
-            session.commit()
-            return AgentTurnResult(
-                handled=True,
-                route=ROUTE_OPTOUT,
-                response=None,
-                suppressed=True,
-                reason="optout",
-            )
-        if tier_a_ownership_guard is not None:
-            tier_a_ownership_guard()
-        _apply_optout(
-            locked_pessoa,
-            igreja_id,
-            session,
-            settings.agent_term_version,
-        )
-        log_agent_event(
-            session,
-            igreja_id=igreja_id,
-            evento="optout_inbound_persisted",
-            payload={"conversationId": str(conv_uuid), "pessoaId": str(pessoa.id)},
-            conversation_id=conv_uuid,
-        )
-        fence_agent_replies_for_handoff(
-            session,
-            igreja_id=igreja_id,
-            conversation_id=conv_uuid,
-        )
-        if tier_a_terminal:
-            _suppress_tier_a_current_reply(
-                session,
-                conversation=locked_conversation,
-                reply_provider_message_id=tier_a_reply_provider_message_id,
-            )
-        session.commit()
-        return AgentTurnResult(
-            handled=True,
-            route=ROUTE_OPTOUT,
-            response=None,
-            suppressed=True,
-            reason="optout_aplicado",
+            ownership_guard=tier_a_ownership_guard,
+            reply_provider_message_id=(
+                tier_a_reply_provider_message_id if tier_a_terminal else None
+            ),
         )
 
     # Opt-out (US-32/RNF-06): se o contato pediu para sair, o agente NÃO

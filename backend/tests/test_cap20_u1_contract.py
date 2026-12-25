@@ -52,6 +52,7 @@ def test_pastor_denied_without_proof(monkeypatch, case):
 
 
 ROUTES = {
+    ("GET", "/conhecimento/busca"),
     ("GET", "/conhecimento/documentos"),
     ("GET", "/conhecimento/versoes/{vid}"),
     ("POST", "/conhecimento/documentos"),
@@ -64,13 +65,13 @@ def test_routes_exact_u1():
     assert {(next(iter(r.methods)), r.path) for r in api.router.routes} == ROUTES
 
 
-def test_create_app_serves_the_eight_routes():
+def test_create_app_serves_every_route_once():
     from app.main import create_app
 
     served = [(method, route.path) for route in create_app().routes
               for method in getattr(route, "methods", None) or ()
               if route.path.startswith("/conhecimento")]
-    assert len(served) == 8 and set(served) == ROUTES
+    assert len(served) == len(ROUTES) and set(served) == ROUTES
 
 
 def test_publication_conflict_before_write():

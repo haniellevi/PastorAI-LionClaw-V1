@@ -47,12 +47,22 @@ _CELL_QUESTION_BAIRRO_REQUEST = re.compile(
     r"^(?:tem|existe|existem|ha)\s+(?:uma\s+)?celula(?:s)?\s+"
     r"(?:no|na|em|do|da)\s+(?:bairro\s+)?[a-z0-9].*\?\s*$"
 )
+# "Tem culto domingo" pergunta; "tem culto que marca a gente" só cita. Depois de
+# "tem culto" só pode vir dia ou hora até o fim da pergunta ou da mensagem.
+_CULTO_WHEN = (
+    r"(?:\s+(?:hoje|amanha|segundas?|tercas?|quartas?|quintas?|sextas?|sabados?|domingos?"
+    r"|manha|tarde|noite|dia|semana|mes|feira|proxim[oa]|tod[oa]s?|n?es[st][ea]"
+    r"|ai|aqui|igreja"
+    r"|n?[oa]s?|aos?|d[eoa]|em|\d{1,2}(?::\d{2}|h\d{0,2})?)(?:-feiras?)?)*"
+)
 _HOURS_CULTO_REQUEST = re.compile(
-    r"\b(?:"
-    r"horarios?\s+(?:do|de)?\s*culto"
-    r"|(?:a\s+)?que\s+horas?\s+(?:(?:e|eh|sera|comeca)\s+)?(?:o\s+)?culto"
-    r"|quando\s+(?:e|eh|sera|comeca)\s+(?:o\s+)?culto"
-    r")\b"
+    r"(?<!\bno )(?<!\bnos )\bhorarios?\s+(?:d[eo]s?\s+)?cultos?\b"
+    r"|\bque\s+horas?\s+(?:(?:e|eh|sao|sera|comecam?|tem)\s+)?(?:os?\s+)?cultos?\b"
+    r"|\bquando\s+(?:e|eh|sao|sera|comecam?)\s+(?:os?\s+)?cultos?\b"
+    r"|\b(?:que|quais|qual)\s+dias?\s+(?:e|eh|sao|sera|tem|vai\s+ter)\s+(?:os?\s+)?cultos?\b"
+    r"|\bqua(?:l|is)\s+(?:(?:e|sao)\s+)?(?:os?\s+)?dias?\s+d[eo]s?\s+cultos?\b"
+    rf"|\b(?:tem|vai\s+ter)\s+cultos?{_CULTO_WHEN}\s*\?"
+    rf"|(?:^|[,.!?]\s*)(?:quando\s+)?(?:tem|vai\s+ter)\s+cultos?{_CULTO_WHEN}[\s.!]*$"
 )
 
 _HOURS_MISSING = (

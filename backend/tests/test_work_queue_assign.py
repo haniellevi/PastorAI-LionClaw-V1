@@ -322,7 +322,8 @@ def test_broad_actor_transfers_assumed_item_from_orphaned_holder(
     assert session.commits == 1
 
 
-def test_broad_actor_cannot_silently_overwrite_live_capable_holder(app) -> None:
+@pytest.mark.parametrize("role", ["lider_g12", "lider_consol"])
+def test_leader_cannot_silently_overwrite_live_capable_holder(app, role) -> None:
     item = _item(
         item_status="assumido",
         responsavel_id=_OLD_HOLDER_ID,
@@ -334,7 +335,7 @@ def test_broad_actor_cannot_silently_overwrite_live_capable_holder(app) -> None:
         current_holder=_holder(),
         current_holder_roles=["lider_celula"],
     )
-    client = _client(app, session=session, current_user=_current_user("pastor"))
+    client = _client(app, session=session, current_user=_current_user(role))
 
     response = _assign(client)
 
@@ -343,6 +344,47 @@ def test_broad_actor_cannot_silently_overwrite_live_capable_holder(app) -> None:
     assert item.responsavel_id == uuid.UUID(_OLD_HOLDER_ID)
     assert session.flushes == 0
     assert session.commits == 0
+
+
+@pytest.mark.parametrize("role", ["pastor", "admin"])
+def test_pastor_and_admin_move_an_item_away_from_a_live_holder(app, role) -> None:
+    item = _item(
+        item_status="assumido",
+        responsavel_id=_OLD_HOLDER_ID,
+    )
+    session = AssignSession(
+        item=item,
+        target=_target(),
+        target_roles=["lider_celula"],
+        current_holder=_holder(),
+        current_holder_roles=["lider_celula"],
+    )
+    client = _client(app, session=session, current_user=_current_user(role))
+
+    response = _assign(client)
+
+    assert response.status_code == 200, response.text
+    assert response.json()["responsavelId"] == _TARGET_ID
+    assert item.responsavel_id == uuid.UUID(_TARGET_ID)
+    assert session.commits == 1
+
+
+@pytest.mark.parametrize("texto", [{}, {"mensagem": None}, {"mensagem": "  "}])
+def test_resolving_without_saying_what_was_done_reads_nothing(app, texto) -> None:
+    item = _item()
+    session = AssignSession(item=item)
+    client = _client(app, session=session, current_user=_current_user("pastor"))
+
+    response = client.post(
+        f"/work-queue/{_ITEM_ID}/action",
+        headers=_AUTH,
+        json={"action": "resolve", **texto},
+    )
+
+    assert response.status_code == 422, response.text
+    assert response.json()["detail"] == "Escreva em poucas palavras o que foi feito."
+    assert session.execute_count == 0
+    _assert_no_write(session, item)
 
 
 def test_restricted_assume_cannot_steal_an_assumed_item(app) -> None:

@@ -18,7 +18,7 @@ import re
 import uuid
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, status
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, noload
@@ -320,10 +320,55 @@ def login(
     )
 
 
+def _send_password_reset(
+    email: str, db: Session, clerk: ClerkClient, mailer: BrevoClient
+) -> None:
+    """Look the account up, record the single-use token and e-mail the link."""
+    try:
+        clerk_user_id = clerk.find_user_id_by_email(email)
+    except ClerkAuthError:
+        return
+    if not clerk_user_id:
+        return
+    token, jti, expires_at = clerk.mint_reset_token(clerk_user_id)
+    db.add(
+        PasswordResetToken(
+            jti=uuid.UUID(jti),
+            clerk_user_id=clerk_user_id,
+            expires_at=expires_at,
+        )
+    )
+    db.commit()
+    link = build_frontend_auth_link(
+        get_settings().frontend_url,
+        "redefinir-senha",
+        token,
+    )
+    try:
+        mailer.send_password_reset(to_email=email, reset_link=link)
+    except BrevoError:
+        logger.warning("Password-reset e-mail failed to send")
+
+
+def _password_reset_task(
+    email: str, db: Session, clerk: ClerkClient, mailer: BrevoClient
+) -> None:
+    """Send the reset after the response left; an unexpected error stops here.
+
+    If it went up, the server would close the connection and other requests on it
+    would fail. Only the type is logged: a database message repeats stored values.
+    """
+    try:
+        _send_password_reset(email, db, clerk, mailer)
+    except Exception as exc:  # noqa: BLE001 - nobody is left to receive the error
+        logger.error("Password-reset task failed: %s", type(exc).__name__)
+
+
 @router.post("/forgot-password")
 def forgot_password(
     request: Request,
     payload: ForgotPasswordRequest,
+    background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
     clerk: ClerkClient = Depends(get_clerk_client),
     mailer: BrevoClient = Depends(get_brevo_client),
@@ -332,7 +377,9 @@ def forgot_password(
     """Send a password-reset link if the e-mail exists — always returns 200.
 
     Never reveals whether the e-mail is registered (US-01): the response is the
-    same with or without a matching user. The send is best-effort. Rate-limited
+    same with or without a matching user, and it leaves BEFORE the account is
+    looked up. Otherwise the extra database/e-mail time would give it away, and
+    ``Server-Timing`` even publishes it. The send is best-effort. Rate-limited
     by IP and by account (ALTO-002) — the 429, when it happens, is identical
     regardless of whether the account exists. Records the token's `jti` +
     expiry (SEC-3B/MEDIO-003) so it can be redeemed at most once.
@@ -346,31 +393,7 @@ def forgot_password(
         "forgot-password",
         settings.rate_limit_forgot_password_account_limit,
     )
-    try:
-        clerk_user_id = clerk.find_user_id_by_email(payload.email)
-    except ClerkAuthError:
-        clerk_user_id = None
-
-    if clerk_user_id:
-        token, jti, expires_at = clerk.mint_reset_token(clerk_user_id)
-        db.add(
-            PasswordResetToken(
-                jti=uuid.UUID(jti),
-                clerk_user_id=clerk_user_id,
-                expires_at=expires_at,
-            )
-        )
-        db.commit()
-        link = build_frontend_auth_link(
-            settings.frontend_url,
-            "redefinir-senha",
-            token,
-        )
-        try:
-            mailer.send_password_reset(to_email=payload.email, reset_link=link)
-        except BrevoError:
-            logger.warning("Password-reset e-mail failed to send")
-
+    background_tasks.add_task(_password_reset_task, payload.email, db, clerk, mailer)
     return {"status": "ok"}
 
 
