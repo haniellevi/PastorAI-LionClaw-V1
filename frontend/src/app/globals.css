@@ -8182,6 +8182,19 @@ table.data-table {
   min-height: 52px;
 }
 
+/* Com o "Concluir" são quatro ações na linha: abaixo de 1280px elas descem para
+   baixo do texto, em vez de espremer o título da pendência. */
+@media (max-width: 1279px) {
+  .dh-item {
+    flex-wrap: wrap;
+  }
+  .dh-item-actions {
+    width: 100%;
+    justify-content: flex-start;
+    padding-left: calc(42px + var(--s3));
+  }
+}
+
 @media (max-width: 1100px) {
   .dh-support {
     grid-template-columns: 1fr;
@@ -8206,14 +8219,6 @@ table.data-table {
     grid-column: 1 / -1;
     justify-content: flex-start;
     padding-left: calc(36px + var(--s3));
-  }
-  .dh-item {
-    flex-wrap: wrap;
-  }
-  .dh-item-actions {
-    width: 100%;
-    justify-content: flex-start;
-    padding-left: calc(42px + var(--s3));
   }
 }
 

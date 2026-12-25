@@ -3,6 +3,7 @@ import { act, createElement as h } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { SessionExpiredError } from "@/lib/api";
 import { ApiError, StaleItemError, type WorkItem } from "@/lib/dashboard-api";
 
 const authState = vi.hoisted(() => ({
@@ -22,6 +23,7 @@ const apiMock = vi.hoisted(() => ({
   clearAuthedResponseCache: vi.fn(),
   linkCell: vi.fn(),
   queueAction: vi.fn(),
+  resolveQueueItem: vi.fn(),
   queueFonovisita: vi.fn(),
   sendInternalMessage: vi.fn(),
   fetchEvents: vi.fn(),
@@ -70,6 +72,7 @@ vi.mock("@/lib/dashboard-api", async (importOriginal) => {
     clearAuthedResponseCache: apiMock.clearAuthedResponseCache,
     linkCell: apiMock.linkCell,
     queueAction: apiMock.queueAction,
+    resolveQueueItem: apiMock.resolveQueueItem,
     queueFonovisita: apiMock.queueFonovisita,
     sendInternalMessage: apiMock.sendInternalMessage,
   };
@@ -140,6 +143,13 @@ function buttonWithText(text: string): HTMLButtonElement | undefined {
   return [...container.querySelectorAll("button")].find(
     (button) => button.textContent?.replace(/\s+/g, " ").trim() === text,
   );
+}
+
+function digitar(campo: HTMLTextAreaElement, texto: string) {
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(campo, texto);
+    campo.dispatchEvent(new Event("input", { bubbles: true }));
+  });
 }
 
 beforeEach(() => {
@@ -529,10 +539,7 @@ describe("DashboardScreen — anotação interna da fila", () => {
 
   async function registrar(texto: string) {
     const { dialog, campo } = await abrirAnotacao();
-    act(() => {
-      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(campo, texto);
-      campo.dispatchEvent(new Event("input", { bubbles: true }));
-    });
+    digitar(campo, texto);
     act(() => dialog.querySelector("form")!.requestSubmit());
     await flush();
     return container.querySelector(".ds-toast-region")!;
@@ -573,6 +580,261 @@ describe("DashboardScreen — anotação interna da fila", () => {
       "Não foi possível registrar a anotação.",
     );
     expect(container.querySelector<HTMLTextAreaElement>('[role="dialog"] textarea')?.value).toBe("Ligar na sexta");
+  });
+});
+
+describe("DashboardScreen — concluir pendência", () => {
+  const pendencia = (over: Partial<WorkItem>): WorkItem => ({ ...workItem, ...over });
+
+  function fila(...items: WorkItem[]) {
+    apiMock.fetchWorkQueuePage.mockResolvedValue({ items, page: 1, pageSize: 25, total: items.length });
+  }
+
+  const naFila = () =>
+    [...container.querySelectorAll("[data-q]")].map((linha) => linha.getAttribute("data-q"));
+  const janela = () => container.querySelector<HTMLElement>('[role="dialog"]');
+  const campo = () => janela()!.querySelector("textarea")!;
+  const naJanela = (rotulo: string) =>
+    [...janela()!.querySelectorAll("button")].find((botao) => botao.textContent?.trim() === rotulo);
+
+  async function abrir(item: WorkItem, ...outras: WorkItem[]) {
+    fila(item, ...outras);
+    await renderScreen();
+    act(() =>
+      container.querySelector<HTMLButtonElement>(`[data-q="${item.id}"] [aria-label^="Concluir: "]`)!.click(),
+    );
+    expect(janela(), "a janela de concluir deve abrir").not.toBeNull();
+  }
+
+  async function concluir(texto: string) {
+    digitar(campo(), texto);
+    act(() => janela()!.querySelector("form")!.requestSubmit());
+    await flush();
+  }
+
+  /** A linha sai depois da animação curta. */
+  async function esperarSaida() {
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 260));
+    });
+  }
+
+  it.each([["admin"], ["pastor"]])("%s conclui a pendência de qualquer pessoa", async (papel) => {
+    authState.roles = [papel];
+    fila(
+      pendencia({ id: "livre", responsavelId: null }),
+      pendencia({ id: "minha", responsavelId: "u1", status: "assumido" }),
+      pendencia({ id: "de-outra", responsavelId: "u2", status: "assumido" }),
+    );
+    await renderScreen();
+
+    expect(container.querySelectorAll('[aria-label^="Concluir: "]')).toHaveLength(3);
+  });
+
+  it.each([["lider_g12"], ["lider_consol"], ["lider_celula"]])(
+    "%s conclui só a que está com ele",
+    async (papel) => {
+      authState.roles = [papel];
+      fila(
+        pendencia({ id: "livre", responsavelId: null }),
+        pendencia({ id: "minha", responsavelId: "u1", status: "assumido" }),
+        pendencia({ id: "de-outra", responsavelId: "u2", status: "assumido" }),
+      );
+      await renderScreen();
+
+      const botoes = [...container.querySelectorAll('[aria-label^="Concluir: "]')];
+      expect(botoes.map((botao) => botao.closest("[data-q]")?.getAttribute("data-q"))).toEqual(["minha"]);
+    },
+  );
+
+  it("pergunta o que foi feito e diz quem vê o texto", async () => {
+    await abrir(pendencia({}));
+
+    expect(document.getElementById(janela()!.getAttribute("aria-labelledby")!)?.textContent).toBe("Concluir pendência");
+    expect(janela()!.textContent).toContain(workItem.titulo);
+    expect(campo().labels?.[0]?.textContent).toBe("O que foi feito?");
+    expect(campo().required).toBe(true);
+    expect(campo().maxLength).toBe(500);
+    const ajuda = document.getElementById(campo().getAttribute("aria-describedby")!)?.textContent;
+    expect(ajuda).toContain("Fica anotado na conversa da pessoa, só para a equipe. Nada é enviado a ela.");
+    expect(document.activeElement).toBe(campo());
+  });
+
+  it("não grava texto vazio", async () => {
+    await abrir(pendencia({}));
+    expect(naJanela("Concluir")!.disabled).toBe(true);
+
+    await concluir("   ");
+
+    expect(apiMock.resolveQueueItem).not.toHaveBeenCalled();
+    expect(janela()).not.toBeNull();
+  });
+
+  it("sem pessoa na pendência, não promete anotação na conversa", async () => {
+    apiMock.resolveQueueItem.mockResolvedValue({ status: "resolvido", itemId: "q1", responsavelId: null });
+    await abrir(pendencia({ pessoaId: null }));
+
+    expect(janela()!.textContent).toContain("Fica guardado na pendência, só para a equipe.");
+    expect(janela()!.textContent).not.toContain("conversa");
+
+    await concluir("Relatório recebido em papel.");
+    expect(container.querySelector(".ds-toast-region")?.textContent).toContain("Pendência concluída.");
+    expect(container.querySelector(".ds-toast-region")?.textContent).not.toContain("conversa");
+  });
+
+  it.each([
+    ["conectar_celula", "Concluir não vincula a pessoa à célula."],
+    ["fonovisita", "A etapa da fonovisita se confirma em Consolidar."],
+  ])("em %s, avisa o que concluir não faz", async (tipo, aviso) => {
+    await abrir(pendencia({ tipo }));
+
+    expect(janela()!.querySelector(".ds-banner--warning")?.textContent).toContain(aviso);
+  });
+
+  it.each(["visitante", "atendimento", "relatorio"])("em %s, não há aviso a dar", async (tipo) => {
+    await abrir(pendencia({ tipo }));
+
+    expect(janela()!.querySelector(".ds-banner")).toBeNull();
+  });
+
+  it("grava, tira da lista, baixa o número e devolve o foco à fila", async () => {
+    apiMock.resolveQueueItem.mockResolvedValue({ status: "resolvido", itemId: "q1", responsavelId: null });
+    await abrir(pendencia({}), pendencia({ id: "q2", titulo: "Outra pendência" }));
+    expect(container.querySelector(".dh-queue-count")?.textContent).toBe("2");
+
+    await concluir("  Liguei e ela vem no domingo.  ");
+
+    expect(apiMock.resolveQueueItem).toHaveBeenCalledExactlyOnceWith("tok-1", "q1", "Liguei e ela vem no domingo.");
+    expect(janela()).toBeNull();
+    expect(container.querySelector('.ds-toast-region [role="status"]')?.textContent).toContain(
+      "Pendência concluída. O texto ficou anotado na conversa e nada foi enviado.",
+    );
+    expect(document.activeElement).toBe(container.querySelector("#dashboard-queue-title"));
+
+    await esperarSaida();
+    expect(naFila()).toEqual(["q2"]);
+    expect(container.querySelector(".dh-queue-count")?.textContent).toBe("1");
+  });
+
+  it("leva junto só o aviso de atraso que nasceu dela", async () => {
+    apiMock.resolveQueueItem.mockResolvedValue({ status: "resolvido", itemId: "q1", responsavelId: null });
+    const aviso = { tipo: "atendimento", titulo: `Escalonamento SLA: ${workItem.titulo}` };
+    await abrir(
+      pendencia({}),
+      pendencia({ ...aviso, id: "aviso-dela", contexto: "SLA visitante sem resposta do líder (work_queue:q1)" }),
+      pendencia({ ...aviso, id: "aviso-de-outra", contexto: "SLA visitante sem resposta do líder (work_queue:q9)" }),
+    );
+
+    await concluir("Conversamos na igreja.");
+    await esperarSaida();
+
+    expect(naFila()).toEqual(["aviso-de-outra"]);
+    expect(container.querySelector(".dh-queue-count")?.textContent).toBe("1");
+  });
+
+  it("em conectar_celula, leva também o aviso da consolidação da mesma pessoa", async () => {
+    apiMock.resolveQueueItem.mockResolvedValue({ status: "resolvido", itemId: "q1", responsavelId: null });
+    const aviso = {
+      tipo: "atendimento",
+      titulo: "Escalonamento SLA: Consolidação aguardando conexão",
+      contexto: "SLA conexao sem resposta do líder (consolidacao:c1)",
+    };
+    await abrir(
+      pendencia({ tipo: "conectar_celula" }),
+      pendencia({ ...aviso, id: "mesma-pessoa" }),
+      pendencia({ ...aviso, id: "outra-pessoa", pessoaId: "p2" }),
+    );
+
+    await concluir("Ela já participa de uma célula.");
+    await esperarSaida();
+
+    expect(naFila()).toEqual(["outra-pessoa"]);
+  });
+
+  it.each([
+    [403, "Só quem está com a pendência, o pastor ou o administrador pode concluir. Assuma primeiro."],
+    [409, "Outra alteração estava em andamento. Tente de novo."],
+    [422, "Escreva em poucas palavras o que foi feito."],
+  ])("recusa %i: explica na janela e guarda o que a pessoa escreveu", async (status, motivo) => {
+    apiMock.resolveQueueItem.mockRejectedValue(new ApiError(status, motivo));
+    await abrir(pendencia({}));
+
+    await concluir("Liguei e ela vem no domingo.");
+
+    expect(janela()!.querySelector('[role="alert"]')?.textContent).toContain(motivo);
+    expect(campo().value).toBe("Liguei e ela vem no domingo.");
+    expect(document.activeElement).toBe(campo());
+    expect(naJanela("Concluir")!.disabled).toBe(false);
+    expect(naFila()).toEqual(["q1"]);
+  });
+
+  it("some com a recusa antiga ao tentar de novo", async () => {
+    apiMock.resolveQueueItem.mockRejectedValueOnce(new ApiError(409, "Tente de novo."));
+    await abrir(pendencia({}));
+    await concluir("Liguei para ela.");
+    const segunda = deferred<{ status: string }>();
+    apiMock.resolveQueueItem.mockReturnValue(segunda.promise);
+
+    act(() => janela()!.querySelector("form")!.requestSubmit());
+
+    expect(janela()!.querySelector('[role="alert"]')).toBeNull();
+    segunda.resolve({ status: "resolvido" });
+    await flush();
+    expect(janela()).toBeNull();
+  });
+
+  it("não fecha no meio da gravação, para não perder o texto", async () => {
+    const gravacao = deferred<{ status: string }>();
+    apiMock.resolveQueueItem.mockReturnValue(gravacao.promise);
+    await abrir(pendencia({}));
+    await concluir("Liguei para ela.");
+
+    act(() => janela()!.querySelector<HTMLButtonElement>(".ds-dialog-close")!.click());
+    act(() => {
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    expect(janela()).not.toBeNull();
+
+    gravacao.reject(new ApiError(403, "Você não pode resolver itens deste tipo"));
+    await flush();
+    expect(campo().value).toBe("Liguei para ela.");
+  });
+
+  it.each([
+    [
+      "outra pessoa já concluiu",
+      new StaleItemError("Item já foi assumido ou resolvido por outro usuário", "resolvido", "u2"),
+      "Esta pendência já estava concluída",
+    ],
+    // O líder de célula só alcança as pendências dele: a que passou para outra pessoa vira 404.
+    ["a pendência passou para outra pessoa", new ApiError(404, "Item não encontrado"), "Esta pendência não está mais na sua lista"],
+  ])("se %s, tira da lista e deixa o texto para copiar", async (_, recusa, frase) => {
+    apiMock.resolveQueueItem.mockRejectedValue(recusa);
+    await abrir(pendencia({}), pendencia({ id: "q2", titulo: "Outra pendência" }));
+
+    await concluir("Liguei e ela vem no domingo.");
+
+    expect(naFila()).toEqual(["q2"]);
+    expect(container.querySelector(".dh-queue-count")?.textContent).toBe("1");
+    expect(janela()!.querySelector('[role="alert"]')?.textContent).toContain(frase);
+    // Nada foi gravado: a janela não pode seguir dizendo que o texto fica anotado.
+    expect(janela()!.textContent).not.toContain("Fica anotado");
+    expect(campo().value).toBe("Liguei e ela vem no domingo.");
+    expect(naJanela("Concluir")).toBeUndefined();
+
+    act(() => naJanela("Fechar")!.click());
+    expect(janela()).toBeNull();
+    expect(document.activeElement).toBe(container.querySelector("#dashboard-queue-title"));
+  });
+
+  it("sessão vencida leva ao login, sem recusa na janela", async () => {
+    apiMock.resolveQueueItem.mockRejectedValue(new SessionExpiredError());
+    await abrir(pendencia({}));
+
+    await concluir("Liguei para ela.");
+
+    expect(authState.expireSession).toHaveBeenCalledOnce();
+    expect(janela()!.querySelector('[role="alert"]')).toBeNull();
   });
 });
 

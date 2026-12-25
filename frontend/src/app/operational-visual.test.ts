@@ -238,7 +238,7 @@ describe("Farol de Hoje — hierarquia visual sem rail persistente", () => {
   it("reorganiza o farol e as ações antes de comprimir a fila no tablet", () => {
     const dashboardResponsiveStart = globals.indexOf(".dh-team-workload .dh-person-row");
     const tabletStart = globals.indexOf(
-      "@media (max-width: 1100px)",
+      "@media (max-width: 1279px)",
       dashboardResponsiveStart,
     );
     const mobileStart = globals.indexOf("@media (max-width: 860px)", tabletStart);

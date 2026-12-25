@@ -1,8 +1,8 @@
 /**
  * work-queue-item — item da fila pastoral (estados pending/resolving/resolved).
  * Renderiza por tipo (visitante/atendimento/relatorio/conectar_celula/fonovisita)
- * com ações diretas: assumir, atribuir, anotação interna, conectar à célula e
- * (re)agendar fonovisita. As ações são delegadas ao painel via callbacks.
+ * com ações diretas: assumir, atribuir, concluir, anotação interna, conectar à
+ * célula e (re)agendar fonovisita. As ações são delegadas ao painel via callbacks.
  *
  * Gate 7 (Diamante Lapidado): linha contínua (não card) com avatar circular do
  * tipo, prazo com ícone+texto (nunca só cor), ação PRINCIPAL do tipo como
@@ -14,8 +14,8 @@
  *                                remove a pendência atual);
  *  - atendimento/relatorio    → principal: Assumir;
  *  - Assumir segue presente em todos os tipos; Anotação só aparece quando a
- *    capacidade por item veio confirmada pelo servidor; Atribuir depende da
- *    capacidade explícita recebida do painel.
+ *    capacidade por item veio confirmada pelo servidor; Atribuir e Concluir
+ *    dependem da capacidade explícita recebida do painel.
  */
 import { DsButton } from "@/components/ds/Button";
 import { Icon, type IconKey } from "@/lib/icons";
@@ -45,6 +45,8 @@ export interface WorkQueueItemProps {
   canLinkCell: boolean;
   /** Capacidade de atribuir itens da fila, já resolvida pelo painel. */
   canAssignQueue: boolean;
+  /** Pode concluir este item, já resolvido pelo painel (responsável, pastor ou administrador). */
+  canResolve: boolean;
   /** Desabilita ações enquanto uma requisição do item está em curso. */
   busy?: boolean;
   /** Marca a saída animada (resolved) antes da remoção da lista. */
@@ -56,6 +58,7 @@ export interface WorkQueueItemProps {
   onMessage: (item: WorkItem) => void;
   onLinkCell: (item: WorkItem) => void;
   onFonovisita: (item: WorkItem) => void;
+  onResolve: (item: WorkItem) => void;
 }
 
 export function WorkQueueItem({
@@ -65,6 +68,7 @@ export function WorkQueueItem({
   responsibleName,
   canLinkCell,
   canAssignQueue,
+  canResolve,
   busy = false,
   resolving = false,
   conflict = null,
@@ -73,6 +77,7 @@ export function WorkQueueItem({
   onMessage,
   onLinkCell,
   onFonovisita,
+  onResolve,
 }: WorkQueueItemProps) {
   const visual = TYPE_VISUAL[item.tipo] ?? DEFAULT_VISUAL;
   const isLinkCellItem =
@@ -151,6 +156,18 @@ export function WorkQueueItem({
             onClick={() => onAssume(item)}
           >
             {assumido ? "Assumido" : "Assumir"}
+          </DsButton>
+        ) : null}
+
+        {canResolve ? (
+          <DsButton
+            variant="secondary"
+            disabled={busy}
+            aria-busy={busy || undefined}
+            aria-label={`Concluir: ${item.titulo}`}
+            onClick={() => onResolve(item)}
+          >
+            Concluir
           </DsButton>
         ) : null}
 

@@ -17,6 +17,8 @@ export interface DashboardResponsibilities {
   hasWorkQueue: boolean;
   canAssignQueue: boolean;
   canLinkCell: boolean;
+  /** Conclui e troca o responsável mesmo quando a pendência está com outra pessoa. */
+  managesQueue: boolean;
   showOverview: boolean;
   showTeamWorkload: boolean;
   queueTitle: string;
@@ -149,6 +151,7 @@ export function resolveDashboardResponsibilities(
   const roles = new Set(inputRoles);
   const fullQueue = hasAny(roles, FULL_QUEUE_ROLES);
   const cellQueue = roles.has("lider_celula");
+  const managesChurch = roles.has("admin") || roles.has("pastor");
   const queueScope: DashboardQueueScope = fullQueue
     ? "igreja"
     : cellQueue
@@ -174,7 +177,8 @@ export function resolveDashboardResponsibilities(
     queueScope,
     hasWorkQueue: queueScope !== null,
     canAssignQueue: fullQueue,
-    canLinkCell: roles.has("admin") || roles.has("pastor"),
+    canLinkCell: managesChurch,
+    managesQueue: managesChurch,
     showOverview: queueScope !== null,
     showTeamWorkload: fullQueue,
     queueTitle: copy.title,

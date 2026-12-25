@@ -17,25 +17,11 @@ import { DsField } from "@/components/ds/Field";
 import type { Contact, OffboardingPreflight, OffboardingPreflightItem } from "@/lib/contacts-api";
 import { Icon } from "@/lib/icons";
 
-// O servidor só manda o título da pendência da fila; o da célula era gravado sem acento até 14/10/2026.
-const PENDENCIA_DE_CELULA = /^Conectar nova decis[ãa]o a uma c[ée]lula$/;
-const PENDENCIA_SEM_BOTAO = /^(Fonovisita|Escalonamento SLA)\b/;
-
-/**
- * Nestas pendências, "resolver ou reatribuir" não funciona: diz o que de fato fecha.
- * As que nasceram da consolidação vêm em `automaticos` quando o servidor já as encerra
- * ao arquivar. Aqui chega o que barra: a fonovisita avulsa, o escalonamento de outra
- * origem e, em servidor anterior a isso, todas elas.
- */
+/** O servidor diz "resolva ou reatribua" para a pendência da fila; aqui, onde e com qual botão. */
 function acaoRecomendada(item: OffboardingPreflightItem): string | null {
-  const titulo = item.tipo === "fila_trabalho_aberta" ? item.recurso_nome ?? "" : "";
-  if (PENDENCIA_DE_CELULA.test(titulo)) {
-    return "Esta pendência fecha pelo botão “Vincular célula”, no cadastro da pessoa. Se ela já está em uma célula, o botão não aparece: remova-a da célula, use o botão e depois remova de novo.";
-  }
-  if (PENDENCIA_SEM_BOTAO.test(titulo)) {
-    return "Ainda não há botão no painel que feche esta pendência. Para arquivar, fale com o suporte.";
-  }
-  return item.acao_recomendada;
+  return item.tipo === "fila_trabalho_aberta"
+    ? "Para fechar esta pendência, abra o Painel de Hoje e use o botão “Concluir”."
+    : item.acao_recomendada;
 }
 
 function PreflightItems({ items }: { items: OffboardingPreflightItem[] }) {

@@ -6,7 +6,7 @@
  *  - fonovisita → principal "Fonovisita" (semântica intacta — mesmo callback);
  *  - atendimento/relatorio → principal "Assumir";
  *  - Assumir presente em todos os tipos; Anotação somente quando autorizada;
- *    Atribuir quando permitido;
+ *    Atribuir e Concluir quando permitidos;
  *  - assumido → "Assumido" desabilitado; busy → tudo desabilitado.
  *
  * Sem JSX (createElement): o tsconfig do Next usa jsx:"preserve".
@@ -46,6 +46,7 @@ const callbacks = {
   onMessage: noop,
   onLinkCell: noop,
   onFonovisita: noop,
+  onResolve: noop,
 };
 
 let container: HTMLDivElement;
@@ -60,6 +61,7 @@ function render(item: WorkItem, extra: Record<string, unknown> = {}) {
         responsibleName: null,
         canLinkCell: true,
         canAssignQueue: true,
+        canResolve: false,
         ...callbacks,
         ...extra,
       }),
@@ -160,11 +162,32 @@ describe("WorkQueueItem — ação principal por tipo (Gate 7)", () => {
   });
 
   it("busy: todas as ações desabilitadas", () => {
-    render(baseItem({ tipo: "visitante" }), { busy: true });
+    render(baseItem({ tipo: "visitante" }), { busy: true, canResolve: true });
     for (const [, meta] of buttons()) expect(meta.disabled).toBe(true);
     for (const button of container.querySelectorAll("button")) {
       expect(button.getAttribute("aria-busy")).toBe("true");
     }
+  });
+
+  it.each([
+    ["visitante", "Conectar à célula"],
+    ["conectar_celula", "Conectar à célula"],
+    ["fonovisita", "Fonovisita"],
+    ["atendimento", "Assumir"],
+    ["relatorio", "Assumir"],
+  ])("%s: quem pode concluir vê 'Concluir' logo depois de '%s'", (tipo, principal) => {
+    const onResolve = vi.fn();
+    const item = baseItem({ tipo, titulo: "Cuidar de Ana Souza" });
+    render(item, { canResolve: true, onResolve });
+
+    expect([...buttons().keys()].slice(0, 2)).toEqual([principal, "Concluir"]);
+    expect(buttons().get("Concluir")!.primary).toBe(false);
+    const concluir = buttonWithText("Concluir")!;
+    expect(concluir.closest("details")).toBeNull();
+    expect(concluir.getAttribute("aria-label")).toBe("Concluir: Cuidar de Ana Souza");
+
+    act(() => concluir.click());
+    expect(onResolve).toHaveBeenCalledExactlyOnceWith(item);
   });
 
   it("expõe a linha como item e dá contexto às ações repetidas", () => {
