@@ -272,9 +272,9 @@ class ReqSession:
         pass
 
     def refresh(self, obj, **_kwargs) -> None:
-        # Aceita with_for_update=... (SEC-4B: approve() trava a linha antes de
-        # revalidar). Sem Postgres real não há lock — o objeto já está "vivo".
-        pass
+        # Simula o carimbo atribuído pelo banco na criação. A trava é testada em PostgreSQL.
+        if isinstance(obj, CelulaSolicitacao) and obj.created_at is None:
+            obj.created_at = dt.datetime(2026, 3, 1, tzinfo=dt.UTC)
 
     def commit(self) -> None:
         self.committed = True
@@ -427,6 +427,8 @@ def test_create_request_born_aguardando_with_event(app) -> None:
     assert body["celula_id"] == _CELL
     assert body["tipo"] == "alterar_dia"
     assert body["status"] == "aguardando"
+    assert body["updated_at"] == body["created_at"]
+    assert body["updated_at"] is not None
     assert body["payload_proposto"] == {"dia_reuniao": "sexta"}
     assert session.committed is True
     # Não altera o dado real (a célula permanece com o dia original).
@@ -782,6 +784,49 @@ def test_reject_sets_rejeitada(app) -> None:
     assert resp.json()["status"] == "rejeitada"
     assert resp.json()["observacao_central"] == "Fora do padrão"
     assert any(e.acao == "rejeitada" for e in session.eventos)
+
+
+def test_reject_checks_version_from_central_screen(app) -> None:
+    solic = make_solicitacao()
+    solic.updated_at = dt.datetime(2026, 12, 26, 12, tzinfo=dt.UTC)
+    session = _central_session(solicitacoes=[solic])
+    client = _wire(app, session=session)
+    path = f"/cell-requests/{_SOLIC}/reject"
+    data = {"observacao_central": "Fora do padrão"}
+    stale = client.post(
+        path, headers=_AUTH, json={**data, "expected_updated_at": "2026-12-26T11:00:00Z"}
+    )
+    assert stale.status_code == 409, stale.text
+    assert "Recarregue" in stale.json()["detail"]
+    assert solic.status == "aguardando"
+
+    current = client.post(
+        path, headers=_AUTH, json={**data, "expected_updated_at": "2026-12-26T09:00:00-03:00"}
+    )
+    assert current.status_code == 200, current.text
+
+
+def test_legacy_request_uses_initial_version_for_all_decisions(app, monkeypatch) -> None:
+    from app.services import cell_requests_service
+
+    for action in ("approve", "reject", "request-adjustment"):
+        solic = make_solicitacao()
+        monkeypatch.setattr(cell_requests_service, "_now", lambda created_at=solic.created_at: created_at)
+        session = _central_session(solicitacoes=[solic])
+        client = _wire(app, session=session)
+        path = f"/cell-requests/{_SOLIC}"
+        detail = client.get(path, headers=_AUTH).json()
+        row = client.get("/cell-requests", headers=_AUTH).json()["items"][0]
+        assert detail["updated_at"] == row["updated_at"] == detail["created_at"]
+        assert solic.updated_at is None
+        assert not session.committed
+
+        data = {"expected_updated_at": detail["updated_at"]}
+        if action != "approve":
+            data["observacao_central"] = "Observação de teste"
+        result = client.post(f"{path}/{action}", headers=_AUTH, json=data)
+        assert result.status_code == 200, result.text
+        assert solic.updated_at == solic.created_at + dt.timedelta(microseconds=1)
 
 
 def test_request_adjustment_sets_ajuste(app) -> None:
@@ -1290,3 +1335,36 @@ def test_list_multiplicacoes_pendentes_e_registradas(app) -> None:
     assert len(body["registradas"]) == 1
     assert body["registradas"][0]["celula_id"] == _CELL
     assert body["registradas"][0]["celula_nova_id"] == _DEST_CELL
+
+
+def test_resubmit_updates_motivo_and_records_both_versions(app) -> None:
+    solic = make_solicitacao(status="ajuste_solicitado")
+    solic.motivo = "Motivo original"
+    session = _leader_session(solicitacoes=[solic])
+    resp = _wire(app, session=session).put(
+        f"/cell-requests/{_SOLIC}/resubmit",
+        headers=_AUTH,
+        json={"payload_proposto": {"dia_reuniao": "sabado"}, "motivo": " Novo motivo "},
+    )
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["motivo"] == "Novo motivo"
+    [event] = [event for event in session.eventos if event.acao == "reenviada"]
+    assert event.payload_snapshot["motivo_anterior"] == "Motivo original"
+    assert event.payload_snapshot["motivo"] == "Novo motivo"
+
+
+def test_leader_sees_who_rejected_multiplication_and_why(app) -> None:
+    solic = make_solicitacao(
+        tipo="multiplicacao",
+        status="rejeitada",
+        payload_proposto={"novo_lider_id": _MEMBER},
+        observacao_central="Confirme a disponibilidade da pessoa.",
+    )
+    client = _wire(app, session=_leader_session(solicitacoes=[solic]))
+    for path in ("/cell-requests", f"/cell-requests/{_SOLIC}"):
+        response = client.get(path, headers=_AUTH)
+        assert response.status_code == 200, response.text
+        body = response.json()
+        shown = body.get("items", [body])[0]["observacao_central"]
+        assert shown.startswith("A Central recusou a solicitação.")
+        assert shown.endswith(solic.observacao_central)

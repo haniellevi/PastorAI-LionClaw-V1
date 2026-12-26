@@ -375,3 +375,19 @@ def test_cross_transition_cancel_vs_approve_no_orphan_effect(
         # cancel venceu: approve foi barrado ANTES de aplicar — SEM escrita órfã.
         assert dia == "quinta"
         assert (aprovadas, canceladas) == (0, 1)
+
+
+@pytest.mark.parametrize("decide", [_call_approve, _call_reject, _call_request_adjustment])
+def test_central_decision_cannot_use_snapshot_before_resubmit(transitions_engine, decide):
+    factory = _factory(transitions_engine)
+    _seed(factory, "ajuste_solicitado")
+    with factory() as central, factory() as leader:
+        stale = central.get(CelulaSolicitacao, _SOL)
+        _call_resubmit(leader, leader.get(CelulaSolicitacao, _SOL))
+
+        with pytest.raises(HTTPException) as conflict:
+            decide(central, stale)
+        assert conflict.value.status_code == 409
+        assert "recarregue" in conflict.value.detail.lower()
+
+    assert _status(factory) == "aguardando"

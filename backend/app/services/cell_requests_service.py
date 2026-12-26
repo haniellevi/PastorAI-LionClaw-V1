@@ -65,6 +65,16 @@ def _now() -> dt.datetime:
     return dt.datetime.now(dt.timezone.utc)
 
 
+def request_version(solicitacao: CelulaSolicitacao) -> dt.datetime:
+    """A criação é a primeira versão, inclusive para pedidos gravados antes do contrato."""
+    return solicitacao.updated_at or solicitacao.created_at
+
+
+def _next_version(solicitacao: CelulaSolicitacao) -> dt.datetime:
+    # Mesmo no mesmo microssegundo ou após ajuste do relógio, a revisão é distinta.
+    return max(_now(), request_version(solicitacao) + dt.timedelta(microseconds=1))
+
+
 # ---------------------------------------------------------------------------
 # Auditoria append-only
 # ---------------------------------------------------------------------------
@@ -275,6 +285,24 @@ def _apply_payload(
 # ---------------------------------------------------------------------------
 # Transições de estado (cada uma commita ou rollbacka uma única vez)
 # ---------------------------------------------------------------------------
+def _lock_for_decision(
+    db: Session,
+    solicitacao: CelulaSolicitacao,
+    expected_updated_at: dt.datetime | None,
+) -> None:
+    observed_updated_at = request_version(solicitacao)
+    db.refresh(solicitacao, with_for_update=True)
+    current = request_version(solicitacao)
+    if (solicitacao.status in OPEN_STATUSES and current != observed_updated_at) or (
+        expected_updated_at is not None and current != expected_updated_at
+    ):
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="A solicitação mudou. Recarregue os dados antes de decidir.",
+        )
+
+
 def approve(
     db: Session,
     *,
@@ -283,6 +311,7 @@ def approve(
     actor_pessoa_id: uuid.UUID | None,
     approver_app_user_id: uuid.UUID | None,
     idempotency_key: str | None,
+    expected_updated_at: dt.datetime | None = None,
 ) -> CelulaSolicitacao:
     """Aprova a solicitação e aplica o payload em transação única + auditoria.
 
@@ -304,7 +333,7 @@ def approve(
 
     # Trava pessimista + releitura autoritativa da linha na transação corrente
     # (fecha o TOCTOU check→apply). O lock é mantido até o commit/rollback abaixo.
-    db.refresh(solicitacao, with_for_update=True)
+    _lock_for_decision(db, solicitacao, expected_updated_at)
 
     if solicitacao.status == STATUS_APROVADA:
         if status_antes == STATUS_APROVADA:
@@ -388,7 +417,7 @@ def approve(
         solicitacao.status = STATUS_APROVADA
         solicitacao.decidido_por = actor_pessoa_id
         solicitacao.decidido_em = _now()
-        solicitacao.updated_at = _now()
+        solicitacao.updated_at = _next_version(solicitacao)
         _append_event(
             db,
             solicitacao=solicitacao,
@@ -414,6 +443,7 @@ def reject(
     solicitacao: CelulaSolicitacao,
     actor_pessoa_id: uuid.UUID | None,
     observacao_central: str,
+    expected_updated_at: dt.datetime | None = None,
 ) -> CelulaSolicitacao:
     """Rejeita a solicitação (não altera dado real). `observacao_central` obrigatória.
 
@@ -423,7 +453,7 @@ def reject(
     com o estado obsoleto e duplicam a auditoria / sobrescrevem a decisão do outro
     (lost update). A 2ª a chegar espera o lock, relê o estado já decidido e cai no 409.
     """
-    db.refresh(solicitacao, with_for_update=True)
+    _lock_for_decision(db, solicitacao, expected_updated_at)
     if solicitacao.status not in OPEN_STATUSES:
         db.rollback()
         raise HTTPException(
@@ -436,7 +466,7 @@ def reject(
         solicitacao.observacao_central = observacao_central
         solicitacao.decidido_por = actor_pessoa_id
         solicitacao.decidido_em = _now()
-        solicitacao.updated_at = _now()
+        solicitacao.updated_at = _next_version(solicitacao)
         _append_event(
             db,
             solicitacao=solicitacao,
@@ -460,6 +490,7 @@ def request_adjustment(
     solicitacao: CelulaSolicitacao,
     actor_pessoa_id: uuid.UUID | None,
     observacao_central: str,
+    expected_updated_at: dt.datetime | None = None,
 ) -> CelulaSolicitacao:
     """Devolve ao líder em `ajuste_solicitado` (não altera dado real).
 
@@ -467,7 +498,7 @@ def request_adjustment(
     ``reject``). Fecha a corrida com approve/reject/cancel sobre a MESMA linha
     `aguardando` — a 2ª transição relê o estado já decidido e recebe 409.
     """
-    db.refresh(solicitacao, with_for_update=True)
+    _lock_for_decision(db, solicitacao, expected_updated_at)
     if solicitacao.status != STATUS_AGUARDANDO:
         db.rollback()
         raise HTTPException(
@@ -480,7 +511,7 @@ def request_adjustment(
         solicitacao.observacao_central = observacao_central
         solicitacao.decidido_por = actor_pessoa_id
         solicitacao.decidido_em = _now()
-        solicitacao.updated_at = _now()
+        solicitacao.updated_at = _next_version(solicitacao)
         _append_event(
             db,
             solicitacao=solicitacao,
@@ -504,6 +535,7 @@ def resubmit(
     solicitacao: CelulaSolicitacao,
     actor_pessoa_id: uuid.UUID | None,
     new_payload: dict,
+    new_motivo: str | None = None,
 ) -> CelulaSolicitacao:
     """Líder autor edita o payload e reenvia (só em `ajuste_solicitado`).
 
@@ -525,9 +557,15 @@ def resubmit(
         raise
     try:
         de = solicitacao.status
+        snapshot = new_payload
+        if new_motivo is not None:
+            motivo = new_motivo.strip() or None
+            if motivo != solicitacao.motivo:
+                snapshot = {**new_payload, "motivo_anterior": solicitacao.motivo, "motivo": motivo}
+                solicitacao.motivo = motivo
         solicitacao.payload_proposto = new_payload
         solicitacao.status = STATUS_AGUARDANDO
-        solicitacao.updated_at = _now()
+        solicitacao.updated_at = _next_version(solicitacao)
         _append_event(
             db,
             solicitacao=solicitacao,
@@ -535,7 +573,7 @@ def resubmit(
             autor_id=actor_pessoa_id,
             de_status=de,
             para_status=STATUS_AGUARDANDO,
-            payload_snapshot=new_payload,
+            payload_snapshot=snapshot,
         )
         db.flush()
         db.commit()
@@ -567,7 +605,7 @@ def cancel(
     try:
         de = solicitacao.status
         solicitacao.status = STATUS_CANCELADA
-        solicitacao.updated_at = _now()
+        solicitacao.updated_at = _next_version(solicitacao)
         _append_event(
             db,
             solicitacao=solicitacao,
