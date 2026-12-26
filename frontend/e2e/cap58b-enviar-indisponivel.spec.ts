@@ -13,7 +13,7 @@ import { API_URL, APP_URL, armBrowserSafety, expectCleanBrowser, loginThroughUi,
 type Mode = "publicado404" | "contratoFuturo200";
 interface Fixture {
   mode: Mode;
-  leader: boolean;
+  role: "admin" | "pastor" | "lider_celula";
   holdPessoas: Promise<void> | null;
   enviar: Array<{ method: string; path: string; status: number }>;
   contactLookups: number;
@@ -37,8 +37,8 @@ async function fulfill(route: Route, status: number, data: unknown) {
   await route.fulfill({ status, headers: cors, contentType: "application/json", body: JSON.stringify(data) });
 }
 
-async function fixtures(page: Page, mode: Mode, leader = false): Promise<Fixture> {
-  const fixture: Fixture = { mode, leader, holdPessoas: null, enviar: [], contactLookups: 0, writes: [] };
+async function fixtures(page: Page, mode: Mode, role: Fixture["role"] = "admin"): Promise<Fixture> {
+  const fixture: Fixture = { mode, role, holdPessoas: null, enviar: [], contactLookups: 0, writes: [] };
   await page.route(`${API_URL}/**`, async (route) => {
     const request = route.request();
     const url = new URL(request.url());
@@ -49,11 +49,12 @@ async function fixtures(page: Page, mode: Mode, leader = false): Promise<Fixture
       return;
     }
     if (method !== "GET") fixture.writes.push({ method, path });
-    if (path === "/auth/me" && fixture.leader) {
-      await fulfill(route, 200, { appUserId: "00000000-0000-4000-8000-000000000001", churchId: "00000000-0000-4000-8000-000000000002", email: "admin.e2e@example.test", nome: "Líder de exemplo", chatNome: "Líder", roles: ["lider_celula"], isOwner: false, igrejaNome: "Igreja Laboratório", igrejaLogoUrl: null } satisfies MeResult);
+    if (path === "/auth/me" && fixture.role !== "admin") {
+      const label = fixture.role === "pastor" ? "Pastor de exemplo" : "Líder de exemplo";
+      await fulfill(route, 200, { appUserId: "00000000-0000-4000-8000-000000000001", churchId: "00000000-0000-4000-8000-000000000002", email: "admin.e2e@example.test", nome: label, chatNome: label, roles: [fixture.role], isOwner: false, igrejaNome: "Igreja Laboratório", igrejaLogoUrl: null } satisfies MeResult);
       return;
     }
-    if (method === "GET" && path === "/roles/permissions") { await fulfill(route, 200, { matriz: { lider_celula: ["dashboard", "minha-celula", "enviar"] } }); return; }
+    if (method === "GET" && path === "/roles/permissions") { await fulfill(route, 200, { matriz: { pastor: ["dashboard", "central-celula", "minha-celula", "enviar"], lider_celula: ["dashboard", "minha-celula", "enviar"] } }); return; }
     if (path.startsWith("/enviar/")) {
       const collection = method === "GET" && (path === "/enviar/pessoas" || path === "/enviar/historico");
       if (collection && path === "/enviar/pessoas" && fixture.holdPessoas) await fixture.holdPessoas;
@@ -96,30 +97,45 @@ const menorVao = (grupo: Locator) => grupo.evaluate((el) => {
 
 test.beforeEach(async ({ request }) => resetHarness(request));
 
-for (const leader of [false, true]) {
-  test(`pedidos de abrir célula e de nomear líder escondidos: Enviar diz o que já funciona (${leader ? "líder de célula" : "coordenação"})`, async ({ page }) => {
-    test.skip(!HIDDEN_FEATURES.pedidoAbrirCelula || !HIDDEN_FEATURES.pedidoNomearLider, "Um dos pedidos voltou ao painel.");
+for (const role of ["admin", "pastor", "lider_celula"] as const) {
+  test(`panorama e pedidos escondidos: Enviar não pede rotas indisponíveis, não trava em Verificando e mantém atalhos (${role})`, async ({ page }) => {
+    test.skip(!HIDDEN_FEATURES.panoramaEnviar || !HIDDEN_FEATURES.pedidoAbrirCelula || !HIDDEN_FEATURES.pedidoNomearLider, "Uma das partes escondidas de Enviar voltou ao painel.");
     const safety = await armBrowserSafety(page);
     await loginThroughUi(page);
-    const fixture = await fixtures(page, "publicado404", leader);
+    const fixture = await fixtures(page, "publicado404", role);
     const before = fixture.contactLookups;
+    const isLeader = role === "lider_celula";
     for (const width of [390, 1280]) {
       await page.setViewportSize({ width, height: 900 });
       await page.goto("/#enviar");
       await page.reload();
-      await expect(panorama(page).getByRole("status")).toContainText("indisponível nesta versão do servidor");
-      await expect(panorama(page).getByText("A decisão sobre liderança fica na ficha da pessoa, com o administrador.", { exact: true })).toBeVisible();
-      // Os pedidos já feitos e a multiplicação continuam à mostra; o que saiu não deixa atalho nem busca.
+      await expect(page.getByRole("heading", { name: "Enviar", exact: true, level: 1 })).toBeVisible();
+      await expect(panorama(page)).toHaveCount(0);
+      await expect(page.locator(".ops-v2")).not.toContainText("indisponível nesta versão do servidor");
+      await expect(page.locator(".ops-v2")).not.toContainText("Verificando");
+      const nav = page.getByRole("navigation", { name: "Ações de Enviar", exact: true });
+      await expect(nav.getByRole("link", { name: "Solicitar multiplicação em Minha Célula", exact: true })).toBeVisible();
+      await expect(nav.getByRole("link", { name: /^Iniciar/ })).toHaveCount(0);
+      if (isLeader) {
+        await expect(nav.getByRole("link", { name: "Decidir na Central de Célula", exact: true })).toHaveCount(0);
+        await expect(aptidao(page)).toHaveCount(0);
+      } else {
+        await expect(nav.getByRole("link", { name: "Decidir na Central de Célula", exact: true })).toBeVisible();
+        expect(await menorVao(nav)).toBeGreaterThanOrEqual(8);
+        await expect(aptidao(page)).toContainText(role === "admin"
+          ? "A avaliação de aptidão já funciona no cadastro da pessoa, em Admin, Pessoas."
+          : "Procure a administração da igreja para a avaliação de aptidão.");
+        await expect(page.getByText("Nova célula sintética", { exact: true })).toBeVisible();
+      }
       await expect(page.getByRole("region", { name: "Meus pedidos", exact: true })).toBeVisible();
       await expect(page.getByRole("region", { name: "Nomeações", exact: true })).toHaveCount(0);
-      await expect(panorama(page).getByRole("link", { name: /^Iniciar/ })).toHaveCount(0);
-      if (!leader) await expect(page.getByText("Nova célula sintética", { exact: true })).toBeVisible();
       const axe = await new AxeBuilder({ page }).include(".ops-v2").analyze();
       expect(axe.violations).toEqual([]);
     }
+    expect(fixture.enviar).toEqual([]);
     expect(fixture.contactLookups).toBe(before);
     expect(fixture.writes).toEqual([]);
-    expectOnly404s(safety, fixture);
+    expectCleanBrowser(safety);
   });
 }
 
@@ -220,7 +236,7 @@ test("líder de célula com backend publicado (404): panorama indisponível, sem
   const safety = await armBrowserSafety(page);
   await showHiddenFeatures(page);
   await loginThroughUi(page);
-  const fixture = await fixtures(page, "publicado404", true);
+  const fixture = await fixtures(page, "publicado404", "lider_celula");
   await page.goto("/#enviar");
   await expect(panorama(page).getByRole("status")).toHaveText("Leitura de pessoas do Enviar indisponível nesta versão do servidor. Isso não significa que não haja pessoas aptas ou pendentes.");
   await expect(aptidao(page)).toHaveCount(0);

@@ -35,6 +35,7 @@ import { useAuth } from "@/lib/auth-context";
 import { ApiError } from "@/lib/dashboard-api";
 import { isHidden } from "@/lib/hidden-features";
 import { Icon } from "@/lib/icons";
+import { canSee } from "@/lib/permissions";
 import {
   getMultiplicacoesList,
   type MultiplicacaoPendente,
@@ -63,8 +64,11 @@ export function EnviarScreen() {
   const [requestsReload, setRequestsReload] = useState(0);
   const [requestNotice, setRequestNotice] = useState("");
   const canRequest = canEvaluate || (user?.roles.includes("lider_celula") ?? false);
+  const canOpenPeople = user ? canSee("contatos", user.roles) : false;
   const showAbertura = !isHidden("pedidoAbrirCelula");
   const showNomeacao = !isHidden("pedidoNomearLider");
+  const showPanorama = !isHidden("panoramaEnviar");
+  const pedidosAtalho = [showNomeacao ? "nomeação" : "", showAbertura ? "abertura" : ""].filter(Boolean).join(" ou ");
   const [candidate, setCandidate] = useState<ContactLookup | null>(null);
   const loadCandidates = useCallback((q: string, page: number, signal: AbortSignal) =>
     fetchContactLookupPage(token!, { q, page, pageSize: 25, signal }), [token]);
@@ -129,15 +133,36 @@ export function EnviarScreen() {
         <span>
           A multiplicação é <strong>solicitada</strong> pelo líder em{" "}
           <em>Minha Célula</em> e <strong>decidida</strong> pela Central em{" "}
-          <em>Central de Célula</em>. Aqui você acompanha o panorama.
+          <em>Central de Célula</em>.{showPanorama ? " Aqui você acompanha o panorama." : null}
         </span>
       </div>
 
-      {canRequest && token ? <EnviarPanorama token={token} onExpired={expireSession} canDecide={canEvaluate} reloadToken={requestsReload} onDisponibilidade={onDisponibilidade} /> : null}
+      {canRequest && token ? (
+        showPanorama ? (
+          <EnviarPanorama token={token} onExpired={expireSession} canDecide={canEvaluate} reloadToken={requestsReload} onDisponibilidade={onDisponibilidade} />
+        ) : (
+          <section className="card card-pad" aria-label="Atalhos de Enviar">
+            <nav aria-label="Ações de Enviar" className="actions">
+              {pedidosAtalho ? (
+                <a href="#enviar" onClick={event => { event.preventDefault(); const target = document.getElementById("enviar-pedidos"); target?.scrollIntoView({ block: "start" }); target?.focus({ preventScroll: true }); }}>
+                  Iniciar {pedidosAtalho}
+                </a>
+              ) : null}
+              <a href="#minha-celula">Solicitar multiplicação em Minha Célula</a>
+              {canEvaluate ? <a href="#central-celula">Decidir na Central de Célula</a> : null}
+            </nav>
+          </section>
+        )
+      ) : null}
 
       {canEvaluate && token ? <section className="card card-pad" aria-label="Avaliar aptidão">
         <h3>Aptidão à liderança</h3>
-        {capacidade === "verificando" ? <p role="status">Verificando disponibilidade da avaliação…</p>
+        {!showPanorama ? (
+          canOpenPeople
+            ? <p>A avaliação de aptidão já funciona no cadastro da pessoa, em <em>Admin</em>, <em>Pessoas</em>.</p>
+            : <p>Procure a administração da igreja para a avaliação de aptidão.</p>
+        )
+          : capacidade === "verificando" ? <p role="status">Verificando disponibilidade da avaliação…</p>
           : capacidade === "erro" ? <p role="status">Não foi possível verificar a disponibilidade da avaliação agora. Use Atualizar.</p>
           : capacidade === "indisponivel" ? <p role="status">A lista de pessoas para avaliar ainda não aparece aqui. A avaliação fica no cadastro da pessoa: em <em>Admin</em>, toque em <em>Pessoas</em>, depois no nome, e procure <em>Avaliação de aptidão à liderança</em>. Só o administrador abre essa tela.</p>
           : <>

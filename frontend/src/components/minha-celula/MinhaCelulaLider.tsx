@@ -26,15 +26,12 @@ import { ApiError } from "@/lib/dashboard-api";
 import { isHidden } from "@/lib/hidden-features";
 import {
   getMyLedCells,
-  getNextMeeting,
   getCellMembers,
   listReunioes,
   fetchCellDetail,
   type CellMember,
   type Reuniao,
 } from "@/lib/cells-api";
-import { listRequests } from "@/lib/cell-requests-api";
-import { listNotices } from "@/lib/cell-notices-api";
 import { listMaterials, type Material } from "@/lib/cell-materials-api";
 import type { LeaderMeetingOut } from "@/lib/cell-meetings-api";
 
@@ -120,32 +117,14 @@ export function MinhaCelulaLider() {
     [expireSession],
   );
 
-  /** Resolve o `celula_id` do líder. Fonte AUTORITATIVA = célula que ele LIDERA
-   *  (celulas.lider_id); as demais são só fallback e derivam de MEMBRESIA, que
-   *  para um líder que também é membro da célula do seu líder resolveria a célula
-   *  errada. */
-  const resolveCell = useCallback(async (): Promise<{
-    id: string;
-    nome: string | null;
-  } | null> => {
-    const led = await getMyLedCells(token!);
-    if (led[0]?.id) return { id: led[0].id, nome: led[0].nome };
-    const next = await getNextMeeting(token!);
-    if (next.meeting?.celula_id) return { id: next.meeting.celula_id, nome: null };
-    const reqs = await listRequests(token!);
-    if (reqs.items[0]?.celula_id) return { id: reqs.items[0].celula_id, nome: null };
-    const notices = await listNotices(token!);
-    const withCell = notices.items.find((n) => n.celula_id);
-    return withCell?.celula_id ? { id: withCell.celula_id, nome: null } : null;
-  }, [token]);
-
   const load = useCallback(
     async (mode: "initial" | "retry") => {
       if (!token) return;
       if (mode === "initial") setLoading(true);
       setError(null);
       try {
-        const resolved = await resolveCell();
+        // A próxima reunião pode pertencer a uma célula em que a pessoa é membro.
+        const [resolved] = await getMyLedCells(token);
         if (!resolved) {
           setCellId(null);
           setLoaded(true);
@@ -175,7 +154,7 @@ export function MinhaCelulaLider() {
         setLoading(false);
       }
     },
-    [token, resolveCell, handleSessionError],
+    [token, handleSessionError],
   );
 
   useEffect(() => {
@@ -287,8 +266,7 @@ export function MinhaCelulaLider() {
               <Icon name="team" className="scaffold-ic" />
               <h2>Nenhuma célula vinculada</h2>
               <p>
-                Você ainda não tem uma célula sob sua liderança com dados carregáveis.
-                Assim que a Central vincular ou houver uma reunião, o painel aparece aqui.
+                Você ainda não lidera uma célula. Se a Central vincular uma célula à sua liderança, os dados e formulários aparecerão aqui.
               </p>
             </div>
           </div>

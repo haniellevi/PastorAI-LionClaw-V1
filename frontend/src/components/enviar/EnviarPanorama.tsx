@@ -17,6 +17,7 @@ export function EnviarPanorama({ token, onExpired, canDecide, reloadToken = 0, o
   token: string; onExpired: () => void; canDecide: boolean; reloadToken?: number;
   onDisponibilidade?: (colecao: EnviarColecaoNome, estado: EnviarDisponibilidade) => void;
 }) {
+  const hidden = isHidden('panoramaEnviar');
   const [view, setView] = useState<View>('pendentes');
   const [search, setSearch] = useState('');
   const [q, setQ] = useState('');
@@ -30,6 +31,7 @@ export function EnviarPanorama({ token, onExpired, canDecide, reloadToken = 0, o
   const signal = useRef(onDisponibilidade);
   useEffect(() => { signal.current = onDisponibilidade; }, [onDisponibilidade]);
   useEffect(() => {
+    if (hidden) return;
     let active = true;
     const colecao: EnviarColecaoNome = view === 'historico' ? 'historico' : 'pessoas';
     setLoading(true); setError(''); setData(null); setUnavailable(false);
@@ -45,7 +47,8 @@ export function EnviarPanorama({ token, onExpired, canDecide, reloadToken = 0, o
       signal.current?.(colecao, 'erro');
     }).finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
-  }, [token, q, page, view, reload, reloadToken, onExpired]);
+  }, [hidden, token, q, page, view, reload, reloadToken, onExpired]);
+  if (hidden) return null;
   // O atalho cita só os pedidos à mostra e some quando os dois estão escondidos.
   const pedidos = [isHidden('pedidoNomearLider') ? '' : 'nomeação', isHidden('pedidoAbrirCelula') ? '' : 'abertura'].filter(Boolean).join(' ou ');
   return <section className="card card-pad" aria-label="Pessoas e histórico de Enviar">

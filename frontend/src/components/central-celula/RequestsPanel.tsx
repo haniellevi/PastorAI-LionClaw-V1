@@ -17,7 +17,7 @@ import { DsEmptyState } from "@/components/ds/EmptyState";
 import { Icon } from "@/lib/icons";
 import { ApiError } from "@/lib/dashboard-api";
 import { citedPeople, requestTypeLabel } from "@/lib/cell-request-view";
-import { listRequests, type CellRequest } from "@/lib/cell-requests-api";
+import { getRequest, listRequests, type CellRequest } from "@/lib/cell-requests-api";
 import { formatPublishedAt } from "@/components/minha-celula/format";
 import { RequestDecisionPanel, RequestStatusPill } from "./RequestDecisionPanel";
 import type { FlashToast } from "./types";
@@ -47,8 +47,10 @@ export function RequestsPanel({
   token,
   onToast,
   onChanged,
+  initialRequestId,
 }: {
   token: string;
+  initialRequestId?: string | null;
   onToast: FlashToast;
   /** Notifica a casca para recarregar os badges do dashboard após uma decisão. */
   onChanged?: () => void;
@@ -57,17 +59,43 @@ export function RequestsPanel({
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [loaded, setLoaded] = useState(false);
+  const [targetNotice, setTargetNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(
-    async (mode: "initial" | "reload") => {
+    async (mode: "initial" | "reload", requestId?: string | null) => {
       if (mode === "initial") setLoading(true);
       setError(null);
+      setTargetNotice(null);
+      let target: CellRequest | null = null;
+      if (requestId) {
+        try {
+          const request = await getRequest(token, requestId);
+          if (request.id === requestId && request.status === "aguardando") {
+            target = request;
+          } else {
+            setTargetNotice("Esta solicitação não está mais aguardando decisão.");
+          }
+        } catch (err) {
+          setTargetNotice(err instanceof ApiError && err.status === 404
+            ? "Esta solicitação não está mais disponível."
+            : "Não foi possível abrir a solicitação escolhida.");
+        }
+      }
       try {
         const pages = await Promise.all(OPEN_STATUSES.map((status) => listRequests(token, status)));
         const open = pages.flatMap((page) => page.items);
+        if (target) {
+          const index = open.findIndex((item) => item.id === requestId);
+          if (index === -1) open.unshift(target);
+          else if (open[index]?.status !== "aguardando") {
+            target = null;
+            setTargetNotice("Esta solicitação não está mais aguardando decisão.");
+          }
+        }
         setItems(open);
-        setSelectedId((prev) => (prev && open.some((i) => i.id === prev) ? prev : null));
+        const targetId = target?.id ?? null;
+        setSelectedId((prev) => requestId ? targetId : (prev && open.some((i) => i.id === prev) ? prev : null));
         setLoaded(true);
       } catch (err) {
         setError(err instanceof ApiError ? err.message : "Não foi possível carregar as solicitações.");
@@ -79,8 +107,8 @@ export function RequestsPanel({
   );
 
   useEffect(() => {
-    void load("initial");
-  }, [load]);
+    void load("initial", initialRequestId);
+  }, [load, initialRequestId]);
 
   const handleDecided = useCallback(
     (updated: CellRequest) => {
@@ -92,6 +120,11 @@ export function RequestsPanel({
     },
     [load, onChanged],
   );
+
+  function handleReconciled(updated: CellRequest) {
+    setItems((current) => current.map((item) => item.id === updated.id ? updated : item));
+    onChanged?.();
+  }
 
   const selected = items.find((i) => i.id === selectedId) ?? null;
   const waiting = items.filter((i) => i.status === "aguardando");
@@ -134,11 +167,13 @@ export function RequestsPanel({
           {waiting.length ? <span className="count">· {waiting.length}</span> : null}
         </div>
 
+        {targetNotice ? <DsBanner kind="degraded">{targetNotice}</DsBanner> : null}
+
         {error ? (
           <DsBanner
             kind="error"
             action={
-              <DsButton variant="secondary" onClick={() => void load("initial")} disabled={loading}>
+              <DsButton variant="secondary" onClick={() => void load("initial", initialRequestId)} disabled={loading}>
                 Tentar novamente
               </DsButton>
             }
@@ -175,10 +210,12 @@ export function RequestsPanel({
 
       {selected ? (
         <RequestDecisionPanel
-          key={`${selected.id}:${selected.versao_proposta ?? 1}`}
+          key={selected.id}
           token={token}
           request={selected}
+          focusOnOpen={selected.id === initialRequestId}
           onDecided={handleDecided}
+          onReconciled={handleReconciled}
           onToast={onToast}
           onClose={() => setSelectedId(null)}
         />

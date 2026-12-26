@@ -1,9 +1,11 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { anuladaEm, atribuirResponsabilidade, consultarCapacidades, encerrarResponsabilidade, hojeSaoPaulo, listarResponsabilidades, retificarResponsabilidade, vigencia, type Responsabilidade } from './responsabilidades-api';
+import { anuladaEm, atribuirResponsabilidade, consultarCapacidades, encerrarResponsabilidade, hojeSaoPaulo, listarResponsabilidades, retificarResponsabilidade, SETORES, vigencia, type Responsabilidade } from './responsabilidades-api';
 import { canSee } from './permissions';
-const transport = vi.hoisted(() => vi.fn());
-vi.mock('./dashboard-api', async original => ({ ...await original<object>(), authedFetch: transport }));
-afterEach(() => vi.clearAllMocks());
+const mocks = vi.hoisted(() => ({ transport: vi.fn(), escondidas: new Set<string>(['universidadeVida', 'capacitacaoDestino']) }));
+const transport = mocks.transport;
+vi.mock('./dashboard-api', async original => ({ ...await original<object>(), authedFetch: mocks.transport }));
+vi.mock('./hidden-features', () => ({ isHidden: (parte: string) => mocks.escondidas.has(parte) }));
+afterEach(() => { vi.clearAllMocks(); mocks.escondidas = new Set(['universidadeVida', 'capacitacaoDestino']); });
 it('envia filtro/paginação e mutações autenticadas sem excluir histórico', async () => {
  transport.mockResolvedValue(new Response('[]', { status: 200 }));
  await listarResponsabilidades('fake', { setor: 'agenda', offset: 25 });
@@ -62,4 +64,19 @@ it('linha anulada não é vigente; backend anterior sem os campos mantém o cont
  const anulada = { ...legado, anulada_em: '2026-12-04T02:30:00Z', anulada_por: 'u1', anulacao_motivo: 'Lançamento na Pessoa errada' } as Responsabilidade;
  expect(vigencia(anulada, '2026-10-21')).toBe('Anulada');
  expect(anuladaEm(anulada)).toBe('03/12/2026');
+});
+
+it('esconde Universidade da Vida e Capacitação Destino da lista de setores enquanto ocultas e preserva rótulo histórico', () => {
+ expect(Object.keys(SETORES)).toEqual(['atendimento', 'consolidacao', 'central_celulas', 'agenda', 'conhecimento_oficial']);
+ expect(Object.values(SETORES)).not.toContain('Universidade da Vida');
+ expect(Object.values(SETORES)).not.toContain('Capacitação Destino');
+ // Registros antigos continuam com rótulo legível.
+ expect(SETORES.universidade_vida).toBe('Universidade da Vida');
+ expect(SETORES.capacitacao_destino).toBe('Capacitação Destino');
+
+ // Volta sozinho conforme cada chave é liberada.
+ mocks.escondidas.delete('universidadeVida');
+ expect(Object.keys(SETORES)).toEqual(['atendimento', 'consolidacao', 'central_celulas', 'universidade_vida', 'agenda', 'conhecimento_oficial']);
+ mocks.escondidas.delete('capacitacaoDestino');
+ expect(Object.keys(SETORES)).toEqual(['atendimento', 'consolidacao', 'central_celulas', 'universidade_vida', 'capacitacao_destino', 'agenda', 'conhecimento_oficial']);
 });

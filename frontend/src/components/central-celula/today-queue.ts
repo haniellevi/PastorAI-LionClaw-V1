@@ -18,6 +18,7 @@ export interface TodayItem {
   meta: string;
   action: string;
   goTo: CentralTab;
+  requestId?: string;
   sortAt: number;
 }
 
@@ -83,6 +84,7 @@ export function buildTodayQueue(input: {
       meta: request.created_at ?? "Aguardando decisão",
       action: "Decidir",
       goTo: "requests",
+      requestId: request.id,
       sortAt: stamp(request.created_at),
     });
   }
@@ -95,6 +97,7 @@ export function buildTodayQueue(input: {
       meta: multiplication.created_at ?? "Aguardando decisão",
       action: "Decidir",
       goTo: "requests",
+      requestId: multiplication.id,
       sortAt: stamp(multiplication.created_at),
     });
   }

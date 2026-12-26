@@ -237,7 +237,7 @@ export function EquipeScreen() {
           ? { kind: "ok", text: `Convite enviado para ${dest}.` }
           : {
               kind: "err",
-              text: "Acesso criado, mas o e-mail de convite não saiu (e-mail não configurado no servidor). Configure o envio e reenvie.",
+              text: "Acesso criado, mas o envio do e-mail não foi confirmado. Por enquanto, o envio é restrito a endereços liberados. Confira se a pessoa recebeu o convite e, se precisar, reenvie por aqui.",
             },
       );
       resetInvite();
@@ -332,7 +332,7 @@ export function EquipeScreen() {
             ? { kind: "ok", text: `Convite reenviado para ${m.email}.` }
             : {
                 kind: "err",
-                text: "Não foi possível enviar o e-mail (verifique a configuração de e-mail).",
+                text: "O acesso continua criado, mas o envio do e-mail não foi confirmado. Por enquanto, o envio é restrito a endereços liberados. Confira se a pessoa recebeu o convite e, se precisar, reenvie por aqui.",
               },
         );
       } catch (err) {

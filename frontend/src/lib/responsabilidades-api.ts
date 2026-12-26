@@ -1,11 +1,35 @@
 import { ApiError, authedFetch, readDetail } from './dashboard-api';
+import { isHidden, type HiddenFeature } from './hidden-features';
 
-export const SETORES = {
+const TODOS_SETORES = {
   atendimento: 'Atendimento', consolidacao: 'Consolidação', central_celulas: 'Central de Células',
   universidade_vida: 'Universidade da Vida', capacitacao_destino: 'Capacitação Destino',
   agenda: 'Agenda', conhecimento_oficial: 'Conhecimento oficial',
 } as const;
-export type Setor = keyof typeof SETORES;
+export type Setor = keyof typeof TODOS_SETORES;
+
+const SETOR_ESCONDIDO: Partial<Record<Setor, HiddenFeature>> = {
+  universidade_vida: 'universidadeVida',
+  capacitacao_destino: 'capacitacaoDestino',
+};
+
+function setorEscondido(key: string): boolean {
+  const feature = SETOR_ESCONDIDO[key as Setor];
+  return feature !== undefined && isHidden(feature);
+}
+
+/** Setores visíveis para escolha; os escondidos somem da listagem, mas mantêm o rótulo para registros antigos. */
+export const SETORES: Readonly<typeof TODOS_SETORES> = new Proxy(TODOS_SETORES, {
+  ownKeys(target) {
+    return Reflect.ownKeys(target).filter(
+      key => typeof key !== 'string' || !setorEscondido(key),
+    );
+  },
+  getOwnPropertyDescriptor(target, prop) {
+    if (typeof prop === 'string' && setorEscondido(prop)) return undefined;
+    return Reflect.getOwnPropertyDescriptor(target, prop);
+  },
+});
 export interface Responsabilidade {
   id: string; pessoa_id: string; setor: Setor; inicio: string; fim: string | null;
   encerrada_em: string | null;

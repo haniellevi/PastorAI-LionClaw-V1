@@ -258,7 +258,8 @@ describe("ChurchPage governança", () => {
 });
 
 describe("ChurchPage administradores", () => {
-  const NAO_SAIU = "Acesso criado, mas o e-mail de convite não saiu (e-mail não configurado no servidor). Configure o envio e reenvie.";
+  const NAO_SAIU = "Acesso criado, mas o envio do e-mail não foi confirmado. Por enquanto, o envio é restrito a endereços liberados. Confira se a pessoa recebeu o convite e, se precisar, reenvie por aqui.";
+  const REENVIO_NAO_SAIU = "O acesso continua criado, mas o envio do e-mail não foi confirmado. Por enquanto, o envio é restrito a endereços liberados. Confira se a pessoa recebeu o convite e, se precisar, reenvie por aqui.";
 
   async function abrirAdministradores() {
     api.fetchIgrejaConsentGovernance.mockResolvedValue({ ...ENABLED_GOVERNANCE, enabled: false });
@@ -280,17 +281,21 @@ describe("ChurchPage administradores", () => {
     });
   }
 
-  async function convidar() {
+  async function convidar(email = "novo.admin@example.invalid") {
     digitar("ad-nome", "Novo Admin");
-    digitar("ad-email", "novo.admin@example.test");
+    digitar("ad-email", email);
     await act(async () => findButton("Convidar")!.click());
   }
 
-  it("convite sem e-mail enviado não diz que enviou", async () => {
+  it.each([
+    ["endereço não liberado", "restrito@example.invalid"],
+    ["endereço liberado com demora", "demora@example.invalid"],
+    ["endereço liberado com resposta inesperada", "resposta@example.invalid"],
+  ])("confirma o acesso sem supor o envio para %s", async (_caso, email) => {
     api.addIgrejaAdmin.mockResolvedValue({ id: "adm-2", emailEnviado: false });
     await abrirAdministradores();
-    await convidar();
-    expect(api.addIgrejaAdmin).toHaveBeenCalledWith("tok", "igreja-1", { nome: "Novo Admin", email: "novo.admin@example.test" });
+    await convidar(email);
+    expect(api.addIgrejaAdmin).toHaveBeenCalledExactlyOnceWith("tok", "igreja-1", { nome: "Novo Admin", email });
     expect(container.querySelector('[role="alert"]')?.textContent).toBe(NAO_SAIU);
     expect(container.textContent).not.toContain("Convite enviado.");
     // O acesso foi criado: a lista recarrega e o formulário fica limpo para não convidar duas vezes.
@@ -310,7 +315,7 @@ describe("ChurchPage administradores", () => {
     api.resendAdminInvite.mockResolvedValueOnce({ emailEnviado: false }).mockResolvedValueOnce({ emailEnviado: true });
     await abrirAdministradores();
     await act(async () => findButton("Reenviar")!.click());
-    expect(container.querySelector('[role="alert"]')?.textContent).toContain("Não foi possível enviar o e-mail");
+    expect(container.querySelector('[role="alert"]')?.textContent).toBe(REENVIO_NAO_SAIU);
     expect(container.textContent).not.toContain("Convite reenviado.");
     await act(async () => findButton("Reenviar")!.click());
     expect(container.textContent).toContain("Convite reenviado.");

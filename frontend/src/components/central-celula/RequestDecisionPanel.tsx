@@ -9,8 +9,9 @@
  *     antes de enviar; 422 do servidor vira mensagem no campo).
  * Cada ação recarrega a fila via onDecided. Copy pt-BR (E17).
  */
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
+import { DsBanner } from "@/components/ds/Banner";
 import { DsButton } from "@/components/ds/Button";
 import { DsField } from "@/components/ds/Field";
 import { DsIconButton } from "@/components/ds/IconButton";
@@ -20,6 +21,7 @@ import { ApiError } from "@/lib/dashboard-api";
 import { proposalRows, requestTypeLabel } from "@/lib/cell-request-view";
 import {
   approveRequest,
+  getRequest,
   rejectRequest,
   requestAdjustment,
   type CellRequest,
@@ -44,18 +46,32 @@ type Mode = null | "reject" | "adjust";
 
 export function RequestDecisionPanel({
   token,
-  request,
+  request: initialRequest,
   onDecided,
+  onReconciled,
   onToast,
   onClose,
+  focusOnOpen = false,
 }: {
   token: string;
   request: CellRequest;
   onDecided: (updated: CellRequest) => void;
+  onReconciled?: (updated: CellRequest) => void;
   onToast: FlashToast;
   /** Fechar o detalhe (útil no mobile empilhado). */
   onClose?: () => void;
+  focusOnOpen?: boolean;
 }) {
+  const detailRef = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (focusOnOpen) detailRef.current?.focus();
+  }, [focusOnOpen]);
+  const inFlight = useRef(false);
+  const [snapshot, setSnapshot] = useState<CellRequest | null>(null);
+  const [needsCheck, setNeedsCheck] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
+  const request = snapshot ?? initialRequest;
+  const canDecide = request.status === "aguardando" || request.status === "ajuste_solicitado";
   const [confirmed, setConfirmed] = useState(false);
   const [mode, setMode] = useState<Mode>(null);
   const [observacao, setObservacao] = useState("");
@@ -69,8 +85,42 @@ export function RequestDecisionPanel({
   const isMultiplicacao = request.tipo === "multiplicacao";
   const proposal = proposalRows(request);
 
+  async function reconcile() {
+    setNeedsCheck(true);
+    setConfirmed(false);
+    setNotice("Conferindo a situação da solicitação…");
+    try {
+      const current = await getRequest(token, request.id);
+      if (current.id !== request.id) throw new Error();
+      setSnapshot(current);
+      onReconciled?.(current);
+      if (current.status !== "aguardando" && mode === "adjust") setMode(null);
+      setNeedsCheck(false);
+      setNotice(current.status === "aguardando" || current.status === "ajuste_solicitado"
+        ? "Situação atualizada. Revise a solicitação antes de decidir novamente."
+        : "A situação atual foi confirmada. Esta solicitação não aceita outra decisão.");
+    } catch {
+      setNotice("Não foi possível confirmar a situação. Confira novamente antes de decidir.");
+    }
+  }
+
+  async function retryRead() {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    try {
+      await reconcile();
+    } finally {
+      inFlight.current = false;
+    }
+  }
+
+  function requiresRead(err: unknown) {
+    return !(err instanceof ApiError) || [0, 408, 409].includes(err.status) || err.status >= 500;
+  }
+
   async function approve() {
-    if (busy || (isNomeacao && !confirmed)) return;
+    if (inFlight.current || needsCheck || request.status !== "aguardando" || (isNomeacao && !confirmed)) return;
+    inFlight.current = true;
     setBusy("approve");
     setFieldError(null);
     try {
@@ -81,23 +131,23 @@ export function RequestDecisionPanel({
       onToast({ kind: "ok", text: "Solicitação aprovada." });
       onDecided(updated);
     } catch (err) {
-      onToast({
-        kind: "err",
-        text: err instanceof ApiError ? err.message : "Não foi possível aprovar a solicitação.",
-      });
+      if (requiresRead(err)) await reconcile();
+      else onToast({ kind: "err", text: err instanceof ApiError ? err.message : "Não foi possível aprovar a solicitação." });
     } finally {
+      inFlight.current = false;
       setBusy(null);
     }
   }
 
   async function submitObservacao() {
-    if (busy) return;
+    if (inFlight.current || needsCheck || !canDecide || !mode || (mode === "adjust" && request.status !== "aguardando")) return;
     const text = observacao.trim();
     if (!text) {
       setFieldError("Escreva uma observação para o líder.");
       return;
     }
     const action = mode === "reject" ? "reject" : "adjust";
+    inFlight.current = true;
     setBusy(action);
     setFieldError(null);
     try {
@@ -116,10 +166,13 @@ export function RequestDecisionPanel({
       // 422 (observação ausente/ inválida) vira mensagem no campo.
       if (err instanceof ApiError && err.status === 422) {
         setFieldError(message);
+      } else if (requiresRead(err)) {
+        await reconcile();
       } else {
         onToast({ kind: "err", text: message });
       }
     } finally {
+      inFlight.current = false;
       setBusy(null);
     }
   }
@@ -127,13 +180,13 @@ export function RequestDecisionPanel({
   const anyBusy = busy !== null;
 
   return (
-    <section className="card" aria-label="Decisão da solicitação">
+    <section ref={detailRef} tabIndex={focusOnOpen ? -1 : undefined} className="card" aria-label="Decisão da solicitação">
       <div className="panel-title">
         <Icon name="document" /> {requestTypeLabel(request.tipo)}
         <div className="right">
           <RequestStatusPill status={request.status} />
           {onClose ? (
-            <DsIconButton label="Fechar detalhe" onClick={onClose} className="cc-req-close">
+            <DsIconButton label="Fechar detalhe" disabled={anyBusy} onClick={onClose} className="cc-req-close">
               <Icon name="close" />
             </DsIconButton>
           ) : null}
@@ -141,6 +194,13 @@ export function RequestDecisionPanel({
       </div>
 
       <div className="section-body">
+        {notice ? (
+          <DsBanner kind="degraded" action={needsCheck && !anyBusy ? (
+            <DsButton variant="secondary" onClick={() => void retryRead()}>Conferir situação</DsButton>
+          ) : undefined}>
+            {notice}
+          </DsBanner>
+        ) : null}
         {request.created_at ? (
           <div className="req-time" style={{ color: "var(--muted)", fontSize: 12 }}>
             Recebida em {formatPublishedAt(request.created_at)}
@@ -203,11 +263,11 @@ export function RequestDecisionPanel({
           </p>
         ) : null}
 
-        {isNomeacao && request.status === "aguardando" ? <label>
+        {isNomeacao && !needsCheck && request.status === "aguardando" ? <label>
           <input type="checkbox" checked={confirmed} onChange={e => setConfirmed(e.target.checked)} disabled={anyBusy} />
           {isAbertura ? "Confirmo que aprovar cria a célula e nomeia o líder imediatamente." : "Confirmo que aprovar executa imediatamente a troca de líder desta célula."}
         </label> : null}
-        {mode ? (
+        {canDecide && !needsCheck ? (mode ? (
           <div style={{ marginTop: "var(--s3)" }}>
             <DsField
               label={`${mode === "reject" ? "Motivo da rejeição" : "O que ajustar"} (obrigatório)`}
@@ -262,7 +322,7 @@ export function RequestDecisionPanel({
               <span>Rejeitar</span>
             </DsButton>
           </div>
-        )}
+        )) : null}
       </div>
     </section>
   );

@@ -171,6 +171,17 @@ export function MyRequestsList({
   }
 
   const showSkeleton = loading && !loaded;
+  const requesterKeys = new Set(
+    items.map((r) => r.solicitante_id ?? r.solicitante_nome?.trim()).filter(Boolean),
+  );
+  const cellKeys = new Set(
+    items.map((r) => r.celula_id ?? r.celula_nome?.trim()).filter(Boolean),
+  );
+  const hasForeignRequest =
+    seesAll &&
+    ownId !== null &&
+    items.some((r) => r.solicitante_id !== null && r.solicitante_id !== ownId);
+  const showOrigin = seesAll && (requesterKeys.size > 1 || cellKeys.size > 1 || hasForeignRequest);
 
   return (
     <section className="card" aria-label="Minhas solicitações">
@@ -218,12 +229,21 @@ export function MyRequestsList({
             const rowBusy = pendingId === req.id;
             // O servidor que ainda não manda os nomes não manda este campo: a lista fica como era.
             const proposal = req.nomes_citados ? proposalRows(req) : [];
+            const origin = showOrigin
+              ? [
+                  req.celula_nome?.trim() || null,
+                  req.solicitante_nome?.trim() ? `Pedido por ${req.solicitante_nome.trim()}` : null,
+                ]
+                  .filter(Boolean)
+                  .join(" · ")
+              : "";
             return (
               <div className="req-item" key={req.id}>
                 <div className="req-head notice-head">
                   <span className="req-type notice-title">{requestTypeLabel(req.tipo)}</span>
                   <StatusPill tone={meta.tone}>{meta.label}</StatusPill>
                 </div>
+                {origin ? <div className="req-origin notice-time">{origin}</div> : null}
                 {req.created_at ? (
                   <div className="req-time notice-time">{formatPublishedAt(req.created_at)}</div>
                 ) : null}

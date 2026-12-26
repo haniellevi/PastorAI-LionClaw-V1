@@ -251,3 +251,7 @@
 @media (prefers-reduced-motion: reduce) {
   .administration-ux :is(.btn, .ds-btn, summary) { transition: none; }
 }
+
+.church-registration > :is(p, form.card-pad, div.card-pad) {
+  padding-inline: var(--s4);
+}

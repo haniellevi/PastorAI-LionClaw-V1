@@ -2,7 +2,8 @@ import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page, type Route } from "@playwright/test";
 
 import type { Contact } from "../src/lib/contacts-api";
-import { API_URL, APP_URL, armBrowserSafety, expectCleanBrowser, loginThroughUi, resetHarness } from "./support/helpers";
+import { HIDDEN_FEATURES } from "../src/lib/hidden-features";
+import { API_URL, APP_URL, armBrowserSafety, expectCleanBrowser, loginThroughUi, resetHarness, showHiddenFeatures } from "./support/helpers";
 
 /**
  * CAP58c E2 — detalhe de avaliação por contrato, nos dois callers (Contatos e Enviar).
@@ -101,6 +102,7 @@ for (const [name, open] of Object.entries(callers)) {
   test.describe(`CAP58c E2 — caller ${name}`, () => {
     test("contrato antigo: formato não reconhecido, sem formulário e sem aptidão inferida", async ({ page }) => {
       const safety = await armBrowserSafety(page);
+      if (name === "Enviar") await showHiddenFeatures(page);
       await loginThroughUi(page);
       const state = await fixtures(page, { kind: "antigo" });
       await open(page);
@@ -113,6 +115,7 @@ for (const [name, open] of Object.entries(callers)) {
 
     test("404 do detalhe: alerta como hoje, sem indisponibilidade nem formulário", async ({ page }) => {
       const safety = await armBrowserSafety(page);
+      if (name === "Enviar") await showHiddenFeatures(page);
       await loginThroughUi(page);
       const state = await fixtures(page, { kind: "status", status: 404, detail: "Not Found" });
       await open(page);
@@ -125,6 +128,7 @@ for (const [name, open] of Object.entries(callers)) {
 
     test("500 e Repetir consulta: volta ao detalhe v1 fechado", async ({ page }) => {
       const safety = await armBrowserSafety(page);
+      if (name === "Enviar") await showHiddenFeatures(page);
       await loginThroughUi(page);
       const state = await fixtures(page, { kind: "status", status: 500, detail: "Falha sintética CAP58c" });
       await open(page);
@@ -139,6 +143,7 @@ for (const [name, open] of Object.entries(callers)) {
     for (const width of [390, 1440]) {
       test(`v1 com decisão e escrita fechada em ${width}px: rótulos exatos, sem formulário e axe limpo`, async ({ page }) => {
         const safety = await armBrowserSafety(page);
+        if (name === "Enviar") await showHiddenFeatures(page);
         await page.setViewportSize({ width, height: 1000 });
         await loginThroughUi(page);
         const state = await fixtures(page, { kind: "v1", body: v1({ decisoes: [decisao], decisao_vigente: { id: decisao.id, decisao: decisao.decisao, origem: decisao.origem, tipo: decisao.tipo, criada_em: decisao.criada_em } }) });
@@ -146,7 +151,11 @@ for (const [name, open] of Object.entries(callers)) {
         const p = painel(page);
         await expect(p.getByText("Indicação administrativa: sim (não comprova formação)", { exact: true })).toBeVisible();
         await expect(p.getByText("Última decisão pastoral: Não apto neste momento (decisão pastoral)", { exact: true })).toBeVisible();
-        await expect(p.getByText("UV: não informada", { exact: true })).toBeVisible();
+        await expect(p.getByText("Reencontro: marcado pelo administrador", { exact: true })).toBeVisible();
+        const uvVisivel = name === "Enviar" || !HIDDEN_FEATURES.universidadeVida;
+        const cdVisivel = name === "Enviar" || !HIDDEN_FEATURES.capacitacaoDestino;
+        await expect(p.getByText("UV: não informada", { exact: true })).toHaveCount(uvVisivel ? 1 : 0);
+        await expect(p.getByText("CD: não informada", { exact: true })).toHaveCount(cdVisivel ? 1 : 0);
         await expect(p.getByText("Registro de decisões ainda não liberado.", { exact: true })).toBeVisible();
         await expect(p.locator("form")).toHaveCount(0);
         await expect(p).not.toContainText(/\bApto\b/);
@@ -160,6 +169,7 @@ for (const [name, open] of Object.entries(callers)) {
 
       test(`v1 habilitada em ${width}px: opções só do servidor, formulário acessível e nenhum POST`, async ({ page }) => {
         const safety = await armBrowserSafety(page);
+        if (name === "Enviar") await showHiddenFeatures(page);
         await page.setViewportSize({ width, height: 1000 });
         await loginThroughUi(page);
         const state = await fixtures(page, { kind: "v1", body: v1({ escrita: { estado: "habilitada", motivo: null, opcoes: ["nao_apto", "reconhecer_legado"] } }) });
@@ -175,3 +185,16 @@ for (const [name, open] of Object.entries(callers)) {
     }
   });
 }
+
+test("CAP58c E2 — Contatos com UV e CD visíveis em simulação volta a exibir os dois critérios", async ({ page }) => {
+  const safety = await armBrowserSafety(page);
+  await showHiddenFeatures(page);
+  await loginThroughUi(page);
+  const state = await fixtures(page, { kind: "v1", body: v1() });
+  await callers.Contatos(page);
+  const p = painel(page);
+  await expect(p.getByText("UV: não informada", { exact: true })).toBeVisible();
+  await expect(p.getByText("CD: não informada", { exact: true })).toBeVisible();
+  await expect(p.getByText("Reencontro: marcado pelo administrador", { exact: true })).toBeVisible();
+  expectSafe(safety, state);
+});

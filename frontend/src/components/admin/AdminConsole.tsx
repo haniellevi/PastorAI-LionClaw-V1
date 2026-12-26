@@ -159,9 +159,9 @@ export function AdminConsole() {
       const res = await createIgreja(token, input);
       setCreateOpen(false);
       setNotice(
-        `Igreja "${input.nome}" criada. Convite ao admin: ${
-          res.emailEnviado ? "enviado" : "falhou — reenvie depois"
-        }.`,
+        res.emailEnviado
+          ? `Igreja "${input.nome}" criada e convite enviado ao administrador.`
+          : `Igreja "${input.nome}" criada e acesso do administrador criado, mas o envio do e-mail não foi confirmado. Por enquanto, o envio é restrito a endereços liberados. Confira se a pessoa recebeu o convite e, se precisar, reenvie pela página da igreja.`,
       );
       await load();
     } catch (err) {

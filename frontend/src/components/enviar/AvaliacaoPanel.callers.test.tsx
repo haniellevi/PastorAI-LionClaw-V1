@@ -24,6 +24,7 @@ vi.mock('@/lib/lookup-api', () => ({ fetchContactLookupPage: async () => ({ item
 vi.mock('./AberturaForm', () => ({ AberturaForm: () => null }));
 vi.mock('./NomeacaoForm', () => ({ NomeacaoForm: () => null }));
 vi.mock('../minha-celula/MyRequestsList', () => ({ MyRequestsList: () => null }));
+vi.mock('@/lib/hidden-features', () => ({ isHidden: () => false }));
 // Contatos: lista sintética de uma pessoa.
 const contato: Contact = {
   id: 'synthetic', nome: 'Pessoa sintética', telefone: '5500000000000', email: null, genero: null, tipo: 'membro', etapa: 'discipular',

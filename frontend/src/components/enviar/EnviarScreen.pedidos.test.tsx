@@ -49,3 +49,11 @@ it.each([
  expect(pedidos.textContent).toContain(visivel);
  expect(pedidos.textContent).not.toContain(ausente);
 });
+
+it('panoramaEnviar escondido com um pedido visível mantém o atalho Iniciar para esse pedido',async()=>{
+ estado.escondidas.add('panoramaEnviar').add('pedidoAbrirCelula');
+ const el=await render();
+ expect(el.querySelector('section[aria-label="Pessoas e histórico de Enviar"]')).toBeNull();
+ const links=[...el.querySelectorAll('nav[aria-label="Ações de Enviar"] a')].map(a=>a.textContent);
+ expect(links).toEqual(['Iniciar nomeação','Solicitar multiplicação em Minha Célula','Decidir na Central de Célula']);
+});

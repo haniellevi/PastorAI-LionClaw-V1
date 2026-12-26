@@ -12,12 +12,13 @@ import { decisaoV1Sintetica, detalheAntigoSintetico, detalheV1Sintetico } from '
 import type { MotivoEscrita } from '@/lib/enviar-detalhe';
 import { AvaliacaoPanel } from './AvaliacaoPanel';
 
-const api = vi.hoisted(() => ({ read: vi.fn(), save: vi.fn() }));
+const api = vi.hoisted(() => ({ read: vi.fn(), save: vi.fn(), escondidas: new Set<string>() }));
 vi.mock('@/lib/enviar-api', () => ({ getAvaliacao: api.read, postAvaliacao: api.save }));
+vi.mock('@/lib/hidden-features', () => ({ isHidden: (parte: string) => api.escondidas.has(parte) }));
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
 let cleanup = () => {};
-afterEach(() => { cleanup(); vi.resetAllMocks(); });
+afterEach(() => { cleanup(); vi.resetAllMocks(); api.escondidas.clear(); });
 
 async function render(onExpired = vi.fn()) {
   const el = document.createElement('div'); document.body.append(el);
@@ -136,6 +137,33 @@ describe('contrato v1', () => {
     expect(text(el)).toContain(indicacao);
     expect(text(el)).toContain('Nenhuma decisão pastoral registrada.');
     expectNoAptidaoInferida(el);
+  });
+
+  it('com UV e CD escondidas, oculta os critérios sem conceder aptidão e devolve quando voltam a ficar visíveis', async () => {
+    api.escondidas.add('universidadeVida').add('capacitacaoDestino');
+    api.read.mockResolvedValue(detalheV1Sintetico({ indicacao_administrativa: { apto_lider: false, prova_formacao: false, quem_altera: 'admin' } }));
+    const el = await render();
+    const criterios = [...el.querySelectorAll('ul[aria-label="Critérios de formação"] > li')].map(li => li.textContent);
+    expect(criterios).toEqual(['Reencontro: não marcado']);
+    expect(text(el)).not.toContain('UV:');
+    expect(text(el)).not.toContain('CD:');
+    expect(text(el)).toContain('Sem indicação administrativa');
+    expect(text(el)).toContain('Nenhuma decisão pastoral registrada.');
+    expect(text(el)).toContain('Registro de decisões ainda não liberado.');
+    expectNoAptidaoInferida(el);
+    expect(el.querySelector('form')).toBeNull();
+
+    cleanup();
+    api.escondidas.delete('universidadeVida');
+    const elSoUv = await render();
+    expect([...elSoUv.querySelectorAll('ul[aria-label="Critérios de formação"] > li')].map(li => li.textContent))
+      .toEqual(['UV: não informada', 'Reencontro: não marcado']);
+
+    cleanup();
+    api.escondidas.clear();
+    const elTodas = await render();
+    expect([...elTodas.querySelectorAll('ul[aria-label="Critérios de formação"] > li')].map(li => li.textContent))
+      .toEqual(['UV: não informada', 'CD: não informada', 'Reencontro: não marcado']);
   });
 
   it('com decisões: lista por ordem com rótulo exato do tipo e retificação ligada, nunca "Apto"', async () => {

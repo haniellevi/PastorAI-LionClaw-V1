@@ -46,6 +46,7 @@ const FIELDS: ReadonlyArray<readonly [key: string, label: string, kind: Kind]> =
   ["dia_reuniao", "Dia da reunião", "text"],
   ["horario", "Horário", "text"],
   ["endereco", "Endereço", "text"],
+  ["bairro", "Bairro", "text"],
   ["anfitriao_id", "Anfitrião", "name"],
   ["auxiliar_id", "Auxiliar", "name"],
   ["data_prevista", "Data prevista", "date"],

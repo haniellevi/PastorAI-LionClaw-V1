@@ -97,4 +97,27 @@ for (const width of [390, 1280]) {
     await expect(page.getByText("Abrir turma da UV")).toHaveCount(0);
     expectCleanBrowser(safety);
   });
+
+  test(`Consolidação Individual e Responsabilidades não citam UV nem Capacitação Destino escondidas em ${width}px`, async ({ page }) => {
+    test.skip(!HIDDEN_FEATURES.universidadeVida || !HIDDEN_FEATURES.capacitacaoDestino, "UV ou Capacitação Destino voltou ao painel.");
+    await page.setViewportSize({ width, height: 900 });
+    const safety = await armBrowserSafety(page);
+    await simular(page, "/pipeline*", { items: [], page: 1, pageSize: 50, total: 0 });
+    await simular(page, "/responsabilidades/capacidades*", { escrita_habilitada: false, retificacao_disponivel: false });
+    await simular(page, "/responsabilidades*", []);
+    await loginThroughUi(page);
+
+    await page.evaluate(() => { window.location.hash = "consol-individual"; });
+    await expect(page.getByRole("heading", { name: "Consolidação individual", exact: true })).toBeVisible();
+    await page.getByText("Como funciona a trilha", { exact: true }).click();
+    await expect(page.getByText("Concluídas todas as visitas, a pessoa é marcada como consolidada individual no registro.")).toBeVisible();
+    await expect(page.getByText("Universidade da Vida")).toHaveCount(0);
+
+    await page.evaluate(() => { window.location.hash = "responsabilidades"; });
+    await expect(page.getByRole("heading", { name: "Responsabilidades", exact: true })).toBeVisible();
+    const opcoes = await page.locator("#filtro-setor option").allTextContents();
+    expect(opcoes).not.toContain("Universidade da Vida");
+    expect(opcoes).not.toContain("Capacitação Destino");
+    expectCleanBrowser(safety);
+  });
 }

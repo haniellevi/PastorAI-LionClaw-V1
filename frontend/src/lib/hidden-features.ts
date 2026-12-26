@@ -19,6 +19,8 @@ export const HIDDEN_FEATURES = {
   pedidoAbrirCelula: true,
   /** Pedido de nomear líder, em Enviar e em Minha Célula. */
   pedidoNomearLider: true,
+  /** Quadro "Pessoas e histórico" e busca de avaliação em Enviar. */
+  panoramaEnviar: true,
 };
 
 export type HiddenFeature = keyof typeof HIDDEN_FEATURES;

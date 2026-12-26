@@ -29,6 +29,7 @@ import {
 import type { Contact } from "@/lib/contacts-api";
 import type { SessionConsolidation } from "@/lib/consolidacao-store";
 import { initials } from "@/lib/g12-api";
+import { isHidden } from "@/lib/hidden-features";
 import { Icon } from "@/lib/icons";
 
 import "../contacts/people-ux-v2.css";
@@ -82,7 +83,9 @@ export function TrackModal({
   const firstPending = next; // próxima etapa obrigatória "now"
 
   const note = concluida
-    ? "Consolidação concluída no registro. A gestão de turmas da Universidade da Vida ainda está indisponível."
+    ? isHidden("universidadeVida")
+      ? "Consolidação concluída no registro."
+      : "Consolidação concluída no registro. A gestão de turmas da Universidade da Vida ainda está indisponível."
     : !consolidacaoId
       ? "A confirmação de etapas exige uma consolidação lançada ou atribuída nesta sessão. Lance ou atribua a decisão desta pessoa para habilitar."
       : !isResponsavel

@@ -80,10 +80,33 @@ describe("proposalRows — a proposta em palavras", () => {
     expect(linhas(pedido({ tipo, payload_proposto }))).toEqual(esperado);
   });
 
-  it("abertura de célula usa o nome do candidato que já vinha no pedido", () => {
+  it("abertura de célula usa o nome do candidato que já vinha no pedido e mostra o bairro quando informado", () => {
     const request = pedido({
       tipo: "abrir_celula",
-      payload_proposto: { nome: "Célula Nova", cobertura_espiritual: "Pastor Exemplo", novo_lider_id: MARTA },
+      payload_proposto: {
+        nome: "Célula Nova",
+        cobertura_espiritual: "Pastor Exemplo",
+        novo_lider_id: MARTA,
+        endereco: "Rua Inventada, 20",
+        bairro: "Centro",
+      },
+      candidato_id: MARTA,
+      candidato_nome: "Marta Membro",
+      nomes_citados: undefined,
+    });
+    expect(linhas(request)).toEqual([
+      "Nome da célula: Célula Nova",
+      "Cobertura espiritual: Pastor Exemplo",
+      "Novo líder: Marta Membro",
+      "Endereço: Rua Inventada, 20",
+      "Bairro: Centro",
+    ]);
+  });
+
+  it("omite o bairro quando não informado", () => {
+    const request = pedido({
+      tipo: "abrir_celula",
+      payload_proposto: { nome: "Célula Nova", cobertura_espiritual: "Pastor Exemplo", novo_lider_id: MARTA, bairro: "   " },
       candidato_id: MARTA,
       candidato_nome: "Marta Membro",
       nomes_citados: undefined,

@@ -303,7 +303,12 @@ for (const width of [390, 1440]) {
     await expect(track.getByRole("button", { name: "Concluir consolidação", exact: true })).toBeEnabled();
     await expect(track.getByText("3 / 3", { exact: true })).toBeVisible();
     await track.getByRole("button", { name: "Concluir consolidação", exact: true }).click();
-    await expect(track.getByText("Consolidação concluída no registro. A gestão de turmas da Universidade da Vida ainda está indisponível.", { exact: true })).toBeVisible();
+    await expect(track.getByText(
+      HIDDEN_FEATURES.universidadeVida
+        ? "Consolidação concluída no registro."
+        : "Consolidação concluída no registro. A gestão de turmas da Universidade da Vida ainda está indisponível.",
+      { exact: true },
+    )).toBeVisible();
     await expect(track.getByRole("button", { name: "Concluir consolidação", exact: true })).toBeDisabled();
     await expect(track.getByRole("alert")).toHaveCount(0);
     await page.screenshot({ path: testInfo.outputPath(`consolidacao-concluida-${width}.png`), fullPage: true });
@@ -391,6 +396,7 @@ for (const width of [390, 1440]) {
 
 
 test("Coordenação registra decisão pastoral motivada e consulta o histórico no cadastro (contrato v1 futuro)", async ({ page }) => {
+  await page.addInitScript(() => { window.__E2E_HIDDEN_FEATURES__ = { universidadeVida: false, capacitacaoDestino: false }; });
   const safety = await armBrowserSafety(page);
   const fixture = await peopleFixture(page);
   await loginThroughUi(page);
@@ -408,4 +414,96 @@ test("Coordenação registra decisão pastoral motivada e consulta o histórico 
   expect(fixture.writes).toHaveLength(1);
   expect(fixture.writes[0]).toMatchObject({ path: "/enviar/pessoas/ux-person-1/avaliacoes", body: { decisao: "nao_apto", origem: "avaliacao", motivo: "Revisão sintética: formação ainda pendente" } });
   expectSafety(safety);
+});
+
+test("Reativar recebe o primeiro clique nas larguras do painel", async ({ page }, testInfo) => {
+  await peopleFixture(page);
+  await loginThroughUi(page);
+  await page.goto("/gestao#contatos");
+  await page.getByLabel("Filtrar pessoas").selectOption("arquivadas");
+  const reactivate = page.getByRole("button", { name: "Reativar", exact: true });
+  for (const width of [360, 390, 768, 1024, 1025, 1110, 1280, 1440]) {
+    await page.setViewportSize({ width, height: 1000 });
+    await reactivate.click({ timeout: 3000 });
+    const dialog = page.getByRole("dialog", { name: "Reativar pessoa" });
+    await expect(dialog).toBeVisible();
+    if (width === 390 || width === 1280)
+      await page.screenshot({ path: testInfo.outputPath(`reativar-${width}.png`), fullPage: true });
+    await dialog.getByRole("button", { name: "Cancelar" }).click();
+  }
+});
+
+test("Cadastro da igreja e aceite da fonovisita mantêm o conteúdo dentro da tela", async ({ page }, testInfo) => {
+  await peopleFixture(page);
+  await page.route(`${API_URL}/consolidacao/convites`, (route) => json(route, 200, {
+    items: [{
+      id: CONSOLIDATION_ID, pessoaId: "ux-person-51", pessoaNome: "Rafael Laboratório",
+      responsavelId: null, convite: null, etapasConfirmadas: [], tiposNecessarios: [],
+      prazoConexao: null,
+    }],
+    nextCursor: null,
+  }));
+  await loginThroughUi(page);
+  for (const { url, selector, name } of [
+    { url: "/gestao/#cadastro-igreja", selector: ".church-registration form", name: "cadastro-igreja" },
+    { url: "/#consolidar", selector: 'section[aria-label="Aceite da fonovisita"]', name: "aceite-fonovisita" },
+  ]) {
+    await page.goto(url);
+    const card = page.locator(selector).first();
+    await expect(card).toBeVisible();
+    for (const width of [360, 390, 768, 1024, 1025, 1110, 1280, 1440]) {
+      await page.setViewportSize({ width, height: 1000 });
+      await expect.poll(() => card.evaluate((element) => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
+      if (width === 390 || width === 1280)
+        await card.screenshot({ path: testInfo.outputPath(`${name}-${width}.png`) });
+    }
+  }
+});
+
+test("Reativar distingue a ficha reativada em outra sessão de um telefone em uso", async ({ page, browser }) => {
+  const secondContext = await browser.newContext({ baseURL: APP_URL });
+  const secondPage = await secondContext.newPage();
+  const archived = { ...person(99), nome: "Pessoa Arquivada Laboratório", arquivada: true };
+  const phoneConflict = "Não é possível reativar: já existe uma pessoa ativa com este telefone nesta igreja.";
+  let posts = 0;
+  let phoneInUse = true;
+  try {
+    for (const session of [page, secondPage]) {
+      await peopleFixture(session);
+      await session.route(`${API_URL}/contacts**`, async (route) => {
+        const request = route.request();
+        const url = new URL(request.url());
+        if (request.method() === "GET" && url.pathname === "/contacts" && url.searchParams.get("view") === "arquivadas") {
+          const items = archived.arquivada ? [archived] : [];
+          return json(route, 200, { items, total: items.length, page: 1, pageSize: 50 });
+        }
+        if (request.method() !== "POST" || url.pathname !== `/contacts/${archived.id}/unarchive`) return route.fallback();
+        posts++;
+        if (!archived.arquivada) return json(route, 409, { detail: "Pessoa não está arquivada" });
+        if (phoneInUse) return json(route, 409, { detail: phoneConflict });
+        archived.arquivada = false;
+        await json(route, 200, { pessoa_id: archived.id, arquivada: false, reativada_por: ACTOR_ID });
+      });
+      await loginThroughUi(session);
+      await session.goto("/gestao#contatos");
+      await session.getByLabel("Filtrar pessoas").selectOption("arquivadas");
+      await session.getByRole("button", { name: "Reativar", exact: true }).click();
+    }
+    const firstDialog = page.getByRole("dialog", { name: "Reativar pessoa" });
+    const secondDialog = secondPage.getByRole("dialog", { name: "Reativar pessoa" });
+    await firstDialog.getByRole("button", { name: "Reativar", exact: true }).click();
+    await expect(firstDialog.getByRole("alert")).toContainText(phoneConflict);
+    expect(posts).toBe(1);
+
+    phoneInUse = false;
+    await secondDialog.getByRole("button", { name: "Reativar", exact: true }).click();
+    await expect(secondDialog).toBeHidden();
+    await firstDialog.getByRole("button", { name: "Reativar", exact: true }).click();
+    await expect(firstDialog).toBeHidden();
+    await expect(page.getByText("Pessoa Arquivada Laboratório já estava ativa.")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Reativar", exact: true })).toHaveCount(0);
+    expect(posts).toBe(3);
+  } finally {
+    await secondContext.close();
+  }
 });

@@ -305,7 +305,7 @@ describe("ContatosScreen — reativação de Pessoa arquivada (FECH-06/REATIVAR-
     });
 
     apiMock.unarchiveContact.mockRejectedValue(
-      new ApiError(409, "Pessoa não está arquivada"),
+      new ApiError(409, "O telefone desta pessoa mudou agora. Tente de novo."),
     );
     act(() => {
       dialogButton("Reativar")!.click();
@@ -314,7 +314,7 @@ describe("ContatosScreen — reativação de Pessoa arquivada (FECH-06/REATIVAR-
 
     const dialog = container.querySelector('[role="dialog"]');
     expect(dialog).not.toBeNull();
-    expect(dialog!.textContent).toContain("Pessoa não está arquivada");
+    expect(dialog!.textContent).toContain("O telefone desta pessoa mudou agora.");
     expect(container.querySelector(".toast")).toBeNull();
     expect(tableText()).toContain("Aristides Arquivado");
   });

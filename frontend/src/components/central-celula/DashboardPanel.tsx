@@ -121,12 +121,14 @@ export function DashboardPanel({
   error,
   onRetry,
   onGoTo,
+  onDecideRequest,
 }: {
   token: string;
   dashboard: CentralDashboard | null;
   loading: boolean;
   error: string | null;
   onRetry: () => void;
+  onDecideRequest?: (requestId: string) => void;
   onGoTo: (tab: CentralTab, revealHealth?: boolean) => void;
 }) {
   const { expireSession } = useAuth();
@@ -150,10 +152,10 @@ export function DashboardPanel({
     setQueueError(null);
 
     Promise.all([
-      getPendingReports(token, 1, 8),
-      listRequests(token, "aguardando", 1, 8),
+      getPendingReports(token, 1, 100),
+      listRequests(token, "aguardando", 1, 200),
       getMultiplicacoesList(token),
-      getHealth(token, 1, 12),
+      getHealth(token, 1, 100),
     ])
       .then(([reportPage, requestPage, multiplicationList, healthList]) => {
         if (cancelled) return;
@@ -195,24 +197,30 @@ export function DashboardPanel({
     [reports, requests, multiplications, health],
   );
 
-  const shownQueue = queue.slice(0, 8);
+  const shownQueue = queue;
   const showQueueSkeleton = queueLoading && !queueLoaded;
   const showTotalsSkeleton = loading && !dashboard;
-  const pendingCount = countActionableItems(dashboard);
+  const dashboardCount = countActionableItems(dashboard);
+  const pendingCount = shownQueue.length;
+  const countLabel = `${pendingCount} ${pendingCount === 1 ? "pendência" : "pendências"} na lista.`;
+  const summaryLine =
+    !dashboard || error || queueError
+      ? loading || showQueueSkeleton
+        ? "Carregando as pendências da Central…"
+        : "Não foi possível confirmar as pendências agora."
+      : showQueueSkeleton
+        ? "Carregando as pendências da Central…"
+        : dashboardCount > pendingCount
+          ? `${countLabel} ${dashboardCount} no total da igreja.`
+          : pendingCount > 0
+            ? `${pendingCount} ${pendingCount === 1 ? "pendência pede" : "pendências pedem"} atenção.`
+            : "Nenhuma exceção aberta. Os totais da igreja ficam abaixo, se precisar conferir.";
 
   return (
     <section className="cc-today" aria-label="Hoje na Central">
       <header className="cc-today-head">
         <h3>Hoje na Central</h3>
-        <p>
-          {!dashboard || error || queueError
-            ? loading || showQueueSkeleton
-              ? "Carregando as pendências da Central…"
-              : "Não foi possível confirmar as pendências agora."
-            : pendingCount > 0
-            ? `${pendingCount} ${pendingCount === 1 ? "pendência pede" : "pendências pedem"} atenção. Abra a pendência, não apenas o número.`
-            : "Nenhuma exceção aberta. Os totais da igreja ficam abaixo, se precisar conferir."}
-        </p>
+        <p>{summaryLine}</p>
       </header>
 
       {error ? (
@@ -272,7 +280,11 @@ export function DashboardPanel({
                 <button
                   type="button"
                   className="cc-today-row"
-                  onClick={() => item.kind === "health" ? onGoTo(item.goTo, true) : onGoTo(item.goTo)}
+                  onClick={() => {
+                    if (item.requestId && onDecideRequest) onDecideRequest(item.requestId);
+                    else if (item.kind === "health") onGoTo(item.goTo, true);
+                    else onGoTo(item.goTo);
+                  }}
                 >
                   <span className={`cc-today-ic ${visual.cls}`} aria-hidden="true">
                     <Icon name={visual.icon} />
@@ -302,7 +314,11 @@ export function DashboardPanel({
                   key={card.key}
                   type="button"
                   className={`central-card${alert ? " alert" : ""}`}
-                  onClick={() => onGoTo(card.goTo)}
+                  onClick={() =>
+                    card.key === "celulas_com_alerta" || card.key === "multiplicacoes_pendentes"
+                      ? onGoTo(card.goTo, true)
+                      : onGoTo(card.goTo)
+                  }
                 >
                   <div className="cc-lbl">
                     <Icon name={card.icon} />
