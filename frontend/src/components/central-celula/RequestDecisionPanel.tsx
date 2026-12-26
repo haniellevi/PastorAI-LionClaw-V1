@@ -67,6 +67,7 @@ export function RequestDecisionPanel({
     if (focusOnOpen) detailRef.current?.focus();
   }, [focusOnOpen]);
   const inFlight = useRef(false);
+  const businessNotice = useRef<string | null>(null);
   const [snapshot, setSnapshot] = useState<CellRequest | null>(null);
   const [needsCheck, setNeedsCheck] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
@@ -96,9 +97,15 @@ export function RequestDecisionPanel({
       onReconciled?.(current);
       if (current.status !== "aguardando" && mode === "adjust") setMode(null);
       setNeedsCheck(false);
-      setNotice(current.status === "aguardando" || current.status === "ajuste_solicitado"
+      const samePendingRequest = current.status === "aguardando"
+        && request.status === current.status
+        && request.updated_at != null
+        && request.updated_at === current.updated_at;
+      const reason = samePendingRequest ? businessNotice.current : null;
+      businessNotice.current = null;
+      setNotice(reason ?? (current.status === "aguardando" || current.status === "ajuste_solicitado"
         ? "Situação atualizada. Revise a solicitação antes de decidir novamente."
-        : "A situação atual foi confirmada. Esta solicitação não aceita outra decisão.");
+        : "A situação atual foi confirmada. Esta solicitação não aceita outra decisão."));
     } catch {
       setNotice("Não foi possível confirmar a situação. Confira novamente antes de decidir.");
     }
@@ -131,8 +138,13 @@ export function RequestDecisionPanel({
       onToast({ kind: "ok", text: "Solicitação aprovada." });
       onDecided(updated);
     } catch (err) {
-      if (requiresRead(err)) await reconcile();
-      else onToast({ kind: "err", text: err instanceof ApiError ? err.message : "Não foi possível aprovar a solicitação." });
+      if (requiresRead(err)) {
+        businessNotice.current = err instanceof ApiError && err.status === 409
+          && err.message === "A liderança exige exatamente um acesso ativo da pessoa nesta igreja"
+          ? "Confira se a pessoa tem exatamente um acesso ativo nesta igreja."
+          : null;
+        await reconcile();
+      } else onToast({ kind: "err", text: err instanceof ApiError ? err.message : "Não foi possível aprovar a solicitação." });
     } finally {
       inFlight.current = false;
       setBusy(null);

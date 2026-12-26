@@ -652,7 +652,7 @@ for (const titular of [false, true]) {
   });
 }
 
-for (const scenario of ["publicado", "com versão", "resposta perdida"] as const) {
+for (const scenario of ["publicado", "com versão", "resposta perdida", "regra de negócio", "regra desconhecida"] as const) {
   test(`Decisão exige nova leitura após conflito ou resposta perdida: ${scenario}`, async ({ page }) => {
     await loginThroughUi(page);
     await fixtures(page);
@@ -661,6 +661,7 @@ for (const scenario of ["publicado", "com versão", "resposta perdida"] as const
       celula_nome: "Célula Exemplo", payload_proposto: { dia_reuniao: "Terça-feira" },
       updated_at: "2026-10-10T12:00:00Z",
     };
+    const other = { ...request, id: "outro-pedido-sintetico", celula_nome: "Outra célula" };
     const headers = { "Access-Control-Allow-Origin": APP_URL };
     const attempts: unknown[] = [];
     const reads: string[] = [];
@@ -668,7 +669,7 @@ for (const scenario of ["publicado", "com versão", "resposta perdida"] as const
       const call = route.request();
       const url = new URL(call.url());
       if (call.method() === "GET" && url.pathname === "/cell-requests") {
-        const items = request.status === url.searchParams.get("status") ? [request] : [];
+        const items = request.status === url.searchParams.get("status") ? [request, ...(scenario === "regra de negócio" ? [other] : [])] : [];
         return route.fulfill({ headers, json: pageOf(items) });
       }
       if (call.method() === "GET" && url.pathname === `/cell-requests/${request.id}`) {
@@ -681,12 +682,14 @@ for (const scenario of ["publicado", "com versão", "resposta perdida"] as const
         if (scenario === "com versão") {
           request.payload_proposto.dia_reuniao = "Quarta-feira";
           request.updated_at = "2026-10-10T12:01:00Z";
-        } else {
+        } else if (scenario === "publicado" || scenario === "resposta perdida") {
           request.status = "aprovada";
         }
         if (scenario === "resposta perdida") return route.abort();
         return route.fulfill({ status: 409, headers, json: {
-          detail: scenario === "com versão" ? "A solicitação mudou. Recarregue antes de decidir." : "A solicitação já foi decidida.",
+          detail: scenario === "regra de negócio" ? "A liderança exige exatamente um acesso ativo da pessoa nesta igreja"
+            : scenario === "regra desconhecida" ? "<b>Detalhe interno simulado</b>"
+            : scenario === "com versão" ? "A solicitação mudou. Recarregue antes de decidir." : "A solicitação já foi decidida.",
         } });
       }
       request.status = "aprovada";
@@ -703,7 +706,18 @@ for (const scenario of ["publicado", "com versão", "resposta perdida"] as const
       button.click();
       button.click();
     });
-    if (scenario === "com versão") {
+    if (scenario === "regra de negócio" || scenario === "regra desconhecida") {
+      await expect(detail.getByText(scenario === "regra de negócio"
+        ? "Confira se a pessoa tem exatamente um acesso ativo nesta igreja."
+        : "Situação atualizada. Revise a solicitação antes de decidir novamente.", { exact: true })).toBeVisible();
+      await expect(detail.getByText("Detalhe interno simulado", { exact: false })).toHaveCount(0);
+      expect(attempts).toEqual([{ idempotency_key: null }]);
+      expect(reads).toHaveLength(1);
+      if (scenario === "regra de negócio") {
+        await page.getByRole("button", { name: /Alterar dia · Outra célula/ }).click();
+        await expect(detail.getByText("Confira se a pessoa tem exatamente um acesso ativo nesta igreja.")).toHaveCount(0);
+      }
+    } else if (scenario === "com versão") {
       await expect(detail.getByText("Quarta-feira", { exact: true })).toBeVisible();
       expect(attempts).toEqual([{ idempotency_key: null }]);
       expect(reads).toEqual(["2026-10-10T12:01:00Z"]);
