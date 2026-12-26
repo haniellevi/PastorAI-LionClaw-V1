@@ -20,6 +20,7 @@ DEPLOY = Path(__file__).resolve().parents[1]
 SHA_OLD = "a" * 40
 SHA_NEW = "b" * 40
 SERVICES = "backend queue-worker cron-worker broadcast-worker"
+SIBLINGS = "backend queue-worker cron-worker"  # release roles of contract version 2
 SCHEMA = runpy.run_path(str(DEPLOY / "check_backend_schema.py"))
 TOPOLOGY = runpy.run_path(str(DEPLOY / "release_topology.py"))
 PROJECT = "pastorai-permanent"
@@ -32,9 +33,14 @@ WORLD = r"""
 import json, os, sys
 from pathlib import Path
 
-SERVICES = ("backend", "queue-worker", "cron-worker", "broadcast-worker")
+ALL = ("backend", "queue-worker", "cron-worker", "broadcast-worker")
 contract = json.loads(Path(os.environ["WORLD_CONTRACT"]).read_text())
 P, N = contract["project"], contract["network"]["name"]
+DEDICATED = contract["version"] == 2  # broadcast in its own project; rows carry argv
+SERVICES = ALL[:3] if DEDICATED else ALL
+ARGV = {"backend": ["uvicorn", "app.main:app"], "queue-worker": ["python", "-m", "app.workers.queue_worker"],
+        "cron-worker": ["python", "-m", "app.workers.cron_worker"],
+        "broadcast-worker": ["python", "-m", "app.workers.broadcast_worker"]}
 state_path = Path(os.environ["TRACE"] + ".world.json")
 env = lambda key: os.environ.get("WORLD_" + key, "")
 
@@ -48,14 +54,15 @@ def load():
 
 def rows(st):
     found = []
-    def add(cid, name, running, project, service, networks, policy="always", health=None, image=9):
+    def add(cid, name, running, project, service, networks, policy="always", health=None, image=9, argv=None):
         found.append([cid, "/" + name, running, policy, project, service, "False" if project else "",
-                      health, "sha256:%064d" % image, networks])
+                      health, "sha256:%064d" % image, networks] + ([None, argv] if DEDICATED else []))
     for role, cid in contract["reserved_legacy"].items():
         if env("LEGACY_MISSING") != role:
             project = P if env("LEGACY_IN_PROJECT") == role else ("pastorai" if role != "broadcast-worker" else "")
             add(cid, "legacy-" + role, env("LEGACY_RUNNING") == role, project, role if project else "",
-                {N: {"Aliases": ["legacy-" + role, role]}}, policy="always" if env("LEGACY_POLICY") == role else "no")
+                {N: {"Aliases": ["legacy-" + role, role]}}, policy="always" if env("LEGACY_POLICY") == role else "no",
+                argv=ARGV[role])
     for index, alias in enumerate(("redis", "evolution-api")):
         if env("DEP_MISSING") == alias or (env("DEP_DOWN_ON_START") == alias and st.get("_started_new")):
             continue
@@ -72,7 +79,24 @@ def rows(st):
         networks = {N: {"Aliases": [name, role], "DNSNames": [name, role]}}
         if item["created"] and env("CREATED_EXTRA_NETWORK"):
             networks["second_network"] = {"Aliases": [role]}
-        add("%064x" % (0xa0 + index), name, item["state"] == "running", P, role, networks, image=item["image"])
+        add("%064x" % (0xa0 + index), name, item["state"] == "running", P, role, networks, image=item["image"],
+            argv=ARGV[role])
+    if DEDICATED:
+        b = contract["broadcast"]
+        if not env("PRECURSOR_MISSING"):
+            add(b["precursor"], P + "-broadcast-old", bool(env("PRECURSOR_RUNNING")), P, "broadcast-worker", {N: {}},
+                policy="no", argv=ARGV["broadcast-worker"])
+        for copy in range(2 if env("DEDICATED_DUPLICATE") else 1):
+            add("%064x" % (0xcc + copy), b["container"] + ("-2" if copy else ""), not env("DEDICATED_STOPPED"),
+                b["project"], "broadcast-worker", {N: {"Aliases": [b["container"], "broadcast-worker"]}},
+                health="unhealthy" if env("DEDICATED_UNHEALTHY") else "healthy",
+                image=int(env("DEDICATED_IMAGE") or 7), argv=ARGV["broadcast-worker"])
+        extra = env("EXTRA_BROADCAST")
+        if extra and (not env("EXTRA_BROADCAST_ON_START") or st.get("_started_new")):
+            # Second instance by each kind of evidence: argv only, permanent project, or a known name.
+            add("%064x" % 0xee, {"argv": "worker-x", "project": P + "-broadcast-worker", "name": "pastorai_broadcast_worker"}[extra],
+                True, P if extra == "project" else "", "broadcast-worker" if extra == "project" else "", {N: {}},
+                argv=ARGV["broadcast-worker"] if extra == "argv" else ["sleep"])
     if env("STRANGER_ON_START") and st.get("_started_new"):
         add("%064x" % 0xbb, "unexpected-backend-copy", True, P, "backend", {N: {}})
     if env("FOREIGN_SERVICE"):
@@ -170,6 +194,9 @@ fi
 while [ "$1" = compose ] && [ "$2" = -f ]; do
   file="$3"
   if [ "$file" = docker-compose.yml ]; then kinds="${kinds}${kinds:+,}base"
+  elif [ "$(basename "$file")" = broadcast-removal.yml ]; then
+    printf 'services:\\n  broadcast-worker: !reset null\\n' | cmp -s - "$file" || exit 95
+    kinds="${kinds}${kinds:+,}removal"
   elif [ "$(basename "$file")" = topology.yml ]; then
     grep -q "\\"name\\": \\"$TOPOLOGY_PROJECT\\"" "$file" || exit 96
     kinds="${kinds}${kinds:+,}topology"
@@ -178,7 +205,7 @@ while [ "$1" = compose ] && [ "$2" = -f ]; do
   python3 - "$file" <<'OVERRIDE'
 import json, os, sys
 from pathlib import Path
-services = json.loads(Path(sys.argv[1]).read_text())["services"]
+services = json.loads(Path(sys.argv[1]).read_text().replace("!reset null", "null"))["services"]
 service = services["backend"]
 if "entrypoint" in service:
     assert service["entrypoint"] == ["python", "/tmp/backend-rollback-schema.py"]
@@ -189,8 +216,13 @@ if "entrypoint" in service:
         out.write("checker-override|" + sys.argv[1] + "\\n")
         out.write("checker-manifest|" + service["environment"]["EXPECTED_MIGRATIONS"] + "\\n")
 else:
-    assert set(services) == {"backend", "queue-worker", "cron-worker", "broadcast-worker"}
-    assert len({v["image"] for v in services.values()}) == 1
+    released = os.environ.get("FAKE_SERVICES", "backend queue-worker cron-worker broadcast-worker").split()
+    removed = [name for name, value in services.items() if value is None]
+    assert set(services) - set(removed) == set(released)
+    # Version 2 pin: release roles only, broadcast removal as its last entry.
+    assert removed == (["broadcast-worker"] if len(released) == 3 else [])
+    assert not removed or list(services)[-1] == "broadcast-worker"
+    assert len({v["image"] for v in services.values() if v}) == 1
     with open(os.environ["TRACE"], "a") as out:
         out.write("image-overlay|" + sys.argv[1] + "|" + service["image"] + "\\n")
 OVERRIDE
@@ -201,11 +233,14 @@ OVERRIDE
   set -- compose "$@"
 done
 if [ "$topology_call" = 1 ]; then
+  if [ -n "${FAKE_DEDICATED:-}" ]; then
+    case "$kinds" in *,removal) kinds=${kinds%,removal} ;; *) kinds="$kinds,missing-removal" ;; esac
+  fi
   case "$kinds" in
     base,topology|base,topology,checker|base,topology,pin|base,topology,checker,pin) ;;
     *) printf 'bad-compose|%s|file order %s\\n' "$PWD" "$kinds" >> "$TRACE"; exit 98 ;;
   esac
-  printf 'compose|%s|%s|%s\\n' "$PWD" "$kinds" "$(printf '%s' "$*" | tr '\\n' ' ')" >> "$TRACE.topology"
+  printf 'compose|%s|%s%s|%s\\n' "$PWD" "$kinds" "${FAKE_DEDICATED:+,removal}" "$(printf '%s' "$*" | tr '\\n' ' ')" >> "$TRACE.topology"
 fi
 case "$*" in
   'compose config --format json --no-env-resolution')
@@ -219,7 +254,9 @@ case "$*" in
           *-release:"${PREVIOUS_IMAGE_SHA:-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa}") printf 'sha256:%064d\\n' 1 ;;
           *) printf 'sha256:%064d\\n' 2 ;;
         esac ;;
-      *) if [ "$5" = 'sha256:'"$(printf '%064d' 1)" ]; then
+      *) if [ "$5" = 'sha256:'"$(printf '%064d' 7)" ]; then
+           printf '%s\\n' "${BROADCAST_IMAGE_SHA:-cccccccccccccccccccccccccccccccccccccccc}";
+         elif [ "$5" = 'sha256:'"$(printf '%064d' 1)" ]; then
            printf '%s\\n' "${PREVIOUS_IMAGE_SHA:-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa}";
          else printf '%s\\n' "${CANDIDATE_IMAGE_SHA:-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb}"; fi ;;
     esac
@@ -308,10 +345,11 @@ case "$*" in
       printf 'created|%s|checker|backend\\n' "$PWD" >> "$TRACE"
       [ -z "${TOPOLOGY_PROJECT:-}" ] || python3 "$world" event created backend
     else
-      [ "$*" = 'compose up --no-start --no-build --no-deps --pull never --force-recreate backend queue-worker cron-worker broadcast-worker' ] || exit 1
+      released=${FAKE_SERVICES:-backend queue-worker cron-worker broadcast-worker}
+      [ "$*" = "compose up --no-start --no-build --no-deps --pull never --force-recreate $released" ] || exit 1
       printf 'normal' > "$state_file"
-      printf 'created|%s|normal|backend queue-worker cron-worker broadcast-worker\\n' "$PWD" >> "$TRACE"
-      [ -z "${TOPOLOGY_PROJECT:-}" ] || python3 "$world" event created backend queue-worker cron-worker broadcast-worker
+      printf 'created|%s|normal|%s\\n' "$PWD" "$released" >> "$TRACE"
+      [ -z "${TOPOLOGY_PROJECT:-}" ] || python3 "$world" event created $released
     fi ;;
 
   'stop '*)
@@ -323,14 +361,14 @@ case "$*" in
   'compose stop '*)
     if [ "$PWD" != "$NEW_DEPLOY" ] && [ "${ROLLBACK_STOP_EXIT:-0}" = 1 ]; then exit 1; fi
     [ "${STOP_EXIT:-0}" = 0 ] || exit "$STOP_EXIT"
-    [ -z "${TOPOLOGY_PROJECT:-}" ] || python3 "$world" event stopped backend queue-worker cron-worker broadcast-worker
+    [ -z "${TOPOLOGY_PROJECT:-}" ] || python3 "$world" event stopped ${FAKE_SERVICES:-backend queue-worker cron-worker broadcast-worker}
     exit 0 ;;
   'compose start '*)
     if [ "$overlay" != 0 ] || [ "$(cat "$state_file")" != normal ]; then
       printf 'rejected-app-start|%s\\n' "$PWD" >> "$TRACE"
       exit 1
     fi
-    [ -z "${TOPOLOGY_PROJECT:-}" ] || python3 "$world" event started backend queue-worker cron-worker broadcast-worker
+    [ -z "${TOPOLOGY_PROJECT:-}" ] || python3 "$world" event started ${FAKE_SERVICES:-backend queue-worker cron-worker broadcast-worker}
     if [ "$PWD" = "$NEW_DEPLOY" ]; then
       touch "$TRACE.candidate_up"
       if [ -n "${SIGNAL_ON_START:-}" ]; then kill -"$SIGNAL_ON_START" "$PPID"; fi
@@ -1284,6 +1322,134 @@ class TopologyReleaseTest(BackendReleaseTest):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual(self.calls(), [])
                 self.assertEqual((self.new / name).read_text(), "{}")
+
+
+def dedicated_contract(**changes):
+    contract = topology_contract(version=2, containers={s: f"{PROJECT}-{s}" for s in SIBLINGS.split()},
+                                 broadcast={"project": "pastorai-broadcast", "container": "pastorai_broadcast_dedicated",
+                                            "image": "sha256:%064d" % 7, "revision": "c" * 40, "precursor": "f" * 64})
+    contract.update(changes)
+    return contract
+
+
+class DedicatedBroadcastReleaseTest(unittest.TestCase):
+    """Contract version 2: the release owns three siblings; broadcast lives in its own
+    project, is removed by the last file of every Compose call and is never touched."""
+
+    def setUp(self) -> None:
+        self.h = TopologyReleaseTest("test_success_persists_contract_and_maintenance_override")
+        self.h.setUp()
+        self.addCleanup(self.h.doCleanups)
+        self.contract = dedicated_contract()
+        self.h.contract = self.contract
+        self.h.contract_path.write_text(json.dumps(self.contract))
+        self.active_override = self.h.old / "docker-compose.override.yml"
+        self.active_override.write_text(TOPOLOGY["overlay"](self.contract, "sha256:%064d" % 1, SHA_OLD))
+        model = json.loads(self.h.environment["TOPOLOGY_CONFIG_JSON"])
+        model["services"].pop("broadcast-worker")
+        closed = json.loads(self.h.environment["ACTIVE_CONFIG_JSON"])
+        closed["services"].pop("broadcast-worker")
+        self.h.environment.update(TOPOLOGY_CONFIG_JSON=json.dumps(model), FAKE_SERVICES=SIBLINGS, FAKE_DEDICATED="1",
+                                  ACTIVE_CONFIG_JSON=json.dumps(closed), CANDIDATE_CONFIG_JSON=json.dumps(closed),
+                                  ROLLBACK_CONFIG_JSON=json.dumps(closed))
+
+    def run_release(self, **changes):
+        return self.h.run_release(**changes)
+
+    def assert_broadcast_untouched(self) -> None:
+        compose = [c for c in self.h.topology_calls() if c.startswith("compose|")]
+        self.assertTrue(compose)
+        # Every adopted call, release/checker/rollback: removal is the last file.
+        self.assertTrue(all(c.split("|")[2].endswith(",removal") for c in compose), compose)
+        self.assertFalse([c for c in compose if "broadcast-worker" in c.split("|", 3)[3]], compose)
+        self.assertFalse([c for c in self.h.calls() if c.startswith("created|") and "broadcast" in c])
+        dedicated, precursor = "%064x" % 0xcc, self.contract["broadcast"]["precursor"]
+        self.assertFalse([c for c in self.h.topology_calls() if c.startswith("stop|")
+                          and (dedicated in c or precursor in c)])
+
+    def test_success_releases_only_siblings_and_persists_dedicated_override(self):
+        result = self.run_release()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assert_broadcast_untouched()
+        self.assertIn(f"created|{self.h.new}|normal|{SIBLINGS}", self.h.calls())
+        override = (self.h.new / "docker-compose.override.yml").read_text()
+        self.assertEqual(override, TOPOLOGY["overlay"](self.contract, "sha256:%064d" % 2, SHA_NEW))
+        self.assertTrue(override.rstrip().endswith('"broadcast-worker": !reset null}}'))
+        self.assertEqual(json.loads((self.h.new / "release-topology.json").read_text()), self.contract)
+        self.assertEqual((self.h.root / "current").resolve(), self.h.new.parent)
+
+    def test_digest_promotion_pins_siblings_only(self):
+        image = "ghcr.io/haniellevi/pastorai-lionclaw-v1-backend@sha256:" + "1" * 64
+        result = self.run_release(RELEASE_IMAGE_REF=image)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assert_broadcast_untouched()
+        self.assertEqual((self.h.new / "docker-compose.override.yml").read_text(),
+                         TOPOLOGY["overlay"](self.contract, image, SHA_NEW))
+
+    def test_rollback_and_checker_keep_broadcast_out_of_the_permanent_project(self):
+        result = self.run_release(HEALTH_EXIT="1")
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assert_broadcast_untouched()
+        kinds = {c.split("|")[2] for c in self.h.topology_calls() if c.startswith("compose|")}
+        self.assertEqual(kinds, {"base,topology,removal", "base,topology,pin,removal",
+                                 "base,topology,checker,pin,removal"})
+        self.assertIn(f"created|{self.h.old}|normal|{SIBLINGS}", self.h.calls())
+        self.assertTrue(any(f"docker|{self.h.old}|compose start --wait " in c and c.endswith(SIBLINGS)
+                            for c in self.h.calls()))
+        self.assertEqual((self.h.root / "current").resolve(), self.h.old.parent)
+
+    def test_second_broadcast_during_rollback_stops_in_human_recovery(self):
+        result = self.run_release(HEALTH_EXIT="1", WORLD_EXTRA_BROADCAST="project", WORLD_EXTRA_BROADCAST_ON_START="1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("stranger project member left untouched", result.stderr)
+        self.assertFalse([c for c in self.h.topology_calls() if c.startswith("stop|") and "%064x" % 0xee in c])
+        self.assertFalse(any(f"docker|{self.h.old}|compose start --wait" in c for c in self.h.calls()))
+        self.assertTrue((self.h.new / "configuration.fixture").exists())
+
+    def test_open_broadcast_inventory_refuses_before_effects(self):
+        for changes in ({"WORLD_EXTRA_BROADCAST": "argv"}, {"WORLD_EXTRA_BROADCAST": "project"},
+                        {"WORLD_EXTRA_BROADCAST": "name"}, {"WORLD_DEDICATED_STOPPED": "1"},
+                        {"WORLD_DEDICATED_UNHEALTHY": "1"}, {"WORLD_DEDICATED_DUPLICATE": "1"},
+                        {"WORLD_DEDICATED_IMAGE": "8"}, {"WORLD_PRECURSOR_RUNNING": "1"},
+                        {"WORLD_PRECURSOR_MISSING": "1"}, {"WORLD_LEGACY_RUNNING": "broadcast-worker"},
+                        {"WORLD_LEGACY_MISSING": "broadcast-worker"}, {"BROADCAST_IMAGE_SHA": "d" * 40}):
+            with self.subTest(changes=changes):
+                self.h.trace.unlink(missing_ok=True)
+                self.h.assert_no_effects(self.run_release(**changes))
+
+    def test_active_override_that_could_recreate_broadcast_refuses_before_any_docker_call(self):
+        for damage in (lambda: self.active_override.unlink(),
+                       lambda: self.active_override.write_text(
+                           TOPOLOGY["overlay"](topology_contract(), "sha256:%064d" % 1, SHA_OLD)),
+                       lambda: self.active_override.write_text(
+                           self.active_override.read_text() + 'services: {"broadcast-worker": {}}\n'),
+                       lambda: self.active_override.write_text(
+                           TOPOLOGY["overlay"](self.contract, "sha256:%064d" % 1, SHA_NEW))):
+            with self.subTest(damage=damage):
+                self.active_override.write_text(TOPOLOGY["overlay"](self.contract, "sha256:%064d" % 1, SHA_OLD))
+                damage()
+                self.h.trace.unlink(missing_ok=True)
+                result = self.run_release()
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("active maintenance override not dedicated", result.stderr)
+                self.assertEqual(self.h.calls(), [])
+                self.assertFalse((self.h.new / "configuration.fixture").exists())
+
+    def test_untrusted_or_partial_dedicated_contract_refuses_before_any_docker_call(self):
+        broadcast = self.contract["broadcast"]
+        for bad in (dedicated_contract(containers=topology_contract()["containers"]),
+                    {k: v for k, v in self.contract.items() if k != "broadcast"},
+                    dedicated_contract(broadcast={**broadcast, "project": PROJECT}),
+                    dedicated_contract(broadcast={**broadcast, "image": "pastorai-backend:latest"}),
+                    dedicated_contract(broadcast={**broadcast, "precursor": "4" * 64}),
+                    topology_contract(broadcast=broadcast)):
+            with self.subTest(bad=bad):
+                self.h.contract_path.write_text(json.dumps(bad))
+                self.h.trace.unlink(missing_ok=True)
+                result = self.run_release()
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("active release topology missing or invalid", result.stderr)
+                self.assertEqual(self.h.calls(), [])
 
 
 class CompatibleReleaseTest(unittest.TestCase):
