@@ -398,17 +398,18 @@ def _overview_db() -> tuple[Session, Engine, uuid.UUID, uuid.UUID]:
     # As colunas JSONB da reunião não existem no SQLite: tabela só com o que a conta lê.
     session.execute(
         text(
-            "CREATE TABLE celula_reuniao (igreja_id TEXT, celula_id TEXT, data DATE, "
+            "CREATE TABLE celula_reuniao (id CHAR(32) PRIMARY KEY, igreja_id TEXT, celula_id TEXT, data DATE, "
             "hora TEXT, status TEXT, relatorio_status TEXT)"
         )
     )
     session.execute(
         text(
             "INSERT INTO celula_reuniao VALUES "
-            "(:igreja, :celula, :data, '19:30', :status, :relatorio)"
+            "(:id, :igreja, :celula, :data, '19:30', :status, :relatorio)"
         ),
         [
             {
+                "id": uuid.uuid4().hex,
                 "igreja": igreja_id.hex,
                 "celula": celula.hex,
                 "data": data,
