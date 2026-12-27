@@ -50,6 +50,8 @@ from app.domain.cell_requests import (
     MEMBER_TIPOS,
     OPEN_STATUSES,
     STATUS_AGUARDANDO,
+    STATUS_REJEITADA,
+    TIPO_MULTIPLICACAO,
     InvalidPayload,
     conflict_pessoa_id,
     referenced_pessoa_ids,
@@ -101,6 +103,7 @@ class ResubmitRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     payload_proposto: dict | None = None
+    motivo: str | None = None
 
 
 class ApproveRequest(BaseModel):
@@ -108,6 +111,7 @@ class ApproveRequest(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
+    expected_updated_at: dt.datetime | None = None
     idempotency_key: str | None = None
 
 
@@ -116,6 +120,7 @@ class DecisionRequest(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
+    expected_updated_at: dt.datetime | None = None
     observacao_central: str | None = None
 
 
@@ -160,7 +165,7 @@ class CellRequestOut(BaseModel):
             decidido_por=str(s.decidido_por) if s.decidido_por else None,
             decidido_em=s.decidido_em,
             created_at=s.created_at,
-            updated_at=s.updated_at,
+            updated_at=cell_requests_service.request_version(s),
         )
 
 
@@ -268,7 +273,17 @@ def _with_names(
             )
         ).all()
         nomes.update((str(row_id), nome) for row_id, nome in rows)
+    is_central = current_user.has_any_role(["pastor"])
     for item, citadas, destino in zip(itens, pessoas, destinos, strict=True):
+        if (
+            not is_central
+            and item.tipo == TIPO_MULTIPLICACAO
+            and item.status == STATUS_REJEITADA
+        ):
+            message = "A Central recusou a solicitação."
+            if item.observacao_central:
+                message += f" Confira o motivo abaixo.\n{item.observacao_central}"
+            item.observacao_central = message
         item.celula_nome = nomes.get(item.celula_id)
         item.solicitante_nome = nomes.get(item.solicitante_id)
         item.nomes_citados = {v: nomes[v] for v in (*citadas, destino) if v in nomes}
@@ -570,6 +585,7 @@ def resubmit_cell_request(
         solicitacao=solicitacao,
         actor_pessoa_id=actor_pessoa_id,
         new_payload=new_payload,
+        new_motivo=body.motivo,
     )
     return CellRequestOut.from_model(updated)
 
@@ -630,6 +646,7 @@ def approve_cell_request(
 
     updated = cell_requests_service.approve(
         db,
+        expected_updated_at=body.expected_updated_at if body else None,
         solicitacao=solicitacao,
         cell=cell,
         actor_pessoa_id=actor_pessoa_id,
@@ -663,6 +680,7 @@ def reject_cell_request(
 
     updated = cell_requests_service.reject(
         db,
+        expected_updated_at=body.expected_updated_at,
         solicitacao=solicitacao,
         actor_pessoa_id=actor_pessoa_id,
         observacao_central=observacao,
@@ -694,6 +712,7 @@ def request_adjustment_cell_request(
 
     updated = cell_requests_service.request_adjustment(
         db,
+        expected_updated_at=body.expected_updated_at,
         solicitacao=solicitacao,
         actor_pessoa_id=actor_pessoa_id,
         observacao_central=observacao,

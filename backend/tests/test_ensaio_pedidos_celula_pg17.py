@@ -216,7 +216,10 @@ def test_pedido_recusado_nao_muda_nada(engine, painel, tipo):  # noqa: F811
 
     assert _status(_responder(painel, cena.paulo, pedido, "reject")()) == [(200, "")]
     [recusado] = _pedidos(painel, cena.lia)
-    assert (recusado["status"], recusado["observacao_central"]) == ("rejeitada", RECADO)
+    recado = RECADO
+    if tipo == "multiplicacao":
+        recado = f"A Central recusou a solicitação. Confira o motivo abaixo.\n{RECADO}"
+    assert (recusado["status"], recusado["observacao_central"]) == ("rejeitada", recado)
     assert _aprovar(painel, cena.rute, pedido)().status_code == 409
     assert _retrato(engine) == antes
     if tipo not in DE_MEMBRO:  # recusado, o líder pode pedir de novo
