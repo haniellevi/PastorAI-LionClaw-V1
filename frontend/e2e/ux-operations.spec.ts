@@ -22,9 +22,7 @@ const meetings: Reuniao[] = [
 const meeting: NextMeetingBody = { id: meetings[0]!.id, celula_id: cell.id, data: meetings[0]!.data, hora: "19:30", local: "Local fictício", tema: meetings[0]!.tema, minha_presenca: "nao_confirmou" };
 const tree: TreeNode[] = [{ id: "ops-root", nome: "Liderança de exemplo", tipo: "pastor", children: [{ id: "ops-branch", nome: "Responsável de exemplo com nome longo", tipo: "membro", children: [{ id: "ops-leaf", nome: "Pessoa da descendência", tipo: "membro", children: [] }] }] }];
 const dashboard: CentralDashboard = { relatorios_pendentes: 0, solicitacoes_aguardando: 0, celulas_com_alerta: 0, multiplicacoes_pendentes: 1, avisos_recentes: 0, materiais_recentes: 0 };
-const today = new Intl.DateTimeFormat("sv-SE", { timeZone: "America/Sao_Paulo" }).format(new Date());
-const initialEvent: EventItem = { id: "ops-event", titulo: "Evento de exemplo aguardando confirmação", data: today, hora: "19:00", descricao: "Detalhes fictícios para a revisão", googleEventId: "ops-google", sincronizado: true, status: "a_confirmar", origem: "google", tipo: "reuniao" };
-const pendingReport: ReportItem = { id: "ops-meeting-B", celulaId: cell.id, celulaNome: cell.nome, semana: currentIsoWeekInSaoPaulo(), status: "pendente", dataReuniao: today, presentes: null, visitantes: null, decisoes: null, oferta: null, observacoes: null };
+const initialEvent: Omit<EventItem, "data"> = { id: "ops-event", titulo: "Evento de exemplo aguardando confirmação", hora: "19:00", descricao: "Detalhes fictícios para a revisão", googleEventId: "ops-google", sincronizado: true, status: "a_confirmar", origem: "google", tipo: "reuniao" };
 
 function pageOf<T>(items: T[]): ApiPage<T> { return { items, page: 1, pageSize: 200, total: items.length }; }
 
@@ -34,10 +32,14 @@ const permissions: PermissionMatrix = {
 };
 
 async function fixtures(page: Page) {
+  const now = new Date(await page.evaluate(() => Date.now()));
+  const today = new Intl.DateTimeFormat("sv-SE", { timeZone: "America/Sao_Paulo" }).format(now);
+  const currentWeek = currentIsoWeekInSaoPaulo(now);
+  const pendingReport: ReportItem = { id: "ops-meeting-B", celulaId: cell.id, celulaNome: cell.nome, semana: currentWeek, status: "pendente", dataReuniao: today, presentes: null, visitantes: null, decisoes: null, oferta: null, observacoes: null };
   const writes: Array<{ path: string; body: unknown }> = [];
   const reportQueries: string[] = [];
   const reports = new Map<string, ReportOut>(meetings.map((item) => [item.id, { meeting_id: item.id, data: item.data, tema: item.tema, relatorio_status: "rascunho", oferta_valor: null, observacoes: null, presencas: [], visitantes: [], records: [] }]));
-  let event = { ...initialEvent };
+  let event: EventItem = { ...initialEvent, data: today };
   const controls = { leader: false, pastorLeader: false, member: false, failReports: false, failEnviar: false };
   await page.route(`${API_URL}/**`, async (route) => {
     const request = route.request();
@@ -80,7 +82,7 @@ async function fixtures(page: Page) {
       reportQueries.push(url.search);
       if (controls.failReports) { status = 500; data = { detail: "Falha fictícia ao carregar relatórios." }; }
       else {
-        const semana = url.searchParams.get("semana") ?? currentIsoWeekInSaoPaulo();
+        const semana = url.searchParams.get("semana") ?? currentWeek;
         const dataReuniao = semana === pendingReport.semana ? today
           : new Date(Date.parse(today) - 7 * 86_400_000).toISOString().slice(0, 10);
         const pending = { ...pendingReport, semana, dataReuniao };
@@ -123,7 +125,10 @@ async function fixtures(page: Page) {
   return { controls, writes, reportQueries };
 }
 
-test.beforeEach(async ({ request }) => resetHarness(request));
+test.beforeEach(async ({ page, request }) => {
+  await page.clock.setFixedTime(new Date());
+  await resetHarness(request);
+});
 
 test("uma resposta atrasada da célula anterior não substitui a seleção atual", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 1000 });
