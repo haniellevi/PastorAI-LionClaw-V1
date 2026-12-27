@@ -446,19 +446,30 @@ test("Enviar (contrato futuro 200) consulta aptos, pendências e histórico sem 
   expectCleanBrowser(safety);
 });
 
-test('líder de célula alcança Enviar (contrato futuro 200) e consulta panorama sem decisão da Central', async ({ page }) => {
+test("líder de célula mantém atalhos sem consultar o panorama restrito à Central", async ({ page }) => {
   const safety = await armBrowserSafety(page);
   await showHiddenFeatures(page);
   await loginThroughUi(page);
   const fixture = await fixtures(page);
   fixture.controls.leader = true;
+  const panoramaReads: string[] = [];
+  page.on("request", (request) => {
+    const { pathname } = new URL(request.url());
+    if (request.method() === "GET" && ["/enviar/pessoas", "/enviar/historico"].includes(pathname)) {
+      panoramaReads.push(pathname);
+    }
+  });
+
   await page.reload();
-  await page.goto('/#enviar');
-  const panorama = page.getByRole('region', { name: 'Pessoas e histórico de Enviar' });
-  await expect(panorama).toBeVisible();
-  await expect(panorama.getByText('Nenhuma pessoa neste filtro.', { exact: true })).toBeVisible();
-  await expect(panorama.getByRole('link', { name: 'Decidir na Central de Célula', exact: true })).toHaveCount(0);
-  await expect(page.getByRole('region', { name: 'Avaliar aptidão', exact: true })).toHaveCount(0);
+  await page.goto("/#enviar");
+  await expect(page.getByRole("heading", { name: "Enviar", exact: true, level: 1 })).toBeVisible();
+  const actions = page.getByRole("navigation", { name: "Ações de Enviar", exact: true });
+  await expect(actions.getByRole("link", { name: "Solicitar multiplicação em Minha Célula", exact: true })).toBeVisible();
+  await expect(actions.getByRole("link", { name: "Decidir na Central de Célula", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("region", { name: "Nomeações", exact: true })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Pessoas e histórico de Enviar", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("region", { name: "Avaliar aptidão", exact: true })).toHaveCount(0);
+  expect(panoramaReads).toEqual([]);
   expect(fixture.writes).toEqual([]);
   expectCleanBrowser(safety);
 });
