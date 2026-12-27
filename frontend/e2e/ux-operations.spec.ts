@@ -5,7 +5,7 @@ import type { ReportOut } from "../src/lib/cell-meetings-api";
 import type { CentralDashboard } from "../src/lib/cell-central-api";
 import type { EventItem } from "../src/lib/events-api";
 import type { TreeNode } from "../src/lib/g12-api";
-import type { ReportItem } from "../src/lib/reports-api";
+import { currentIsoWeekInSaoPaulo, type ReportItem } from "../src/lib/reports-api";
 import type { MeResult } from "../src/lib/api";
 import type { Contact, ContactDetail } from "../src/lib/contacts-api";
 import type { Page as ApiPage, TeamMember } from "../src/lib/dashboard-api";
@@ -24,7 +24,7 @@ const tree: TreeNode[] = [{ id: "ops-root", nome: "Liderança de exemplo", tipo:
 const dashboard: CentralDashboard = { relatorios_pendentes: 0, solicitacoes_aguardando: 0, celulas_com_alerta: 0, multiplicacoes_pendentes: 1, avisos_recentes: 0, materiais_recentes: 0 };
 const today = new Intl.DateTimeFormat("sv-SE", { timeZone: "America/Sao_Paulo" }).format(new Date());
 const initialEvent: EventItem = { id: "ops-event", titulo: "Evento de exemplo aguardando confirmação", data: today, hora: "19:00", descricao: "Detalhes fictícios para a revisão", googleEventId: "ops-google", sincronizado: true, status: "a_confirmar", origem: "google", tipo: "reuniao" };
-const pendingReport: ReportItem = { id: "ops-meeting-B", celulaId: cell.id, celulaNome: cell.nome, semana: "2026-W40", status: "pendente", dataReuniao: "2026-09-23", presentes: null, visitantes: null, decisoes: null, oferta: null, observacoes: null };
+const pendingReport: ReportItem = { id: "ops-meeting-B", celulaId: cell.id, celulaNome: cell.nome, semana: currentIsoWeekInSaoPaulo(), status: "pendente", dataReuniao: today, presentes: null, visitantes: null, decisoes: null, oferta: null, observacoes: null };
 
 function pageOf<T>(items: T[]): ApiPage<T> { return { items, page: 1, pageSize: 200, total: items.length }; }
 
@@ -79,7 +79,16 @@ async function fixtures(page: Page) {
     else if (method === "GET" && path === "/reports") {
       reportQueries.push(url.search);
       if (controls.failReports) { status = 500; data = { detail: "Falha fictícia ao carregar relatórios." }; }
-      else data = pageOf([pendingReport, { ...pendingReport, id: "ops-received", status: "recebido", presentes: 1, visitantes: 0, decisoes: 0, oferta: 0 }]);
+      else {
+        const semana = url.searchParams.get("semana") ?? currentIsoWeekInSaoPaulo();
+        const dataReuniao = semana === pendingReport.semana ? today
+          : new Date(Date.parse(today) - 7 * 86_400_000).toISOString().slice(0, 10);
+        const pending = { ...pendingReport, semana, dataReuniao };
+        data = pageOf([pending, { ...pending, id: "ops-received", status: "recebido", presentes: 1, visitantes: 0, decisoes: 0, oferta: 0 }]);
+      }
+    }
+    else if (method === "GET" && path === "/reports/weekly-coverage") {
+      data = { semana: url.searchParams.get("semana"), sem_reuniao: [], reunioes: [] };
     }
     else {
       const reportMatch = path.match(/^\/cell-meetings\/(ops-meeting-[AB])\/report$/);
