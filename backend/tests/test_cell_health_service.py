@@ -63,7 +63,7 @@ def _session(**kwargs) -> CellSession:
 # ===========================================================================
 def test_meeting_of_today_only_owes_a_report_after_its_time() -> None:
     today = dt.date(2026, 9, 10)
-    session = _session(reunioes=[
+    session = _session(cells=[make_cell()], reunioes=[
         make_reuniao(reuniao_id=f"r-{hora}", data=today, hora=hora)
         for hora in ("09:00", "20:00", None)
     ])

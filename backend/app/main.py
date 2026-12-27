@@ -27,6 +27,7 @@ from app.performance import PerformanceRegistry, RequestTelemetryMiddleware
 from app.routers import (
     agent,
     assistant,
+    church_ai_usage,
     auth,
     broadcasts,
     calendar,
@@ -262,6 +263,7 @@ def create_app() -> FastAPI:
     app.include_router(dashboard.router)
     app.include_router(agent.router)
     app.include_router(assistant.router)
+    app.include_router(church_ai_usage.router)
     app.include_router(reports.router)
     app.include_router(broadcasts.router)
     app.include_router(events.router)

@@ -63,6 +63,7 @@ from app.services.cell_report_application import (
     prepare_cell_report_proposal_cycle,
     propose_cell_report_from_cycle,
 )
+from app.services.cell_report_literal_sim import LiteralSimSource, select_report_command
 from app.services.cell_report_turn_uow import (
     CellReportTurnStageResult,
     CellReportTurnUnitOfWorkError,
@@ -70,7 +71,6 @@ from app.services.cell_report_turn_uow import (
     build_cell_report_turn_reply_effect_payload,
     stage_confirmed_cell_report_turn,
 )
-
 
 CELL_REPORT_OPERATIONAL_PURPOSE: Final = (
     PurposeConsentPurpose.TAREFAS_OPERACIONAIS
@@ -142,7 +142,7 @@ def _canonical_utc(value: object, code: CellReportCoordinatorErrorCode) -> dt.da
         offset = value.utcoffset()
         if offset is None:
             _reject(code)
-        return value.astimezone(dt.timezone.utc)
+        return value.astimezone(dt.UTC)
     except (OverflowError, TypeError, ValueError):
         _reject(code)
 
@@ -150,7 +150,7 @@ def _canonical_utc(value: object, code: CellReportCoordinatorErrorCode) -> dt.da
 def _utc_now() -> dt.datetime:
     """Coordinator-owned clock; callers cannot backdate a consent permit."""
 
-    return dt.datetime.now(dt.timezone.utc)
+    return dt.datetime.now(dt.UTC)
 
 
 def _safe_equal(value: object, expected: str) -> bool:
@@ -824,6 +824,8 @@ def stage_confirmed_whatsapp_cell_report(
     target: CellReportMeetingTarget,
     reply_reservation: CellReportReplyReservation,
     consent_gate: OperationalConsentGate = DENY_ALL_OPERATIONAL_CONSENT_GATE,
+    literal_sim_enabled: bool = False,
+    literal_sim_source: LiteralSimSource | None = None,
 ) -> CellReportConfirmationStageResult:
     """Flush a confirmed report, audit and V2 pending reply as one stage.
 
@@ -867,13 +869,24 @@ def stage_confirmed_whatsapp_cell_report(
         pre_payload_reservation.key,
     ):
         _reject(CellReportCoordinatorErrorCode.REPLY_RESERVATION_INVALID)
+    command = select_report_command(
+        db,
+        text=context.text,
+        source=literal_sim_source if literal_sim_enabled is True else None,
+        igreja_id=context.igreja_id,
+        conversation_id=context.conversation_id,
+        person_id=context.actor_pessoa_id,
+        inbound_id=context.inbound_message_id,
+        meeting_id=resolved_target.meeting_id,
+        now=_utc_now(),
+    )
     try:
         submission_payload = build_cell_report_confirmation_effect_payload(
             igreja_id=context.igreja_id,
             reuniao_id=resolved_target.meeting_id,
             conversa_id=context.conversation_id,
             ator_pessoa_id=context.actor_pessoa_id,
-            command=context.text,
+            command=command,
         )
         submission_intent = build_agent_effect_intent(
             identity,
@@ -930,7 +943,7 @@ def stage_confirmed_whatsapp_cell_report(
             reuniao_id=resolved_target.meeting_id,
             conversa_id=context.conversation_id,
             ator_pessoa_id=context.actor_pessoa_id,
-            command=context.text,
+            command=command,
             turn_identity=identity,
             submission_intent=submission_intent,
             audit_intent=audit_intent,

@@ -132,6 +132,11 @@ class DashboardSession:
         d0 = descs[0]
         ent = d0.get("entity")
         name = d0.get("name")
+        if ent is Pessoa and name == "pessoa_id":
+            return _Res(rows=[
+                SimpleNamespace(pessoa_id=self.pessoa_id, papel=role)
+                for role in self.roles
+            ])
         if ent is AppUser:
             # select(AppUser) (auth) vs select(AppUser.pessoa_id) (escopo).
             if name == "pessoa_id":
@@ -237,6 +242,7 @@ def _overview_db() -> tuple[Session, Engine, uuid.UUID, uuid.UUID]:
             Celula.__table__,
             CelulaMembro.__table__,
             AppUser.__table__,
+            UserRole.__table__,
         ],
     )
     session = Session(engine, expire_on_commit=False)
@@ -422,9 +428,24 @@ def _overview_db() -> tuple[Session, Engine, uuid.UUID, uuid.UUID]:
     return session, engine, leader_id, igreja_id
 
 
-def test_overview_aggregates_preserve_response_with_three_executes() -> None:
+def _register_overview_actor(session, igreja_id, role, pessoa_id=None):
+    user_id = uuid.uuid4()
+    session.add(AppUser(
+        id=user_id,
+        igreja_id=igreja_id,
+        pessoa_id=pessoa_id,
+        clerk_user_id="clerk_overview_test",
+        nome="Pessoa fictícia",
+        email="overview@example.invalid",
+    ))
+    session.add(UserRole(igreja_id=igreja_id, user_id=user_id, papel=role))
+    session.commit()
+    return _current_user(app_user_id=user_id, igreja_id=igreja_id, roles={role})
+
+
+def test_overview_aggregates_and_revalidates_access() -> None:
     session, engine, _leader_id, igreja_id = _overview_db()
-    app_user_id = uuid.uuid4()
+    actor = _register_overview_actor(session, igreja_id, "admin")
     statements: list[str] = []
     event.listen(
         engine,
@@ -434,12 +455,7 @@ def test_overview_aggregates_preserve_response_with_three_executes() -> None:
         ),
     )
 
-    result = overview(
-        session,
-        _current_user(
-            app_user_id=app_user_id, igreja_id=igreja_id, roles={"admin"}
-        ),
-    )
+    result = overview(session, actor)
 
     assert result.model_dump() == {
         "scope": "igreja",
@@ -448,8 +464,8 @@ def test_overview_aggregates_preserve_response_with_three_executes() -> None:
         "celulasAtivas": 2,
         "lideresCelula": 1,
         "semInteresse": 1,
-        # A Central conta toda reunião da igreja, inclusive de célula inativa.
-        "relatoriosPendentes": 2,
+        # O resumo usa o mesmo universo de células ativas da fila.
+        "relatoriosPendentes": 1,
         "porTipo": {
             "contato": 1,
             "visitante": 1,
@@ -466,23 +482,13 @@ def test_overview_aggregates_preserve_response_with_three_executes() -> None:
             "enviar": 2,
         },
     }
-    assert len(statements) == 3
+    assert len(statements) == 5
     session.close()
 
 
 def test_overview_cell_scope_uses_only_active_canonical_memberships() -> None:
     session, engine, leader_id, igreja_id = _overview_db()
-    app_user_id = uuid.uuid4()
-    session.add(
-        AppUser(
-            id=app_user_id,
-            igreja_id=igreja_id,
-            pessoa_id=leader_id,
-            nome="Lider",
-            email="lider@example.com",
-        )
-    )
-    session.commit()
+    actor = _register_overview_actor(session, igreja_id, "lider_celula", leader_id)
     statements: list[str] = []
     event.listen(
         engine,
@@ -492,14 +498,7 @@ def test_overview_cell_scope_uses_only_active_canonical_memberships() -> None:
         ),
     )
 
-    result = overview(
-        session,
-        _current_user(
-            app_user_id=app_user_id,
-            igreja_id=igreja_id,
-            roles={"lider_celula"},
-        ),
-    )
+    result = overview(session, actor)
 
     assert result.scope == "celula"
     # Inclui líder, visitante e CSIM com vínculo ativo em célula ativa.
@@ -516,32 +515,15 @@ def test_overview_cell_scope_uses_only_active_canonical_memberships() -> None:
     assert result.porEtapa["enviar"] == 0
     # Exclui o relatório da célula inativa.
     assert result.relatoriosPendentes == 1
-    assert len(statements) == 4
+    assert len(statements) == 6
     session.close()
 
 
 def test_overview_cell_scope_without_led_active_cells_is_empty() -> None:
     session, _engine, _leader_id, igreja_id = _overview_db()
-    app_user_id = uuid.uuid4()
-    session.add(
-        AppUser(
-            id=app_user_id,
-            igreja_id=igreja_id,
-            pessoa_id=uuid.uuid4(),
-            nome="Sem celulas",
-            email="sem-celulas@example.com",
-        )
-    )
-    session.commit()
+    actor = _register_overview_actor(session, igreja_id, "lider_celula", uuid.uuid4())
 
-    result = overview(
-        session,
-        _current_user(
-            app_user_id=app_user_id,
-            igreja_id=igreja_id,
-            roles={"lider_celula"},
-        ),
-    )
+    result = overview(session, actor)
 
     assert result == OverviewOut.empty("celula")
     session.close()

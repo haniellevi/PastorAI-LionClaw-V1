@@ -282,7 +282,7 @@ class BrevoClient:
         return self._send_transactional(
             to=[
                 {
-                    "email": to_email,
+                    "email": to_email.strip(),
                     # O Brevo só aceita até 70 letras aqui; no texto o nome vai inteiro.
                     "name": nome[:70],
                     "contactPixelTrackingConsent": False,
@@ -302,7 +302,7 @@ class BrevoClient:
             self._settings.password_reset_ttl_minutes,
         )
         return self._send_transactional(
-            to=[{"email": to_email, "contactPixelTrackingConsent": False}],
+            to=[{"email": to_email.strip(), "contactPixelTrackingConsent": False}],
             subject="Redefina sua senha com segurança — Igreja 12",
             html_content=html_content,
             text_content=text_content,

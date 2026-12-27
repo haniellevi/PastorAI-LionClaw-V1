@@ -14,7 +14,7 @@ any `papeis` the client narrows to.
 
 from __future__ import annotations
 
-import logging
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field, field_validator
@@ -22,9 +22,7 @@ from sqlalchemy.orm import Session
 
 from app.db.session import get_db
 from app.deps import CurrentUser, get_current_user
-from app.services.assistant import answer_panel_message
-
-logger = logging.getLogger("pastorai.assistant")
+from app.services.assistant import answer_local_panel_message
 
 router = APIRouter(prefix="/assistant", tags=["assistant"])
 
@@ -56,11 +54,13 @@ class AssistantMessageRequest(BaseModel):
 class AssistantMessageResponse(BaseModel):
     """Result: the phrased reply plus role-permitted screen suggestions."""
 
+    modo: Literal["local"] = "local"
     resposta: str
     telasSugeridas: list[str]  # noqa: N815 - external contract
 
 
 @router.post("/message", response_model=AssistantMessageResponse)
+@router.post("/local", response_model=AssistantMessageResponse)
 def assistant_message(
     payload: AssistantMessageRequest,
     db: Session = Depends(get_db),
@@ -87,18 +87,13 @@ def assistant_message(
         if narrowed:
             effective_roles = narrowed
 
-    result = answer_panel_message(
+    result = answer_local_panel_message(
         db,
         igreja_id=current_user.igreja_id,
         roles=effective_roles,
         texto=payload.texto,
     )
 
-    logger.info(
-        "Panel assistant replied (llm=%s, telas=%d)",
-        result.llm_used,
-        len(result.telas_sugeridas),
-    )
     return AssistantMessageResponse(
         resposta=result.resposta,
         telasSugeridas=result.telas_sugeridas,

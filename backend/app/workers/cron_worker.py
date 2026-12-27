@@ -4,13 +4,7 @@ A standalone long-running process (`python -m app.workers.cron_worker`) that, on
 each tick:
 
   1. Runs the SLA engine sweep across tenants (charge/escalate blown deadlines).
-  2. Executes the rows of the `crons` table: recurring jobs (by `frequencia`) and
-     state-driven triggers (`gatilho_estado`), dispatching the configured `acao`.
-
-Cron actions are idempotent (the SLA engine dedupes its own dispatches), so a
-double tick never double-charges. Frequency scheduling uses an in-process
-last-run map; state-driven crons (those with a `gatilho_estado`) run every tick
-because they re-evaluate current state and act idempotently.
+  2. Inspects due rows of the `crons` table as descriptions.
 
 Graceful shutdown mirrors the queue worker: SIGTERM/SIGINT stop the loop and the
 DB session is released after each tick.
@@ -88,35 +82,6 @@ def _now() -> dt.datetime:
     return dt.datetime.now(dt.timezone.utc)
 
 
-# ---------------------------------------------------------------------------
-# Cron action handlers
-# ---------------------------------------------------------------------------
-def _action_sla(
-    session: Session,
-    cron: Cron,
-    engine: SlaEngine,
-    *,
-    progress_callback: Callable[[], None] | None = None,
-) -> int:
-    """Run the SLA engine for the cron's igreja (idempotent)."""
-    if progress_callback is None:
-        return len(engine.run_for_igreja(session, cron.igreja_id))
-    return len(
-        engine.run_for_igreja(
-            session,
-            cron.igreja_id,
-            progress_callback=progress_callback,
-        )
-    )
-
-
-def _is_sla_action(acao: str | None) -> bool:
-    if not acao:
-        return False
-    a = acao.lower()
-    return any(token in a for token in ("sla", "cobranca", "cobrança", "prazo"))
-
-
 def run_due_crons(
     session: Session,
     *,
@@ -125,12 +90,7 @@ def run_due_crons(
     last_run: dict[str, dt.datetime] | None = None,
     progress_callback: Callable[[], None] | None = None,
 ) -> int:
-    """Execute active crons that are due (recurring) or state-driven.
-
-    `last_run` is an in-process map {cron_id: instant} used only to throttle
-    recurring jobs; state-driven crons (with a `gatilho_estado`) always run.
-    Returns the number of cron rows actually dispatched.
-    """
+    """Inspect due descriptive routines and return the number executed."""
     now = now or _now()
     last_run = last_run if last_run is not None else {}
 
@@ -140,35 +100,13 @@ def run_due_crons(
     if progress_callback is not None:
         progress_callback()
 
-    dispatched = 0
     for cron in crons:
         if progress_callback is not None:
             progress_callback()
         if not _should_run(cron, now, last_run):
             continue
-        try:
-            if _is_sla_action(cron.acao):
-                _action_sla(
-                    session,
-                    cron,
-                    engine,
-                    progress_callback=progress_callback,
-                )
-            else:
-                logger.info(
-                    "Cron '%s' has no executable action handler (acao=%s); skipped",
-                    cron.nome,
-                    cron.acao,
-                )
-            last_run[str(cron.id)] = now
-            dispatched += 1
-        except Exception:  # noqa: BLE001 - one cron must not break the others
-            logger.exception("Cron '%s' execution failed", cron.nome)
-            session.rollback()
-        finally:
-            if progress_callback is not None:
-                progress_callback()
-    return dispatched
+        logger.debug("Descriptive routine skipped")
+    return 0
 
 
 def _should_run(

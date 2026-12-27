@@ -75,6 +75,16 @@ class Settings(BaseSettings):
     # padrão em TODOS os ambientes. O e-mail Brevo usa seu gate próprio para
     # permitir canário sem abrir os demais provedores.
     allow_real_sends: bool = Field(default=False)
+    allow_whatsapp_connection: bool = Field(default=False)
+    allow_whatsapp_manual_reply: bool = Field(default=False)
+
+    @property
+    def whatsapp_manual_reply_enabled(self) -> bool:
+        return self.external_sends_enabled and self.allow_whatsapp_manual_reply
+
+    @property
+    def whatsapp_connection_enabled(self) -> bool:
+        return self.external_sends_enabled and self.allow_whatsapp_connection
 
     # ---- Agenda: aviso de confirmação (EVT-7 PR1) ---------------------------
     # Liga o aviso síncrono à equipe interna quando um evento é confirmado

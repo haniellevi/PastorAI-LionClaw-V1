@@ -84,6 +84,9 @@ class _R:
     def all(self) -> list:
         return list(self._rows)
 
+    def __iter__(self):
+        return iter(self._rows)
+
 
 # ===========================================================================
 # Fake session
@@ -379,6 +382,25 @@ class CellSession:
         if ent is CelulaReuniao:
             if "row_number() over" in sql.lower():
                 return self._select_health_window(statement)
+            if name == "id" and "JOIN celulas" in sql:
+                predicates = self._eq_predicates(statement)
+                leader = predicates.pop("lider_id", None)
+                cells = {
+                    str(cell.id) for cell in self.cells
+                    if cell.ativo
+                    and str(cell.igreja_id) == predicates.get("igreja_id")
+                    and (leader is None or str(cell.lider_id) == leader)
+                }
+                rows = [
+                    row for row in self.reunioes
+                    if str(row.celula_id) in cells
+                    and all(str(getattr(row, key)) == value for key, value in predicates.items())
+                    and all(
+                        str(getattr(row, key)) != value
+                        for key, value in self._ne_predicates(statement).items()
+                    )
+                ]
+                return _R(rows=self._apply_order(rows, self._order_specs(statement)))
             if name == "data":  # count_pending_reports: só data e hora
                 return _R(
                     rows=[

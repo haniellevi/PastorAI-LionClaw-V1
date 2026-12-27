@@ -154,23 +154,21 @@ def test_unparseable_recurring_never_runs() -> None:
 # ---------------------------------------------------------------------------
 # run_due_crons
 # ---------------------------------------------------------------------------
-def test_sla_action_cron_invokes_engine() -> None:
-    cron = _cron(acao="rodar_sla_cobranca", frequencia="continuo")
-    session = FakeCronSession([cron])
+def test_free_text_is_inert_and_skips_do_not_count() -> None:
+    session = FakeCronSession([
+        _cron(acao=description, frequencia="continuo")
+        for description in ("não cobrar prazo", "rodar_sla_cobranca", "aviso interno", None)
+    ])
     engine = FakeEngine()
-    dispatched = run_due_crons(session, engine=engine, now=_T0, last_run={})
-    assert dispatched == 1
-    assert engine.calls == [cron.igreja_id]
-
-
-def test_non_sla_action_is_skipped_but_counted() -> None:
-    cron = _cron(acao="enviar_relatorio_semanal", frequencia="continuo")
-    session = FakeCronSession([cron])
-    engine = FakeEngine()
-    dispatched = run_due_crons(session, engine=engine, now=_T0, last_run={})
-    # It is "dispatched" (marked as run) but the engine is not touched.
-    assert dispatched == 1
+    last_run = {}
+    progress = []
+    assert run_due_crons(
+        session, engine=engine, now=_T0, last_run=last_run,
+        progress_callback=lambda: progress.append(True),
+    ) == 0
     assert engine.calls == []
+    assert last_run == {}
+    assert len(progress) == 5  # After discovery and once per inspected row.
 
 
 def test_not_due_cron_is_not_dispatched() -> None:
@@ -185,51 +183,51 @@ def test_not_due_cron_is_not_dispatched() -> None:
     assert engine.calls == []
 
 
-def test_failing_cron_rolls_back_and_does_not_break_others() -> None:
-    class _BoomEngine(FakeEngine):
-        def run_for_igreja(self, session, igreja_id, now=None):
-            raise RuntimeError("boom")
-
-    cron = _cron(acao="rodar_sla", frequencia="continuo")
-    session = FakeCronSession([cron])
-    dispatched = run_due_crons(
-        session, engine=_BoomEngine(), now=_T0, last_run={}
-    )
-    assert dispatched == 0
-    assert session.rolled_back is True
-
-
 # ---------------------------------------------------------------------------
 # CronWorker.tick
 # ---------------------------------------------------------------------------
-def test_tick_runs_sla_sweep_and_due_crons(monkeypatch) -> None:
-    cron = _cron(acao="rodar_sla", frequencia="continuo")
-    session = FakeCronSession([cron])
-    engine = FakeEngine()
-
-    # Stub the global sweep so tick() does not need a real tenant set.
+def test_tick_runs_one_normal_sweep_with_tenant_rollback(monkeypatch) -> None:
+    import app.services.sla_engine as sla_module
     import app.workers.cron_worker as worker_module
 
-    monkeypatch.setattr(
-        worker_module,
-        "run_all_igrejas",
-        lambda s, e, now, session_factory=None, progress_callback=None: 3,
-    )
-    monkeypatch.setattr(
-        worker_module,
-        "run_pending_plan_changes",
-        lambda s, session_factory=None, progress_callback=None: 0,
-    )
+    cron = _cron(acao="não cobrar prazo", frequencia="continuo")
+    other = uuid.uuid4()
+    shared = FakeCronSession([])
+    rows = iter([[cron.igreja_id], [cron.igreja_id, other], [cron]])
+    shared.execute = lambda _statement: _FakeResult(next(rows))
+    tenant_sessions = [FakeCronSession([]), FakeCronSession([])]
+    sessions = iter([shared, *tenant_sessions])
+    pinned = {}
 
-    worker = CronWorker(
-        session_factory=lambda: session, engine=engine, tick_seconds=300
-    )
+    def pin(session, igreja_id, *, source):
+        assert source == "cron_sla"
+        pinned[igreja_id] = session
+
+    class Engine(FakeEngine):
+        def run_for_igreja(self, session, igreja_id, now=None, *, progress_callback=None):
+            assert session is pinned[igreja_id]
+            assert now == _T0
+            handled = super().run_for_igreja(
+                session, igreja_id, now, progress_callback=progress_callback
+            )
+            if igreja_id == cron.igreja_id:
+                raise RuntimeError("falha simulada de SLA")
+            return handled
+
+    monkeypatch.setattr(sla_module, "mark_tenant_scoped", pin)
+    monkeypatch.setattr(worker_module, "run_pending_plan_changes", lambda *_a, **_k: 0)
+    engine = Engine()
+    worker = CronWorker(session_factory=lambda: next(sessions), engine=engine, tick_seconds=300)
+    monkeypatch.setattr(worker, "_purge_oauth_flows", lambda _now: 0)
     counters = worker.tick(now=_T0)
 
-    assert counters["sla_handled"] == 3
-    assert counters["crons_run"] == 1
-    assert counters["plan_changes_completed"] == 0
-    assert session.closed is True
+    assert counters["sla_handled"] == 1
+    assert counters["crons_run"] == 0
+    assert sorted(engine.calls) == sorted([cron.igreja_id, other])
+    assert pinned[cron.igreja_id].rolled_back
+    assert not pinned[other].rolled_back
+    assert not shared.rolled_back
+    assert shared.closed and all(session.closed for session in tenant_sessions)
 
 
 def test_tick_includes_autoupgrade_plan_change_pass(monkeypatch) -> None:
@@ -288,7 +286,7 @@ def test_tick_isolates_plan_change_failure_from_sla_and_crons(monkeypatch) -> No
     counters = worker.tick(now=_T0)
 
     assert counters["sla_handled"] == 3
-    assert counters["crons_run"] == 1
+    assert counters["crons_run"] == 0
     assert counters["plan_changes_completed"] == 0
     assert session.closed is True
 

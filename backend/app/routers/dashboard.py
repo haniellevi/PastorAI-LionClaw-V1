@@ -11,14 +11,14 @@ from __future__ import annotations
 
 import uuid
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from sqlalchemy import Text, case, cast, func, select
 from sqlalchemy.orm import Session
 
 from app.db.models import AppUser, Celula, CelulaMembro, Pessoa
 from app.db.session import get_db
-from app.deps import CurrentUser, require_screen
+from app.deps import CENTRAL_ROLES, CurrentUser, require_screen
 from app.domain.dashboard_overview import (
     ETAPA_BUCKETS,
     TIPO_BUCKETS,
@@ -26,6 +26,8 @@ from app.domain.dashboard_overview import (
     normalize_counts,
 )
 from app.services.cell_health_service import count_pending_reports
+
+from app.services.today_report_access import read_report_access
 
 router = APIRouter(prefix="/dashboard", tags=["dashboard"])
 
@@ -72,7 +74,10 @@ def overview(
     células. Quem não tem visão completa nem lidera células recebe zeros.
     """
 
+    initial_user, initial_person = read_report_access(db, current_user)
     full = has_full_overview(current_user.roles)
+    if full and not has_full_overview(initial_user.roles):
+        raise HTTPException(403, "Acesso alterado")
     person_filter = None
     cell_filter = None
     pessoa_id = None
@@ -92,7 +97,10 @@ def overview(
                 select(
                     AppUser.pessoa_id.label("pessoa_id"),
                     has_cells.label("has_cells"),
-                ).where(AppUser.id == uuid.UUID(current_user.app_user_id))
+                ).where(
+                    AppUser.id == uuid.UUID(current_user.app_user_id),
+                    AppUser.igreja_id == uuid.UUID(current_user.igreja_id),
+                )
             )
             .mappings()
             .one_or_none()
@@ -102,8 +110,13 @@ def overview(
             or scope_row["pessoa_id"] is None
             or not scope_row["has_cells"]
         ):
+            _, final_person = read_report_access(db, current_user)
+            if final_person != initial_person:
+                raise HTTPException(403, "Acesso alterado")
             return OverviewOut.empty(scope)
         pessoa_id = scope_row["pessoa_id"]
+        if pessoa_id != initial_person:
+            raise HTTPException(403, "Acesso alterado")
         person_filter = (
             select(CelulaMembro.id)
             .join(Celula, Celula.id == CelulaMembro.celula_id)
@@ -182,6 +195,26 @@ def overview(
         cells_q = cells_q.where(cell_filter)
     cells = db.execute(cells_q).mappings().one()
 
+    igreja_id = uuid.UUID(current_user.igreja_id)
+    central = (
+        current_user.has_any_role(CENTRAL_ROLES)
+        and initial_user.has_any_role(CENTRAL_ROLES)
+    )
+    leader = None if central else initial_person
+    pending = (
+        count_pending_reports(db, igreja_id, lider_id=leader)
+        if central or leader is not None
+        else 0
+    )
+
+    final_user, final_person = read_report_access(db, current_user)
+    if (
+        (full and not has_full_overview(final_user.roles))
+        or (central and not final_user.has_any_role(CENTRAL_ROLES))
+        or ((not full or leader is not None) and final_person != initial_person)
+    ):
+        raise HTTPException(403, "Acesso alterado")
+
     return OverviewOut(
         scope=scope,
         total=int(pessoa["total"]),
@@ -189,9 +222,7 @@ def overview(
         celulasAtivas=int(cells["ativas"]),
         lideresCelula=int(cells["lideres"]),
         semInteresse=int(pessoa["sem_interesse"]),
-        relatoriosPendentes=count_pending_reports(
-            db, uuid.UUID(current_user.igreja_id), lider_id=pessoa_id
-        ),
+        relatoriosPendentes=pending,
         porTipo=por_tipo,
         porEtapa=por_etapa,
     )

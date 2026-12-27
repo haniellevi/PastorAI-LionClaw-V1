@@ -1,18 +1,14 @@
-"""Enviar (CAP58c E4 e E5): detalhe v1 de uma pessoa e registro de decisão.
-
-As coleções ``GET /enviar/pessoas`` e ``GET /enviar/historico`` continuam
-inexistentes (404) enquanto UV/CD faltarem.
-"""
-from typing import Literal
+"""Leituras de Enviar e registro de decisão individual."""
+from typing import Annotated, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, ConfigDict, ValidationError, model_validator
 from sqlalchemy.orm import Session
 
 from app.db.session import get_db
 from app.deps import CurrentUser, require_central
-from app.services import enviar_decisoes, enviar_detalhe
+from app.services import enviar_colecoes, enviar_decisoes, enviar_detalhe
 
 router = APIRouter(prefix="/enviar", tags=["enviar"])
 
@@ -61,3 +57,26 @@ def registrar_avaliacao(
     decisao = enviar_decisoes.registrar_decisao(db, user, pessoa_id, pedido)
     db.commit()
     return decisao
+
+
+@router.get("/pessoas")
+def listar_pessoas(
+    db: Annotated[Session, Depends(get_db)],
+    user: Annotated[CurrentUser, Depends(require_central)],
+    q: str = Query("", max_length=100),
+    page: int = Query(1, ge=1, le=1_000_000),
+    page_size: int = Query(25, ge=1, le=100),
+    grupo: Literal["todos", "aptos", "pendentes"] = "todos",
+) -> dict:
+    return enviar_colecoes.carregar(db, user, q=q, page=page, page_size=page_size, grupo=grupo)
+
+
+@router.get("/historico")
+def listar_historico(
+    db: Annotated[Session, Depends(get_db)],
+    user: Annotated[CurrentUser, Depends(require_central)],
+    q: str = Query("", max_length=100),
+    page: int = Query(1, ge=1, le=1_000_000),
+    page_size: int = Query(25, ge=1, le=100),
+) -> dict:
+    return enviar_colecoes.carregar(db, user, q=q, page=page, page_size=page_size)

@@ -1166,7 +1166,16 @@ class _FakeEvoConnect:
         return self.result
 
 
-def test_post_connection_number_forces_reset_reconnect(app) -> None:
+@pytest.fixture
+def connection_management_enabled(monkeypatch):
+    settings = get_settings().model_copy(update={
+        "allow_real_sends": True,
+        "allow_whatsapp_connection": True,
+    })
+    monkeypatch.setattr(whatsapp_router, "get_settings", lambda: settings)
+
+
+def test_post_connection_number_forces_reset_reconnect(app, connection_management_enabled) -> None:
     # Um número explícito é pedido de código: rota SEMPRE por reconnect (reset da
     # sessão), mesmo com action="connect" — senão uma sessão QR já em "connecting"
     # faria o Evolution ignorar o número. O número é higienizado (só dígitos).
@@ -1196,7 +1205,7 @@ def test_post_connection_number_forces_reset_reconnect(app) -> None:
     assert session.committed is True
 
 
-def test_post_connection_qr_path_ignores_saved_number(app) -> None:
+def test_post_connection_qr_path_ignores_saved_number(app, connection_management_enabled) -> None:
     # Caminho QR (sem número no payload) não reaproveita o número salvo: "Gerar
     # novo QR" (reconnect sem número) não pode virar pedido de código.
     from app.services.evolution import ConnectionResult
@@ -1259,7 +1268,7 @@ def test_post_connection_blocks_ministerial_conflict(app) -> None:
     assert session.committed is False
 
 
-def test_post_connection_allows_when_no_conflict(app) -> None:
+def test_post_connection_allows_when_no_conflict(app, connection_management_enabled) -> None:
     # Número sem pessoa ministerial correspondente conecta normalmente (guard não
     # atrapalha o caminho feliz).
     from app.services.evolution import ConnectionResult
