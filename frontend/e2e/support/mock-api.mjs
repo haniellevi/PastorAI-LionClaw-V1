@@ -410,6 +410,16 @@ const server = createServer(async (request, response) => {
       sendJson(response, 200, churchCadastro);
       return;
     }
+    if (method === "GET" && pathname === "/pedidos-dados/capacidade") {
+      record.status = 200;
+      sendJson(response, 200, { disponivel: false, titular: false, admin: false });
+      return;
+    }
+    if (method === "GET" && pathname === "/enviar/pedidos-lideranca/capacidade") {
+      record.status = 200;
+      sendJson(response, 200, { solicitar: false, aprovar: false });
+      return;
+    }
     if (method === "GET" && pathname === "/dashboard/today-reports") {
       record.status = 200;
       sendJson(response, 200, {

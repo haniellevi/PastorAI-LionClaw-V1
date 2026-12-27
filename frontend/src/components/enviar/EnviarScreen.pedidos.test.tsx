@@ -10,8 +10,15 @@ vi.mock('@/lib/hidden-features',()=>({isHidden:(parte:string)=>estado.escondidas
 vi.mock('@/lib/auth-context',()=>({useAuth:()=>({token:'fake',user:{roles:estado.roles},expireSession:estado.expire})}));
 vi.mock('@/lib/multiplicacoes-api',()=>({getMultiplicacoesList:async()=>({pendentes:[],registradas:[]})}));
 vi.mock('@/lib/enviar-api',()=>({getEnviarPessoas:async()=>({available:false}),getEnviarHistorico:async()=>({available:false})}));
-vi.mock('./AberturaForm',()=>({AberturaForm:()=><p>Formulário de abertura</p>}));
-vi.mock('./NomeacaoForm',()=>({NomeacaoForm:()=><p>Formulário de nomeação</p>}));
+vi.mock('./PedidosLideranca',async()=>{
+ const {useEffect}=await import('react');
+ return {PedidosLideranca:({abertura,nomeacao,onDisponivel}:{
+  abertura:boolean; nomeacao:boolean; onDisponivel:(valor:boolean)=>void;
+ })=>{
+  useEffect(()=>onDisponivel(abertura || nomeacao),[abertura,nomeacao,onDisponivel]);
+  return <>{abertura && <p>Formulário de abertura</p>}{nomeacao && <p>Formulário de nomeação</p>}</>;
+ }};
+});
 vi.mock('../minha-celula/MyRequestsList',()=>({MyRequestsList:()=><p>Lista dos meus pedidos</p>}));
 globalThis.IS_REACT_ACT_ENVIRONMENT=true;
 

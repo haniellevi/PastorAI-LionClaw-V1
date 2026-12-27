@@ -10,6 +10,7 @@
  */
 import { useEffect, useMemo, useState } from "react";
 
+import { MountedDataRequests } from "@/components/pedidos-dados/MountedDataRequests";
 import { useAuth } from "@/lib/auth-context";
 import { ADMIN_NAV_SECTIONS, SCREEN_META } from "@/lib/navigation";
 import { appSurfaceHref } from "@/lib/surface";
@@ -131,6 +132,7 @@ export function AdminAppShell() {
           menuOpen={mobileOpen}
           onMenuToggle={() => setMobileOpen((v) => !v)}
         />
+        <MountedDataRequests admin />
         <ScreenView route={resolvedBase} param={resolvedParam} />
       </main>
     </div>

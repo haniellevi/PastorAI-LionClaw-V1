@@ -7,6 +7,7 @@
  */
 import { useCallback, useEffect, useState } from "react";
 
+import { MountedDataRequests } from "@/components/pedidos-dados/MountedDataRequests";
 import { useAuth } from "@/lib/auth-context";
 import { clearAuthedResponseCache } from "@/lib/dashboard-api";
 import { SCREEN_META } from "@/lib/navigation";
@@ -187,6 +188,7 @@ export function AppShell() {
           <ChurchAiUsage key={JSON.stringify([user.appUserId, user.churchId, user.roles, token])} token={token} churchId={user.churchId} />
         )}
         <JourneyStepper />
+        <MountedDataRequests />
         <ScreenView route={resolvedBase} param={resolvedParam} />
       </main>
       <BottomNav

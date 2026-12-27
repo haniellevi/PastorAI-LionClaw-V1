@@ -5,6 +5,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { NomeacaoForm } from './NomeacaoForm';
 import type { CellRequest } from '@/lib/cell-requests-api';
 const mocks=vi.hoisted(()=>({create:vi.fn(),resubmit:vi.fn()}));
+vi.mock('./PedidosLideranca',()=>({PedidosLideranca:()=> <p>Fluxo com capacidade de liderança</p>}));
 vi.mock('@/lib/auth-context',()=>({useAuth:()=>({expireSession:vi.fn()})}));
 vi.mock('@/lib/cell-requests-api',()=>({createRequest:mocks.create,resubmitRequest:mocks.resubmit}));
 vi.mock('@/lib/lookup-api',()=>({
@@ -24,12 +25,10 @@ async function mount(request?:CellRequest){
  }
  return {el,click};
 }
-it('coordenação escolhe célula e candidato e cria proposta tipada sem nomear',async()=>{
- const {el,click}=await mount();
- await click('Célula sintética');await click('Candidato sintético');
- await act(async()=>el.querySelector('form')!.requestSubmit());
- expect(mocks.create).toHaveBeenCalledWith('fake',{celula_id:'cell',tipo:'nomear_lider',payload_proposto:{novo_lider_id:'person'}});
- expect(el.textContent).toContain('Solicitação enviada para aprovação');
+it('novo pedido usa a fronteira com verificação de capacidade',async()=>{
+ const {el}=await mount();
+ expect(el.textContent).toContain('Fluxo com capacidade de liderança');
+ expect(mocks.create).not.toHaveBeenCalled();
 });
 it('autor ajusta o candidato por reenvio da solicitação existente',async()=>{
  const request={id:'request',celula_id:'cell',tipo:'nomear_lider'} as CellRequest;

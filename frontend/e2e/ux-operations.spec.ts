@@ -54,10 +54,15 @@ async function fixtures(page: Page) {
     }
     if (path === "/auth/me" && (controls.leader || controls.member)) data = { appUserId: "00000000-0000-4000-8000-000000000001", churchId: "00000000-0000-4000-8000-000000000002", email: "admin.e2e@example.test", nome: controls.leader ? "Líder de exemplo" : "Membro de exemplo", chatNome: controls.leader ? "Líder" : "Membro", roles: controls.pastorLeader ? ["pastor", "lider_celula"] : [controls.leader ? "lider_celula" : "membro"], isOwner: false, igrejaNome: "Igreja Laboratório", igrejaLogoUrl: null } satisfies MeResult;
     else if (method === "GET" && path === "/roles/permissions") data = { matriz: permissions };
+    else if (method === "GET" && path === "/contacts/lookup") data = { items: [{ id: "pessoa-ficticia", nome: "Pessoa fictícia" }], total: 1, page: 1, pageSize: 25 };
+    else if (method === "GET" && path === "/cells/lookup") data = { items: [{ id: cell.id, nome: cell.nome }], total: 1, page: 1, pageSize: 25 };
     else if (method === "GET" && path === "/contacts") data = pageOf<Contact>([{id:"ops-leader",nome:"Líder sintético de exemplo",telefone:"5500000000000",email:null,genero:null,tipo:"membro",etapa:"discipular",subetapa:null,acompanhamento:null,semInteresse:false,semInteresseMotivo:null,presencasCelula:0,aceitouJesus:false,celulaId:null,liderId:null,aptoLider:true,liderDeCelula:true}]);
     else if (method === "GET" && path === "/contacts/ops-leader") data = {id:"ops-leader",nome:"Líder sintético de exemplo",telefone:"5500000000000",email:null,genero:null,tipo:"membro",etapa:"discipular",subetapa:null,acompanhamento:null,semInteresse:false,semInteresseMotivo:null,presencasCelula:0,aceitouJesus:false,celulaId:null,liderId:null,aptoLider:true,liderDeCelula:true,faixaEtaria:null,endereco:null,celulaNome:null,liderNome:null,arquivada:false,consentimento:false,optout:false,origem:null,primeiroContato:null,criadoEm:null} satisfies ContactDetail;
     else if (method === "GET" && path === "/team") data = pageOf<TeamMember>([]);
-    else if (method === "GET" && path === "/cells") data = pageOf([cell, otherCell]);
+    else if (method === "GET" && path === "/cells") {
+      const query = (url.searchParams.get("q") ?? "").trim().toLocaleLowerCase("pt-BR");
+      data = pageOf([cell, otherCell].filter(item => item.nome.toLocaleLowerCase("pt-BR").includes(query)));
+    }
     else if (method === "GET" && path === "/cells/me/leading") data = [{ id: cell.id, nome: cell.nome }];
     else if (method === "GET" && path === "/cells/me/next-meeting") data = { meeting };
     else if (method === "GET" && path === "/cells/me/history") data = { items: [{ data: "2026-09-23", tema: "Histórico de exemplo", minha_presenca: "participou", meus_visitantes_indicados: [] }], page: 1, page_size: 20, total: 1 };
@@ -71,6 +76,7 @@ async function fixtures(page: Page) {
     else if (method === "GET" && path === "/cell-central/pending-reports") data = { items: [], page: 1, page_size: 20 };
     else if (method === "GET" && path === "/cell-central/health") data = { cells: [] };
     else if (method === "GET" && ["/cell-requests", "/cell-materials", "/cell-notices"].includes(path)) data = pageOf([]);
+    else if (method === "GET" && path === "/enviar/pedidos-lideranca/capacidade") data = { solicitar: true, aprovar: !controls.leader };
     // Contrato futuro de /enviar (200). O backend publicado responde 404: ver cap58b-enviar-indisponivel.spec.ts (opt-in).
     else if (method === "GET" && ["/enviar/pessoas", "/enviar/historico"].includes(path)) data = { items: [], total: 0, page: 1, page_size: 25 };
     else if (method === "GET" && path === "/multiplicacoes") {
@@ -427,6 +433,10 @@ test("Enviar (contrato futuro 200) consulta aptos, pendências e histórico sem 
   await page.route(`${API_URL}/enviar/**`, async route => {
     const url = new URL(route.request().url());
     if (route.request().method() === 'OPTIONS') { await route.fulfill({ status: 204, headers: { 'Access-Control-Allow-Origin': APP_URL, 'Access-Control-Allow-Headers': 'Authorization, Content-Type' } }); return; }
+    if (url.pathname.endsWith("/pedidos-lideranca/capacidade")) {
+      await route.fulfill({ status: 200, headers: { "Access-Control-Allow-Origin": APP_URL }, json: { solicitar: true, aprovar: true } });
+      return;
+    }
     queries.push(url.search);
     const history = url.pathname.endsWith('/historico');
     const items = history ? [{ id: 'hist-synthetic', tipo: 'nomear_lider', status: 'aprovada', criada_em: '2026-10-18T12:00:00Z', decidido_em: null, celula_id: cell.id }] : url.searchParams.get('grupo') === 'aptos' ? [] : [{ id: 'person-synthetic', nome: 'Pessoa em formação', situacao: 'pendente', origem: 'legado', apto_lider: false, ultima_avaliacao: null, pendencias: [{ criterio: 'uv', estado: 'indisponivel_nesta_base', descricao: 'UV: indisponível nesta base' }] }];
@@ -758,3 +768,56 @@ for (const scenario of ["publicado", "com versão", "resposta perdida", "regra d
     }
   });
 }
+
+test("Enviar e Central mostram bairro e recusa de Reencontro", async ({ page }, testInfo) => {
+  const safety = await armBrowserSafety(page);
+  await showHiddenFeatures(page);
+  await loginThroughUi(page);
+  const fixture = await fixtures(page);
+  const recusas: string[] = [];
+  const id = "pedido-ficticio";
+  await page.route(`${API_URL}/enviar/pedidos-lideranca**`, async route => {
+    const path = new URL(route.request().url()).pathname;
+    const cors = {
+      "Access-Control-Allow-Origin": APP_URL,
+      "Access-Control-Allow-Headers": "Authorization, Content-Type",
+      "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+    };
+    if (route.request().method() === "OPTIONS") {
+      await route.fulfill({ status: 204, headers: cors });
+    } else if (path.endsWith("/capacidade")) {
+      await route.fulfill({ headers: cors, json: { solicitar: true, aprovar: true } });
+    } else if (path.endsWith(`/${id}/aprovar`) && route.request().method() === "POST") {
+      recusas.push(id);
+      await route.fulfill({ status: 422, headers: cors, json: { detail: "A pessoa ainda não fez o Reencontro." } });
+    } else if (route.request().method() === "GET") {
+      await route.fulfill({ headers: cors, json: [{
+        id, candidato: "Pessoa fictícia", celula_id: null, celula_nome: null,
+        nome: "Célula fictícia", bairro: "Bairro fictício", cobertura: "Equipe fictícia",
+      }] });
+    } else {
+      await route.fallback();
+    }
+  });
+  for (const largura of [390, 1280]) {
+    await page.setViewportSize({ width: largura, height: 900 });
+    await page.goto("/#enviar");
+    const formulario = page.getByRole("form", { name: "Solicitar liderança de célula" });
+    await expect(formulario.getByLabel("Bairro")).toBeVisible();
+    await formulario.screenshot({ path: testInfo.outputPath(`enviar-${largura}.png`) });
+    await page.goto("/#central-celula");
+    await page.getByRole("tab", { name: "Solicitações" }).click();
+    const fila = page.getByRole("region", { name: "Pedidos de liderança" });
+    await expect(fila.getByText("Bairro Bairro fictício")).toBeVisible();
+    await fila.getByRole("button", { name: "Aprovar abertura" }).click();
+    await expect(fila.getByRole("alert")).toHaveText("A pessoa ainda não fez o Reencontro.");
+    await expect(fila.getByRole("button", { name: "Aprovar abertura" })).toBeVisible();
+    await fila.screenshot({ path: testInfo.outputPath(`central-${largura}.png`) });
+  }
+  expect(recusas).toEqual([id, id]);
+  expect(fixture.writes).toEqual([]);
+  expectCleanBrowser({
+    ...safety,
+    consoleErrors: safety.consoleErrors.filter(message => !/^Failed to load resource: the server responded with a status of 422/.test(message)),
+  });
+});

@@ -17,6 +17,7 @@ interface Fixture {
   holdPessoas: Promise<void> | null;
   enviar: Array<{ method: string; path: string; status: number }>;
   contactLookups: number;
+  capacidade404: number;
   writes: Array<{ method: string; path: string }>;
 }
 
@@ -38,7 +39,7 @@ async function fulfill(route: Route, status: number, data: unknown) {
 }
 
 async function fixtures(page: Page, mode: Mode, role: Fixture["role"] = "admin"): Promise<Fixture> {
-  const fixture: Fixture = { mode, role, holdPessoas: null, enviar: [], contactLookups: 0, writes: [] };
+  const fixture: Fixture = { mode, role, holdPessoas: null, enviar: [], contactLookups: 0, capacidade404: 0, writes: [] };
   await page.route(`${API_URL}/**`, async (route) => {
     const request = route.request();
     const url = new URL(request.url());
@@ -55,6 +56,15 @@ async function fixtures(page: Page, mode: Mode, role: Fixture["role"] = "admin")
       return;
     }
     if (method === "GET" && path === "/roles/permissions") { await fulfill(route, 200, { matriz: { pastor: ["dashboard", "central-celula", "minha-celula", "enviar"], lider_celula: ["dashboard", "minha-celula", "enviar"] } }); return; }
+    if (method === "GET" && path === "/enviar/pedidos-lideranca/capacidade") {
+      if (fixture.mode === "publicado404") {
+        fixture.capacidade404 += 1;
+        await fulfill(route, 404, { detail: "Not Found" });
+      } else {
+        await fulfill(route, 200, { solicitar: false, aprovar: false });
+      }
+      return;
+    }
     if (path.startsWith("/enviar/")) {
       const collection = method === "GET" && (path === "/enviar/pessoas" || path === "/enviar/historico");
       if (collection && path === "/enviar/pessoas" && fixture.holdPessoas) await fixture.holdPessoas;
@@ -83,7 +93,7 @@ async function fixtures(page: Page, mode: Mode, role: Fixture["role"] = "admin")
 
 const expected404 = /^Failed to load resource: the server responded with a status of 404\b/;
 function expectOnly404s(safety: Awaited<ReturnType<typeof armBrowserSafety>>, fixture: Fixture) {
-  const count = fixture.enviar.filter((entry) => entry.status === 404).length;
+  const count = fixture.enviar.filter((entry) => entry.status === 404).length + fixture.capacidade404;
   expect(safety.consoleErrors.filter((message) => expected404.test(message))).toHaveLength(count);
   expectCleanBrowser({ ...safety, consoleErrors: safety.consoleErrors.filter((message) => !expected404.test(message)) });
 }
@@ -156,7 +166,7 @@ test("pastor com backend publicado (404): indisponibilidade explícita, sem look
     await expect(panorama(page).getByRole("search")).toHaveCount(0);
     await expect(page.locator("#enviar-pessoa")).toHaveCount(0);
     await expect(page.getByText("Nova célula sintética", { exact: true })).toBeVisible();
-    await expect(page.getByRole("region", { name: "Nomeações", exact: true })).toBeVisible();
+    await expect(page.getByRole("region", { name: "Meus pedidos", exact: true })).toBeVisible();
     // Links e botões vizinhos têm espaço entre si: nenhum fica colado no outro.
     expect(await menorVao(panorama(page).getByRole("navigation", { name: "Ações de Enviar" }))).toBeGreaterThanOrEqual(8);
     expect(await menorVao(panorama(page).getByRole("group", { name: "Visualização de Enviar" }))).toBeGreaterThanOrEqual(8);
@@ -188,16 +198,17 @@ test("resposta de pessoas retida: Aptidão verifica sem lookup e, ao liberar o 4
   let release!: () => void;
   fixture.holdPessoas = new Promise<void>((resolve) => { release = resolve; });
   const formLookups = fixture.contactLookups;
-  await page.goto("/#enviar");
+  await page.getByRole("navigation", { name: "Menu principal" })
+    .getByRole("link", { name: "Enviar", exact: true }).click();
   await expect(aptidao(page).getByRole("status")).toHaveText("Verificando disponibilidade da avaliação…");
   await expect(page.locator("#enviar-pessoa")).toHaveCount(0);
   await expect(aptidao(page).getByRole("button")).toHaveCount(0);
-  // Só os dois candidatos dos formulários CAP-33 (fora do recorte) consultam pessoas.
-  await expect.poll(() => fixture.contactLookups - formLookups).toBe(2);
+  // Sem capacidade dos pedidos, nenhum formulário consulta pessoas.
+  await expect.poll(() => fixture.contactLookups - formLookups).toBe(0);
   release();
   fixture.holdPessoas = null;
   await expect(aptidao(page).getByRole("status")).toContainText("ainda não aparece aqui");
-  expect(fixture.contactLookups - formLookups).toBe(2);
+  expect(fixture.contactLookups - formLookups).toBe(0);
   expect(fixture.enviar).toEqual([{ method: "GET", path: "/enviar/pessoas", status: 404 }]);
   expect(fixture.writes).toEqual([]);
   expectOnly404s(safety, fixture);
@@ -211,8 +222,8 @@ test("contrato futuro 200 → publicado 404 via Atualizar: painel desmonta, pess
   const before = fixture.contactLookups;
   await page.goto("/#enviar");
   await expect(page.locator("#enviar-pessoa")).toBeVisible();
-  // Com capacidade confirmada a Aptidão soma um lookup aos dois dos formulários.
-  await expect.poll(() => fixture.contactLookups - before).toBe(3);
+  // Apenas a Aptidão tem capacidade neste ensaio.
+  await expect.poll(() => fixture.contactLookups - before).toBe(1);
   await aptidao(page).getByRole("button", { name: person.nome, exact: true }).click();
   await expect(page.getByText("Decisão da coordenação", { exact: true })).toBeVisible();
   fixture.mode = "publicado404";
@@ -243,10 +254,10 @@ test("líder de célula com backend publicado (404): sem consulta do panorama e 
   await expect(aptidao(page)).toHaveCount(0);
   await expect(page.getByRole("navigation", { name: "Ações de Enviar" })
     .getByRole("link", { name: "Decidir na Central de Célula" })).toHaveCount(0);
-  await expect(page.getByRole("region", { name: "Nomeações", exact: true })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Meus pedidos", exact: true })).toBeVisible();
   const axe = await new AxeBuilder({ page }).include(".ops-v2").analyze();
   expect(axe.violations).toEqual([]);
   expect(fixture.enviar).toEqual([]);
   expect(fixture.writes).toEqual([]);
-  expectCleanBrowser(safety);
+  expectOnly404s(safety, fixture);
 });
