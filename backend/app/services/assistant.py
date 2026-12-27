@@ -77,6 +77,18 @@ def _fallback_reply(telas: list[str]) -> str:
     )
 
 
+def answer_local_panel_message(
+    session: Session, *, igreja_id: str, roles: list[str], texto: str
+) -> AssistantResult:
+    """Guide navigation using only the authenticated church's permissions."""
+    role_map = _role_permission_map(session, uuid.UUID(igreja_id))
+    telas = suggest_screens(texto, allowed_screens_for_roles(role_map, roles))
+    orientacao = "A ajuda apenas orienta a navegação."
+    if telas:
+        orientacao = f"Telas que você pode abrir: {', '.join(telas)}. {orientacao}"
+    return AssistantResult(resposta=orientacao, telas_sugeridas=telas)
+
+
 def _phrase_with_llm(
     cred: LlmCredential,
     model: str,

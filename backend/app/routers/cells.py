@@ -1037,7 +1037,8 @@ def descendencias(
     igreja_id = uuid.UUID(current_user.igreja_id)
     rows = db.execute(
         select(Pessoa.id, Pessoa.nome, Pessoa.tipo, Pessoa.lider_id).where(
-            Pessoa.igreja_id == igreja_id
+            Pessoa.igreja_id == igreja_id,
+            Pessoa.arquivada_em.is_(None),
         )
     ).all()
 
@@ -1054,18 +1055,23 @@ def descendencias(
         current_user.roles & {"lider_mult", "lider_celula"}
     )
 
+    path: set[str] = set()
+
     def build(node_id: str) -> TreeNode:
+        path.add(node_id)
         nome, tipo = info[node_id]
-        return TreeNode(
+        node = TreeNode(
             id=node_id,
             nome=nome,
             tipo=tipo,
             children=(
-                [build(cid) for cid in children.get(node_id, [])]
+                [build(cid) for cid in children.get(node_id, []) if cid not in path]
                 if allow_descendants
                 else []
             ),
         )
+        path.remove(node_id)
+        return node
 
     if normalized_root is not None:
         if normalized_root not in info:

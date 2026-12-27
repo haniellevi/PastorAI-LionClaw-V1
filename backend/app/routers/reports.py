@@ -2,6 +2,7 @@
 
 Endpoint:
   - GET /reports   relatórios da semana, um item por REUNIÃO materializada
+  - GET /reports/weekly-coverage   cobertura semanal por célula autorizada
 
 Fonte de verdade: ``celula_reuniao`` (+ ``relatorio_snapshot``). A tabela legada
 ``reports`` NÃO é lida aqui — ela nunca teve writer na aplicação, então o painel
@@ -27,21 +28,33 @@ import datetime as dt
 import logging
 import re
 import uuid
+from collections.abc import Callable
+from itertools import groupby
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel
 from sqlalchemy import nulls_last, select
 from sqlalchemy.orm import Session
 
-from app.db.models import Celula, CelulaReuniao
+from app.db.models import AppUser, Celula, CelulaReuniao
 from app.db.session import get_db
-from app.deps import CurrentUser, require_central
+from app.deps import CENTRAL_ROLES, CurrentUser, get_current_user, require_central
+from app.domain.cell_meetings_schedule import now_in_sao_paulo, report_is_overdue
 from app.domain.cell_report_snapshot import (
     CellReportSnapshotValidationError,
     has_cell_report_snapshot_schema_marker,
     validate_cell_report_snapshot_v2,
 )
-from app.domain.cell_meetings_schedule import now_in_sao_paulo, report_is_overdue
+from app.domain.cell_weekly_coverage import (
+    DeclarationConflict,
+    MeetingCoverage,
+    MissingMeeting,
+    WeeklyDeclaration,
+    WeeklyMeeting,
+    coverage_weeks,
+    project_cell_week,
+)
 from app.routers._common import Page, PaginationParams
 from app.services.cell_health_service import (
     ESTADO_COMPARECEU,
@@ -288,3 +301,139 @@ def list_reports(
         pageSize=pagination.page_size,
         total=total,
     )
+
+
+class CoverageMeetingOut(BaseModel):
+    celula_id: uuid.UUID
+    celula_nome: str
+    reuniao: MeetingCoverage
+
+
+class CoverageMissingOut(BaseModel):
+    celula_id: uuid.UUID
+    celula_nome: str
+    agenda: MissingMeeting
+
+
+class CoverageCellOut(BaseModel):
+    celula_id: uuid.UUID
+    celula_nome: str
+
+
+class CoverageConflictOut(CoverageCellOut):
+    motivos: tuple[DeclarationConflict, ...]
+
+
+def weekly_declarations() -> tuple[WeeklyDeclaration, ...]:
+    """Fonte vazia no laboratório. A prova injeta somente dados fictícios."""
+    return ()
+
+
+ScheduleReason = Literal["schedule_missing", "history_unverified", "slot_before_cell"]
+ScheduleReader = Callable[
+    [WeeklyDeclaration, dt.datetime, dt.datetime],
+    tuple[dt.datetime | None, ScheduleReason | None],
+]
+
+
+def weekly_schedule_reader() -> ScheduleReader:
+    """Fonte interna vazia até existir um provedor de vigência."""
+    return lambda key, created_at, now: (None, "history_unverified")
+
+
+class WeeklyCoverageOut(BaseModel):
+    semana: str
+    reunioes: list[CoverageMeetingOut]
+    sem_reuniao: list[CoverageMissingOut]
+    ausencias_declaradas: list[CoverageCellOut]
+    conflitos: list[CoverageConflictOut]
+    historico_agenda_desconhecido: list[CoverageCellOut]
+
+
+@router.get("/weekly-coverage")
+def list_weekly_coverage(
+    db: Annotated[Session, Depends(get_db)],
+    current_user: Annotated[CurrentUser, Depends(get_current_user)],
+    declarations: Annotated[tuple[WeeklyDeclaration, ...], Depends(weekly_declarations)],
+    read_schedule: Annotated[ScheduleReader, Depends(weekly_schedule_reader)],
+    semana: str | None = None,
+) -> WeeklyCoverageOut:
+    now = now_in_sao_paulo()
+    current, previous = coverage_weeks(now)
+    target_week = (semana or "").strip() or current_iso_week(now)
+    try:
+        monday, sunday = iso_week_bounds(target_week)
+        if monday not in (current, previous):
+            raise ValueError("Use a semana atual ou a anterior.")
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    igreja_id = uuid.UUID(current_user.igreja_id)
+    query = (
+        select(
+            Celula.id, Celula.nome, Celula.created_at,
+            CelulaReuniao.id, CelulaReuniao.data, CelulaReuniao.hora,
+            CelulaReuniao.status, CelulaReuniao.relatorio_status,
+        )
+        .outerjoin(
+            CelulaReuniao,
+            (CelulaReuniao.celula_id == Celula.id)
+            & (CelulaReuniao.igreja_id == igreja_id)
+            & CelulaReuniao.data.between(monday, sunday),
+        )
+        .where(Celula.igreja_id == igreja_id, Celula.ativo.is_(True))
+        .order_by(Celula.nome, Celula.id, CelulaReuniao.data, CelulaReuniao.hora, CelulaReuniao.id)
+    )
+    if not current_user.has_any_role(CENTRAL_ROLES):
+        actor = (
+            select(AppUser.pessoa_id)
+            .where(
+                AppUser.id == uuid.UUID(current_user.app_user_id),
+                AppUser.igreja_id == igreja_id,
+            )
+            .scalar_subquery()
+        )
+        query = query.where(Celula.lider_id == actor)
+
+    result = WeeklyCoverageOut(
+        semana=target_week,
+        reunioes=[],
+        sem_reuniao=[],
+        ausencias_declaradas=[],
+        conflitos=[],
+        historico_agenda_desconhecido=[],
+    )
+    for (cell_id, name), group in groupby(db.execute(query), lambda row: (row[0], row[1])):
+        rows = list(group)
+        created_at = rows[0][2]
+        key = WeeklyDeclaration(igreja_id, cell_id, monday)
+        slot, reason = read_schedule(key, created_at, now)
+        coverage = project_cell_week(
+            key=key,
+            declarations=declarations,
+            now=now,
+            ativo=True,
+            created_at=created_at,
+            dia_reuniao=None,
+            horario=None,
+            scheduled_at=slot,
+            meetings=[WeeklyMeeting(*row[3:]) for row in rows if row[3] is not None],
+        )
+        cell = CoverageCellOut(celula_id=cell_id, celula_nome=name)
+        if coverage.sem_reuniao and reason == "history_unverified":
+            result.historico_agenda_desconhecido.append(cell)
+        elif coverage.sem_reuniao and (
+            reason == "schedule_missing" or slot is not None
+        ):
+            result.sem_reuniao.append(
+                CoverageMissingOut(**cell.model_dump(), agenda=coverage.sem_reuniao)
+            )
+        if coverage.ausencia_declarada:
+            result.ausencias_declaradas.append(cell)
+        if coverage.conflitos:
+            result.conflitos.append(CoverageConflictOut(**cell.model_dump(), motivos=coverage.conflitos))
+        result.reunioes.extend(
+            CoverageMeetingOut(**cell.model_dump(), reuniao=meeting)
+            for meeting in coverage.reunioes
+        )
+    return result

@@ -56,6 +56,7 @@ MAX_WEBHOOK_BODY_BYTES = 1024 * 1024
 # Schemas
 # ---------------------------------------------------------------------------
 class ConnectionStatusOut(BaseModel):
+    gerenciamentoDisponivel: bool = False
     numero: str | None = None
     status: str  # online | offline | reconectando
     ultimaSync: str | None = None  # noqa: N815 - external contract camelCase
@@ -130,7 +131,10 @@ def get_connection(
     ).scalar_one_or_none()
 
     if conn is None:
-        return ConnectionStatusOut(numero=None, status="offline", ultimaSync=None)
+        return ConnectionStatusOut(
+            numero=None, status="offline", ultimaSync=None,
+            gerenciamentoDisponivel=get_settings().whatsapp_connection_enabled,
+        )
 
     numero = conn.numero
     status_val = conn.status or "offline"
@@ -200,10 +204,19 @@ def get_connection(
                 db.commit()
 
     return ConnectionStatusOut(
+        gerenciamentoDisponivel=get_settings().whatsapp_connection_enabled,
         numero=numero,
         status=status_val,
         ultimaSync=ultima.isoformat() if ultima else None,
     )
+
+
+def _require_connection_management() -> None:
+    if not get_settings().whatsapp_connection_enabled:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Alterações na conexão do WhatsApp estão desativadas.",
+        )
 
 
 @router.post("/connection", response_model=ConnectResponse)
@@ -237,6 +250,7 @@ def post_connection(
     if payload.action == "disconnect":
         if conn is None or not conn.instance:
             return ConnectResponse(status="offline", qr=None)
+        _require_connection_management()
         try:
             result = evolution.disconnect(conn.instance)
         except EvolutionError as exc:
@@ -284,6 +298,7 @@ def post_connection(
         else _instance_name(current_user.igreja_id)
     )
 
+    _require_connection_management()
     if conn is None:
         conn = WhatsappConnection(igreja_id=igreja_uuid, instance=instance)
         db.add(conn)

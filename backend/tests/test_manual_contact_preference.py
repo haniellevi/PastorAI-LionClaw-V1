@@ -117,10 +117,16 @@ class AttendanceFixture:
 
 def test_manual_text_delivery_for_consented_contact():
     fixture = AttendanceFixture(False)
-    out = send_message(
-        str(fixture.conv.id), SendMessageRequest(texto="Olá"),
-        db=fixture, current_user=fixture.actor, evolution=fixture,
-    )
+    settings = get_settings().model_copy(update={
+        "allow_real_sends": True,
+        "allow_whatsapp_manual_reply": True,
+    })
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr("app.routers.conversations.get_settings", lambda: settings)
+        out = send_message(
+            str(fixture.conv.id), SendMessageRequest(texto="Olá"),
+            db=fixture, current_user=fixture.actor, evolution=fixture,
+        )
     assert fixture.deliveries == ["*Atendente:*\nOlá"]
     assert fixture.commits == 1
     assert len(fixture.messages) == 1

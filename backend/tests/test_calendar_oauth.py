@@ -24,6 +24,7 @@ from sqlalchemy.sql.dml import Update
 from app.config import Settings, get_settings
 from app.db.models import AppUser, CalendarOAuthFlow, CalendarSync, Event, Igreja
 from app.db.session import get_db
+from app.routers.calendar import _has_return_proof as _real_return_proof
 from app.services.calendar_oauth_flows import hash_secret
 from app.services.clerk import get_clerk_client
 from app.services.google_oauth import (
@@ -51,6 +52,11 @@ _OUTRO_SUB = "google-sub-de-outra-conta"
 
 @pytest.fixture(autouse=True)
 def _allowlist(monkeypatch):
+    # Legacy state-machine tests isolate the return-cookie gate.
+    from app.routers import calendar
+
+    monkeypatch.setattr(calendar, "_has_return_proof", lambda *_: True)
+    monkeypatch.setattr(get_settings(), "google_calendar_import_enabled", True)
     """Origem do painel liberada; a API e o console master ficam de fora."""
     monkeypatch.setattr(
         get_settings(), "calendar_oauth_return_origins", f"{_ORIGIN}, https://app.x.com"
@@ -164,7 +170,7 @@ class _FlowSession:
                 assert "flow_secret_hash" in str(statement.whereclause), (
                     "finish só pode localizar o fluxo pelo hash do flowSecret"
                 )
-                return _Res(scalar=self.flow)
+                return _Res(scalar=self.flow if self.flow and self.flow.flow_secret_hash in statement.compile().params.values() else None)
             flow = self.flow  # select(...) — o redirect
             return _Res(
                 first=None
@@ -2229,3 +2235,39 @@ def test_fetch_userinfo_http_error_is_controlled(monkeypatch) -> None:
     _use_transport(monkeypatch, lambda request: httpx.Response(401, json={"e": "x"}))
     with pytest.raises(GoogleOAuthError):
         _configured_client().fetch_userinfo("at")
+
+
+def test_return_cookie_requires_both_proofs(app, crypto_enabled, monkeypatch):
+    from app.routers import calendar
+
+    # Restore the real cookie validator for the public contract.
+    monkeypatch.setattr(calendar, "_has_return_proof", _real_return_proof)
+    monkeypatch.setattr(get_settings(), "google_calendar_import_enabled", True)
+    app_user = make_app_user()
+    flow = _flow(app_user_id=uuid.UUID(str(app_user.id)), verifier_encrypted=crypto_enabled.encrypt_secret("fixture-verifier"))
+    session = _FlowSession(app_user=app_user, roles=["admin"], flow=flow)
+    oauth = _FakeOAuth(tokens=_tokens())
+    returning = _public_client(app, session)
+    result = _callback(returning, code="fixture-code", state=_STATE)
+    cookie_name = calendar._return_cookie_name(flow.state_hash)
+    proof = result.cookies.get(cookie_name)
+    assert proof
+    assert "HttpOnly" in result.headers["set-cookie"]
+    assert "Secure" in result.headers["set-cookie"]
+    assert proof not in result.headers["location"]
+    assert not _callback(returning, code="fixture-code", state=_STATE).cookies
+    flow.code_encrypted = crypto_enabled.encrypt_secret("fixture-code")
+
+    client = _client(app, ["admin"], session=session, oauth=oauth)
+    assert _finish(client).status_code == 202
+    client.cookies.set(cookie_name, crypto_enabled.encrypt_secret("calendar-return:other"))
+    assert _finish(client).status_code == 202
+    assert oauth.exchanges == []
+    client.cookies.set(cookie_name, proof)
+    assert _finish(client, "different-fixture-secret").status_code == 409
+    assert _finish(client).status_code == 200
+    session.sync = session.added[-1]
+    assert _finish(client).status_code == 200
+    assert len(oauth.exchanges) == 1
+    flow.expires_at = dt.datetime.now(dt.timezone.utc) - dt.timedelta(seconds=1)
+    assert _finish(client).status_code == 409

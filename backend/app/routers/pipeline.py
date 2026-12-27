@@ -44,6 +44,7 @@ from app.domain.consolidation import (
     pending_mandatory,
 )
 from app.domain.pipeline import (
+    ETAPAS_AVANCADAS,
     PIPELINE_PROMOTE_ROLES,
     PIPELINE_TENANT_WIDE_ROLES,
     PIPELINE_WRITE_ROLES,
@@ -60,6 +61,8 @@ from app.routers.contacts import (
     _active_leader_ids,
     _person_search_filters,
 )
+
+from app.services import jornada
 
 logger = logging.getLogger("pastorai.pipeline")
 
@@ -399,12 +402,17 @@ def update_pipeline(
             detail="Você não tem permissão para mover pessoas na jornada",
         )
 
-    pessoa = db.execute(
-        select(Pessoa).where(
-            Pessoa.id == uuid.UUID(payload.pessoaId),
-            *_pipeline_scope_filters(db, current_user, allow_own_person=False),
-        )
-    ).scalar_one_or_none()
+    avancada = payload.etapa in ETAPAS_AVANCADAS
+    if avancada:
+        jornada.autorizar(db, current_user, escrita=True)
+
+    consulta = select(Pessoa).where(
+        Pessoa.id == uuid.UUID(payload.pessoaId),
+        *_pipeline_scope_filters(db, current_user, allow_own_person=False),
+    )
+    if avancada:
+        consulta = consulta.with_for_update().execution_options(populate_existing=True)
+    pessoa = db.execute(consulta).scalar_one_or_none()
     if pessoa is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="Pessoa não encontrada"
@@ -417,6 +425,7 @@ def update_pipeline(
         target_subetapa=payload.subetapa,
         presencas_celula=pessoa.presencas_celula,
         aceitou_jesus=pessoa.aceitou_jesus,
+        autorizou_etapa_avancada=avancada,
     )
     if not result.allowed:
         raise HTTPException(
@@ -437,6 +446,30 @@ def update_pipeline(
         subetapa=pessoa.subetapa,
         tipo=pessoa.tipo,
     )
+
+
+class LiderMinisterialInput(BaseModel):
+    liderId: uuid.UUID  # noqa: N815
+
+
+@router.get("/pipeline/jornada/pessoas")
+def listar_jornada(
+    db: Annotated[Session, Depends(get_db)],
+    user: Annotated[CurrentUser, Depends(get_current_user)],
+    q: Annotated[str, Query(max_length=100)] = "",
+    lideres: bool = False,
+):
+    return [dict(row) for row in jornada.pessoas(db, user, q, lideres=lideres)]
+
+
+@router.put("/pipeline/jornada/pessoas/{pessoa_id}/lider")
+def definir_lider_ministerial(
+    pessoa_id: uuid.UUID,
+    payload: LiderMinisterialInput,
+    db: Annotated[Session, Depends(get_db)],
+    user: Annotated[CurrentUser, Depends(get_current_user)],
+):
+    return jornada.definir_lider(db, user, pessoa_id, payload.liderId)
 
 
 @router.post("/pipeline/fonovisita", response_model=FonovisitaResponse)

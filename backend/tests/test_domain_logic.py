@@ -120,7 +120,7 @@ def test_invalid_etapa_rejected() -> None:
     assert result.allowed is False
 
 
-def test_member_can_advance_freely() -> None:
+def test_member_can_advance_with_authorization() -> None:
     result = validate_transition(
         current_tipo="membro",
         current_etapa="consolidar",
@@ -128,6 +128,7 @@ def test_member_can_advance_freely() -> None:
         target_subetapa=None,
         presencas_celula=0,
         aceitou_jesus=False,
+        autorizou_etapa_avancada=True,
     )
     assert result.allowed is True
 

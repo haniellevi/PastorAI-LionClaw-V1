@@ -69,12 +69,24 @@ class Settings(BaseSettings):
     app_env: str = Field(default="development")
     app_base_url: str = Field(default="http://localhost:8000")
     frontend_url: str = Field(default="http://localhost:3000")
+    church_institutional_cadastro_enabled: bool = Field(default=False)
+    personal_data_requests_enabled: bool = Field(default=False)
 
     # ---- Guard de envios externos (B2) --------------------------------------
     # Efeitos REAIS (WhatsApp, cobrança, LLM, agenda) ficam DESLIGADOS por
     # padrão em TODOS os ambientes. O e-mail Brevo usa seu gate próprio para
     # permitir canário sem abrir os demais provedores.
     allow_real_sends: bool = Field(default=False)
+    allow_whatsapp_connection: bool = Field(default=False)
+    allow_whatsapp_manual_reply: bool = Field(default=False)
+
+    @property
+    def whatsapp_manual_reply_enabled(self) -> bool:
+        return self.external_sends_enabled and self.allow_whatsapp_manual_reply
+
+    @property
+    def whatsapp_connection_enabled(self) -> bool:
+        return self.external_sends_enabled and self.allow_whatsapp_connection
 
     # ---- Agenda: aviso de confirmação (EVT-7 PR1) ---------------------------
     # Liga o aviso síncrono à equipe interna quando um evento é confirmado
@@ -90,6 +102,8 @@ class Settings(BaseSettings):
     # igreja. As LEITURAS de célula (reuniões, presença, materiais, avisos) NÃO
     # dependem deste flag. Espelha a disciplina do PLANO-IMPLEMENTACAO-CELULAS.
     celulas_requests_enabled: bool = Field(default=False)
+    # Abertura de célula e nomeação têm rollout independente do fluxo legado.
+    celulas_pedidos_lideranca_enabled: bool = Field(default=False)
 
     # ---- Consolidação: convite de fonovisita com aceite em 24h (CAP55b) ------
     # Chave FECHADA por padrão. Só abre com marco de continuidade válido:
@@ -279,6 +293,7 @@ class Settings(BaseSettings):
     google_calendar_id: str = Field(default="primary")
 
     # ---- Google OAuth 2.0 (conectar a agenda existente por igreja - eventos F1)
+    google_calendar_import_enabled: bool = Field(default=False)
     google_oauth_client_id: str = Field(default="")
     google_oauth_client_secret: str = Field(default="")
     # Backend callback registrado no Google Cloud Console (ex.:

@@ -400,15 +400,20 @@ def _responder_no_painel(monkeypatch, settings: Settings, fone: str, *, midia: b
         ({"whatsapp_equipe_telefones": ""}, _EQUIPE),
         ({"whatsapp_equipe_telefones": f"{_EQUIPE},"}, _EQUIPE),
         ({"whatsapp_piloto_igreja_ids": ""}, _EQUIPE),
+        ({"allow_whatsapp_manual_reply": False}, _EQUIPE),
         ({}, _FORA),
     ],
-    ids=["envios fechados", "sem lista", "lista com erro", "sem piloto", "fora da lista"],
+    ids=[
+        "envios fechados", "sem lista", "lista com erro", "sem piloto",
+        "resposta manual fechada", "fora da lista",
+    ],
 )
 def test_painel_com_trava_geral_aberta_por_engano_nao_envia(
     rede, monkeypatch, config: dict, fone: str, midia: bool
 ) -> None:
     atendimento, arquivos, enviar = _responder_no_painel(
-        monkeypatch, _abertas(**config), fone, midia=midia
+        monkeypatch, _abertas(**({"allow_whatsapp_manual_reply": True} | config)),
+        fone, midia=midia
     )
     with pytest.raises(HTTPException) as erro:
         enviar()
@@ -424,7 +429,7 @@ def test_painel_responde_a_equipe_quando_tudo_esta_aberto(
     rede, monkeypatch, midia: bool
 ) -> None:
     atendimento, arquivos, enviar = _responder_no_painel(
-        monkeypatch, _abertas(), _EQUIPE, midia=midia
+        monkeypatch, _abertas(allow_whatsapp_manual_reply=True), _EQUIPE, midia=midia
     )
     enviar()
     assert [json.loads(r.content)["number"] for r in rede] == [_EQUIPE]

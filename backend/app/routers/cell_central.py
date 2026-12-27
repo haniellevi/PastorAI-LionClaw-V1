@@ -17,7 +17,7 @@ from __future__ import annotations
 import datetime as dt
 import uuid
 
-from fastapi import APIRouter, Depends, Query, status
+from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -26,21 +26,17 @@ from app.db.models import (
     Celula,
     CelulaAviso,
     CelulaMaterial,
-    CelulaReuniao,
     CelulaSolicitacao,
     Pessoa,
 )
 from app.db.session import get_db
 from app.deps import CurrentUser, require_central
-from app.domain.cell_meetings_schedule import meeting_has_passed
 from app.domain.cell_requests import STATUS_AGUARDANDO, TIPO_MULTIPLICACAO
 from app.services import cell_health_service
-from app.services.cell_health_service import STATUS_CANCELADA
+
+from app.services.today_report_access import read_report_access
 
 router = APIRouter(prefix="/cell-central", tags=["cell-central"])
-
-# Relatório ainda não enviado (fila de pendentes).
-RELATORIO_PENDENTE = "pendente"
 
 # Janela de "recentes" para os contadores do dashboard (E16).
 RECENT_DAYS = 7
@@ -101,15 +97,12 @@ class HealthOut(BaseModel):
 def get_dashboard(
     db: Session = Depends(get_db),
     current_user: CurrentUser = Depends(require_central),
+    hoje: bool = False,
 ) -> DashboardOut:
     """Contadores operacionais da própria igreja (E16). Não paginado (resumo)."""
     igreja_id = uuid.UUID(current_user.igreja_id)
     now = dt.datetime.now(dt.timezone.utc)
     recent_cutoff = now - dt.timedelta(days=RECENT_DAYS)
-
-    relatorios_pendentes = cell_health_service.count_pending_reports(
-        db, igreja_id, now=now
-    )
 
     # solicitacoes_aguardando / multiplicacoes_pendentes.
     solicitacoes = db.execute(
@@ -151,6 +144,12 @@ def get_dashboard(
         1 for m in materiais if _is_recent(m.publicado_em, recent_cutoff)
     )
 
+    relatorios_pendentes = cell_health_service.count_pending_reports(db, igreja_id, now=now)
+    if hoje:
+        require_central(current_user)
+        fresh, _ = read_report_access(db, current_user)
+        require_central(fresh)
+
     return DashboardOut(
         relatorios_pendentes=relatorios_pendentes,
         solicitacoes_aguardando=solicitacoes_aguardando,
@@ -183,19 +182,7 @@ def get_pending_reports(
     """
     igreja_id = uuid.UUID(current_user.igreja_id)
 
-    reunioes = db.execute(
-        select(CelulaReuniao)
-        .where(CelulaReuniao.igreja_id == igreja_id)
-        .order_by(CelulaReuniao.data.asc(), CelulaReuniao.hora.asc())
-    ).scalars().all()
-
-    pending = [
-        r
-        for r in reunioes
-        if r.status != STATUS_CANCELADA
-        and r.relatorio_status == RELATORIO_PENDENTE
-        and meeting_has_passed(data=r.data, hora=r.hora)
-    ]
+    pending = list(cell_health_service.pending_report_rows(db, igreja_id))
 
     start = (page - 1) * page_size
     window = pending[start : start + page_size]

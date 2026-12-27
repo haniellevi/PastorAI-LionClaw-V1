@@ -253,7 +253,7 @@ def e2_reconhece(raw) -> bool:
 # --- Rotas --------------------------------------------------------------------
 
 
-def test_app_registra_so_o_detalhe_e_o_registro_e_nao_as_colecoes():
+def test_app_registra_detalhe_registro_e_colecoes_de_leitura():
     from app.main import create_app
 
     rotas = {
@@ -263,15 +263,21 @@ def test_app_registra_so_o_detalhe_e_o_registro_e_nao_as_colecoes():
     }
     enviar = {(m, p) for m, p in rotas if p.startswith("/enviar")}
     assert enviar == {
+        ("GET", "/enviar/pessoas"),
+        ("GET", "/enviar/historico"),
         ("GET", "/enviar/pessoas/{pessoa_id}/avaliacoes"),
         ("POST", "/enviar/pessoas/{pessoa_id}/avaliacoes"),
+        ("GET", "/enviar/pedidos-lideranca/capacidade"),
+        ("GET", "/enviar/pedidos-lideranca"),
+        ("POST", "/enviar/pedidos-lideranca"),
+        ("POST", "/enviar/pedidos-lideranca/{pedido_id}/aprovar"),
     }
 
 
 @pytest.mark.parametrize("caminho", ["/enviar/pessoas", "/enviar/historico"])
-def test_colecoes_continuam_404(client_as, caminho):
-    resposta = client_as("admin", banco=_UnusableDb()).get(caminho)
-    assert resposta.status_code == 404
+def test_colecoes_recusam_acesso_fora_da_central(client_as, caminho):
+    resposta = client_as("lider_celula", banco=_UnusableDb()).get(caminho)
+    assert resposta.status_code == 403
 
 
 # --- Acesso -------------------------------------------------------------------

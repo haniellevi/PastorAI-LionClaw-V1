@@ -18,7 +18,7 @@ from types import SimpleNamespace
 import pytest
 
 import app.workers.cron_worker as cw
-from tests.test_cron_worker import _T0, ClosingEngine, FakeCronSession, _cron
+from tests.test_cron_worker import _T0, FakeCronSession, _cron
 
 MENSAGEM = "Cron worker stalled; heartbeat renewal stopped"
 ETAPAS = {
@@ -95,13 +95,18 @@ class Cenario:
             sessao.close = lambda: None
         else:
             sessao.close = lambda: self.passa_por("fecha_sessao")
+            execute = sessao.execute
+
+            def consulta_rotinas(statement, params=None):
+                self.passa_por("cron")
+                return execute(statement, params)
+
+            sessao.execute = consulta_rotinas
             self.passa_por("abre_sessao")
         return sessao
 
-    # O motor de SLA é este objeto: a rotina do dublê passa pelo `run_due_crons` real.
     def run_for_igreja(self, *_a, **_k) -> list:
-        self.passa_por("cron")
-        return []
+        pytest.fail("texto da rotina acionou o motor de SLA")
 
     def close(self) -> None:
         pass
@@ -179,8 +184,8 @@ def test_registrar_a_etapa_nao_conta_como_progresso(monkeypatch) -> None:
 
     c.acoes = {p: confere for p in ("sla", "cron", "billing", "fecha_sessao")}
     c.worker.tick(now=_T0)
-    # purge, SLA, 3 do run_due_crons, crons e billing: as mesmas 7 de antes.
-    assert len(marcas) == 7
+    # Purge, SLA, 2 da inspeção de rotinas, fim de rotinas e billing.
+    assert len(marcas) == 6
 
 
 # --------------------------------------------------------------------------- troca de etapa
@@ -197,7 +202,7 @@ def test_aviso_acompanha_a_troca_de_etapa_em_ciclos_seguidos(monkeypatch, caplog
 
 
 # --------------------------------------------------------------------------- exceções
-@pytest.mark.parametrize("ponto", ["abre_sessao", "sla", "fecha_sessao"])
+@pytest.mark.parametrize("ponto", ["abre_sessao", "sla", "cron", "fecha_sessao"])
 def test_excecao_que_derruba_o_ciclo_nao_deixa_etapa_antiga(ponto, monkeypatch, caplog) -> None:
     c = Cenario(monkeypatch)
 
@@ -214,7 +219,7 @@ def test_excecao_que_derruba_o_ciclo_nao_deixa_etapa_antiga(ponto, monkeypatch, 
 
 @pytest.mark.parametrize(
     "ponto,seguinte",
-    [("purge", "abre_sessao"), ("purge", "sla"), ("cron", "billing"), ("billing", "fecha_sessao")],
+    [("purge", "abre_sessao"), ("purge", "sla"), ("billing", "fecha_sessao")],
 )
 def test_excecao_contida_nao_deixa_etapa_antiga(ponto, seguinte, monkeypatch, caplog) -> None:
     c = Cenario(monkeypatch)
@@ -318,6 +323,7 @@ def test_vigia_concorrente_nunca_informa_etapa_errada(monkeypatch, caplog) -> No
         "logger",
         SimpleNamespace(
             error=lambda modelo, *a: setattr(local, "linha", modelo % a),
+            debug=lambda *_a: None,
             info=lambda *_a: None,
             exception=lambda *_a: None,
             warning=lambda *_a: None,

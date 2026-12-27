@@ -268,6 +268,8 @@ class PhotoResponse(BaseModel):
 class InboxAgentStatusOut(BaseModel):
     """Minimal runtime flag for honest Inbox labels, without agent instructions."""
 
+    respostaManualDisponivel: bool | None = Field(default=None, exclude_if=lambda value: value is None)
+
     configured: bool
     ativo: bool
     pausedByChurch: bool  # noqa: N815
@@ -365,8 +367,9 @@ def list_conversations(
     )
 
 
-@router.get("/agent-status", response_model=InboxAgentStatusOut)
+@router.get("/agent-status", response_model=InboxAgentStatusOut, response_model_exclude_none=True)
 def get_inbox_agent_status(
+    include_manual_reply: bool = False,
     db: Session = Depends(get_db),
     current_user: CurrentUser = Depends(require_screen("inbox")),
 ) -> InboxAgentStatusOut:
@@ -381,7 +384,12 @@ def get_inbox_agent_status(
     config = db.execute(
         select(AgentConfig).where(AgentConfig.igreja_id == igreja_id)
     ).scalar_one_or_none()
+    settings = get_settings()
     return InboxAgentStatusOut(
+        respostaManualDisponivel=(
+            settings.whatsapp_manual_reply_enabled and settings.whatsapp_piloto(igreja_id)
+            if include_manual_reply else None
+        ),
         configured=config is not None,
         ativo=bool(config and config.ativo),
         pausedByChurch=bool(config is not None and not config.ativo),
@@ -725,6 +733,8 @@ def send_message(
     never leaves a phantom "sent" row in the thread.
     """
     conv = _get_conversation_for_update(db, conversation_id)
+    if str(conv.igreja_id) != current_user.igreja_id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Conversa não encontrada")
     _authorize_conversation_view(conv, current_user)
 
     # Composer gate: must hold the conversation under human control (mirrors the
@@ -747,6 +757,12 @@ def send_message(
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="WhatsApp não está conectado. Conecte o número antes de responder.",
+        )
+
+    if not get_settings().whatsapp_manual_reply_enabled:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Envios externos ainda não habilitados.",
         )
 
     # Dispatch first; persist only on success (no phantom rows on failure). O
@@ -806,6 +822,8 @@ def send_media_message(
     only after a successful send (no phantom "sent" media in the thread).
     """
     conv = _get_conversation_for_update(db, conversation_id)
+    if str(conv.igreja_id) != current_user.igreja_id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Conversa não encontrada")
     _authorize_conversation_view(conv, current_user)
 
     # Composer gate: mirror send_message (must hold the conversation).
@@ -849,6 +867,7 @@ def send_media_message(
     # o envio depois e o objeto ficaria órfão, sem Message apontando para ele.
     if (
         not external_sends_allowed()
+        or not get_settings().allow_whatsapp_manual_reply
         or get_settings().whatsapp_destino(current_user.igreja_id, conv.telefone)
         is None
     ):

@@ -72,6 +72,7 @@ PublicoAlvo = Literal[
     "lideres_celula",
 ]
 _PUBLICO_ALVO_MAX = 4
+_ANTECEDENCIA_HORAS_MAX = 8760
 
 # EVT-8 PR1 (D6) — canal padrão do MVP; envio real (WhatsApp) é EVT-9.
 CANAL_PADRAO = "whatsapp"
@@ -90,6 +91,26 @@ def _normalize_hora(value: str | None) -> str | None:
         return None
     if not _HORA_RE.match(value):
         raise ValueError("hora deve estar no formato HH:MM (24h)")
+    return value
+
+
+def _normalize_publico_alvo(value: list[str] | None) -> list[str] | None:
+    """Valida teto bruto, deduplica preservando ordem e normaliza [] para None."""
+    if value is None:
+        return None
+    if len(value) > _PUBLICO_ALVO_MAX:
+        raise ValueError(f"publicoAlvo aceita no máximo {_PUBLICO_ALVO_MAX} itens")
+    deduped: list[str] = []
+    for item in value:
+        if item not in deduped:
+            deduped.append(item)
+    return deduped or None
+
+
+def _reject_bool_antecedencia(value: object) -> object:
+    """Impede coerção silenciosa de bool (True/False) para inteiro."""
+    if isinstance(value, bool):
+        raise ValueError("antecedenciaHoras deve ser um inteiro")
     return value
 
 
@@ -170,6 +191,10 @@ class CreateEventRequest(BaseModel):
     hora: str | None = Field(default=None, max_length=10)
     descricao: str | None = Field(default=None, max_length=2000)
     tipo: EventTipo | None = None
+    publicoAlvo: list[PublicoAlvo] | None = None  # noqa: N815
+    antecedenciaHoras: int | None = Field(  # noqa: N815
+        default=None, ge=0, le=_ANTECEDENCIA_HORAS_MAX
+    )
 
     @field_validator("titulo")
     @classmethod
@@ -184,6 +209,16 @@ class CreateEventRequest(BaseModel):
     def _hora(cls, value: str | None) -> str | None:
         return _normalize_hora(value)
 
+    @field_validator("publicoAlvo")
+    @classmethod
+    def _publico(cls, value: list[str] | None) -> list[str] | None:
+        return _normalize_publico_alvo(value)
+
+    @field_validator("antecedenciaHoras", mode="before")
+    @classmethod
+    def _antecedencia(cls, value: object) -> object:
+        return _reject_bool_antecedencia(value)
+
 
 class UpdateEventRequest(BaseModel):
     """Edição parcial de um evento manual (EVT-2). Campos None = inalterados."""
@@ -193,6 +228,10 @@ class UpdateEventRequest(BaseModel):
     hora: str | None = Field(default=None, max_length=10)
     descricao: str | None = Field(default=None, max_length=2000)
     tipo: EventTipo | None = None
+    publicoAlvo: list[PublicoAlvo] | None = None  # noqa: N815
+    antecedenciaHoras: int | None = Field(  # noqa: N815
+        default=None, ge=0, le=_ANTECEDENCIA_HORAS_MAX
+    )
 
     @field_validator("titulo")
     @classmethod
@@ -208,6 +247,16 @@ class UpdateEventRequest(BaseModel):
     @classmethod
     def _hora(cls, value: str | None) -> str | None:
         return _normalize_hora(value)
+
+    @field_validator("publicoAlvo")
+    @classmethod
+    def _publico(cls, value: list[str] | None) -> list[str] | None:
+        return _normalize_publico_alvo(value)
+
+    @field_validator("antecedenciaHoras", mode="before")
+    @classmethod
+    def _antecedencia(cls, value: object) -> object:
+        return _reject_bool_antecedencia(value)
 
 
 class IndividualTargetInput(BaseModel):
@@ -234,7 +283,7 @@ class ConfirmEventRequest(BaseModel):
     """Configuração de notificação enviada na confirmação (EVT-8 PR1).
 
     Tudo opcional: confirmar sem body (ou com `{}`) mantém o comportamento
-    anterior (confirma sem notificação). Este PR apenas PERSISTE a intenção
+    anterior e preserva as preferências existentes. Este PR apenas PERSISTE a intenção
     (público coletivo, contatos individuais, quando, canal, mensagem) — NÃO envia
     nem dispara comunicação alguma (o envio real é EVT-9).
     """
@@ -249,17 +298,7 @@ class ConfirmEventRequest(BaseModel):
     @field_validator("publicoAlvo")
     @classmethod
     def _publico(cls, value: list[str] | None) -> list[str] | None:
-        if value is None:
-            return None
-        # teto checado no BRUTO (antes do dedup), como no EVT-8a.
-        if len(value) > _PUBLICO_ALVO_MAX:
-            raise ValueError(f"publicoAlvo aceita no máximo {_PUBLICO_ALVO_MAX} itens")
-        # dedup preservando a ordem; lista vazia normaliza para None.
-        deduped: list[str] = []
-        for item in value:
-            if item not in deduped:
-                deduped.append(item)
-        return deduped or None
+        return _normalize_publico_alvo(value)
 
     @field_validator("contatos")
     @classmethod
@@ -412,8 +451,15 @@ def create_event(
         hora=payload.hora,
         descricao=payload.descricao,
         tipo=payload.tipo,
+        publico_alvo=payload.publicoAlvo,
+        antecedencia_horas=payload.antecedenciaHoras,
         google_event_id=None,
     )
+    event.notificar_em = _validate_reminder(
+        _event_start_dt(event.data, event.hora), event.antecedencia_horas, None
+    )
+    if payload.publicoAlvo or payload.antecedenciaHoras is not None:
+        event.canal = CANAL_PADRAO
     db.add(event)
     db.flush()
     db.refresh(event)
@@ -448,14 +494,33 @@ def update_event(
     PATCH /contacts). NÃO re-sincroniza com o Google Calendar — sync na edição é
     escopo de fase posterior (EVT-6+).
     """
-    event = _get_event(db, current_user, event_id)
+    event = _get_event(db, current_user, event_id, for_update=True)
+    data = payload.data if payload.data is not None else event.data
+    hora = payload.hora if payload.hora is not None else event.hora
+    schedule_changed = (data, hora or "00:00") != (event.data, event.hora or "00:00")
+    replaces_reminder = "antecedenciaHoras" in payload.model_fields_set and (
+        schedule_changed
+        or payload.antecedenciaHoras != event.antecedencia_horas
+        or (payload.antecedenciaHoras is None and event.notificar_em is not None)
+    )
+    hours = payload.antecedenciaHoras if replaces_reminder else event.antecedencia_horas
+    instant = None if replaces_reminder else event.notificar_em
+    target = instant
+    if schedule_changed or replaces_reminder:
+        target = _validate_reminder(_event_start_dt(data, hora), hours, instant)
+        if schedule_changed and hours is not None and instant is not None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail={
+                    "code": "reminder_choice_required",
+                    "message": "Escolha a antecedência ou retire o aviso antes de reagendar.",
+                },
+            )
 
     if payload.titulo is not None:
         event.titulo = payload.titulo
-    if payload.data is not None:
-        event.data = payload.data
-    if payload.hora is not None:
-        event.hora = payload.hora
+    event.data = data
+    event.hora = hora
     if payload.descricao is not None:
         event.descricao = payload.descricao
     # tipo é opcional/nullable: `null` explícito limpa a categoria, omissão
@@ -463,6 +528,16 @@ def update_event(
     # not None` como os demais campos — que não são apagáveis por design.
     if "tipo" in payload.model_fields_set:
         event.tipo = payload.tipo
+    if "publicoAlvo" in payload.model_fields_set:
+        event.publico_alvo = payload.publicoAlvo
+    if replaces_reminder:
+        event.antecedencia_horas = hours
+    if replaces_reminder or (schedule_changed and instant is None):
+        event.notificar_em = target
+    if event.canal is None and (
+        event.publico_alvo or event.antecedencia_horas is not None
+    ):
+        event.canal = CANAL_PADRAO
 
     db.flush()
     db.refresh(event)
@@ -486,44 +561,45 @@ def delete_event(
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
-def _event_start_dt(event: Event) -> dt.datetime | None:
+def _event_start_dt(data: dt.date | None, hora: str | None) -> dt.datetime | None:
     """Início do evento no fuso America/Sao_Paulo, ou None se não tem data.
 
     A hora é texto HH:MM (validado no create/edit); sem hora assume 00:00.
     """
-    if event.data is None:
+    if data is None:
         return None
-    hora = event.hora or "00:00"
+    hora = hora or "00:00"
     try:
         h, m = (int(x) for x in hora.split(":", 1))
     except (ValueError, AttributeError):
         h, m = 0, 0
     return dt.datetime(
-        event.data.year, event.data.month, event.data.day, h, m, tzinfo=_SAO_PAULO_TZ
+        data.year, data.month, data.day, h, m, tzinfo=_SAO_PAULO_TZ
     )
 
 
-def _derive_notificar_em(
-    event: Event, payload: ConfirmEventRequest
+def _validate_reminder(
+    start: dt.datetime | None, hours: int | None, instant: dt.datetime | None
 ) -> dt.datetime | None:
-    """Normaliza o "quando" (D4) para um único timestamptz.
-
-    Precedência: `notificarEm` explícito (data/hora específica) sobre
-    `antecedenciaHoras` (X antes do evento). Um `notificarEm` naive é interpretado
-    no fuso da igreja. Retorna None quando não há como derivar (ex.: antecedência
-    informada mas o evento não tem data — recorrente semanal).
-    """
-    if payload.notificarEm is not None:
-        alvo = payload.notificarEm
-        if alvo.tzinfo is None:
-            alvo = alvo.replace(tzinfo=_SAO_PAULO_TZ)
-        return alvo
-    if payload.antecedenciaHoras is not None:
-        inicio = _event_start_dt(event)
-        if inicio is None:
-            return None
-        return inicio - dt.timedelta(hours=payload.antecedenciaHoras)
-    return None
+    try:
+        start_utc = start.astimezone(dt.timezone.utc) if start is not None else None
+        target = instant
+        if target is None and start is not None and hours is not None:
+            target = start - dt.timedelta(hours=hours)
+        if target is not None:
+            if target.tzinfo is None:
+                target = target.replace(tzinfo=_SAO_PAULO_TZ)
+            target_utc = target.astimezone(dt.timezone.utc)
+            if start_utc is not None and target_utc > start_utc:
+                raise HTTPException(
+                    status_code=422,
+                    detail="notificarEm deve ser até o início do evento",
+                )
+        return target
+    except OverflowError as exc:
+        raise HTTPException(
+            status_code=422, detail="Data ou aviso fora do intervalo suportado"
+        ) from exc
 
 
 def _resolve_contatos(
@@ -603,7 +679,7 @@ def confirm_event(
 
     EVT-8 PR1: aceita body OPCIONAL de configuração de notificação
     (`ConfirmEventRequest`). Sem body (ou `{}`) o comportamento é idêntico ao
-    anterior (confirma sem notificação). Quando vem, PERSISTE a intenção — público
+    anterior e preserva as preferências existentes. Quando vem, PERSISTE a intenção — público
     coletivo, contatos individuais (validados contra as conversas do WhatsApp do
     tenant), `notificar_em` normalizado, canal e mensagem. NÃO envia nem agenda
     comunicação: o disparo real é EVT-9. A validação (409 de estado e 422 do
@@ -630,15 +706,15 @@ def confirm_event(
     # de outro tenant, telefone livre, notificar_em depois do evento) não confirma
     # nem persiste nada.
     contatos_resolvidos: list[tuple[uuid.UUID | None, str | None]] = []
-    notificar_em: dt.datetime | None = None
+    fields = payload.model_fields_set if payload is not None else set()
+    hours = event.antecedencia_horas
+    instant = event.notificar_em
+    replaces_reminder = bool(fields & {"antecedenciaHoras", "notificarEm"})
+    if replaces_reminder and payload is not None:
+        instant = payload.notificarEm
+        hours = payload.antecedenciaHoras if instant is None else None
+    target = _validate_reminder(_event_start_dt(event.data, event.hora), hours, instant)
     if payload is not None:
-        notificar_em = _derive_notificar_em(event, payload)
-        inicio = _event_start_dt(event)
-        if notificar_em is not None and inicio is not None and notificar_em >= inicio:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail="notificarEm deve ser anterior ao início do evento",
-            )
         if payload.contatos:
             contatos_resolvidos = _resolve_contatos(db, igreja_id, payload.contatos)
 
@@ -648,20 +724,21 @@ def confirm_event(
 
     contatos_out: list[IndividualTargetOut] | None = None
     if payload is not None:
-        event.publico_alvo = payload.publicoAlvo
-        event.antecedencia_horas = payload.antecedenciaHoras
-        event.mensagem_confirmacao = payload.mensagemConfirmacao
-        event.notificar_em = notificar_em
-        # Só define canal quando há alguma intenção de notificação; um confirm
-        # "seco" (body vazio) não passa a fingir que há WhatsApp configurado.
-        tem_notificacao = bool(
+        if "publicoAlvo" in fields:
+            event.publico_alvo = payload.publicoAlvo
+        if "mensagemConfirmacao" in fields:
+            event.mensagem_confirmacao = payload.mensagemConfirmacao
+        if replaces_reminder:
+            event.antecedencia_horas = hours
+            event.notificar_em = target
+        if "canal" in fields:
+            event.canal = payload.canal
+        elif event.canal is None and (
             payload.publicoAlvo
             or payload.contatos
-            or payload.antecedenciaHoras is not None
-            or payload.notificarEm is not None
-        )
-        if tem_notificacao:
-            event.canal = payload.canal or CANAL_PADRAO
+            or (replaces_reminder and (hours is not None or instant is not None))
+        ):
+            event.canal = CANAL_PADRAO
         for pessoa_id, telefone in contatos_resolvidos:
             db.add(
                 EventNotifyTarget(

@@ -44,7 +44,7 @@ from app.domain.cell_report_snapshot import (
     has_cell_report_snapshot_schema_marker,
     validate_cell_report_snapshot_v2,
 )
-from app.domain.cell_meetings_schedule import meeting_has_passed, now_in_sao_paulo
+from app.domain.cell_meetings_schedule import _parse_hora, meeting_has_passed, now_in_sao_paulo
 
 # Cores dos sinais (bolinhas) por reunião.
 COR_VERDE = "verde"
@@ -89,6 +89,39 @@ class CellHealth:
 # ---------------------------------------------------------------------------
 # Relatórios pendentes (quadro da Central e resumo do Hoje)
 # ---------------------------------------------------------------------------
+def pending_report_rows(
+    db: Session,
+    igreja_id: uuid.UUID,
+    *,
+    lider_id: uuid.UUID | None = None,
+    now: dt.datetime | None = None,
+):
+    """Relatórios em aberto de células ativas, mais antigos primeiro."""
+    now = now_in_sao_paulo(now)
+    meeting = CelulaReuniao
+    query = (
+        select(meeting.id, meeting.data, meeting.hora, meeting.status,
+               meeting.relatorio_status, meeting.celula_id)
+        .join(Celula, Celula.id == meeting.celula_id)
+        .where(
+            meeting.igreja_id == igreja_id,
+            Celula.igreja_id == igreja_id,
+            Celula.ativo.is_(True),
+            meeting.status != STATUS_CANCELADA,
+            meeting.relatorio_status == "pendente",
+            meeting.data <= now.date(),
+        )
+        .order_by(meeting.data, meeting.hora, meeting.id)
+    )
+    if lider_id is not None:
+        query = query.where(Celula.lider_id == lider_id)
+
+    for row in db.execute(query):
+        hour = _parse_hora(row.hora)
+        if hour is not None and now_in_sao_paulo(dt.datetime.combine(row.data, dt.time(*hour))) <= now:
+            yield row
+
+
 def count_pending_reports(
     db: Session,
     igreja_id: uuid.UUID,
@@ -96,24 +129,7 @@ def count_pending_reports(
     lider_id: uuid.UUID | None = None,
     now: dt.datetime | None = None,
 ) -> int:
-    """Reuniões passadas, não canceladas, com relatório não enviado.
-
-    Sem ``lider_id``, a igreja inteira; com ele, só as células ativas da pessoa.
-    """
-    query = select(CelulaReuniao.data, CelulaReuniao.hora).where(
-        CelulaReuniao.igreja_id == igreja_id,
-        CelulaReuniao.status != STATUS_CANCELADA,
-        CelulaReuniao.relatorio_status != RELATORIO_ENVIADO,
-        CelulaReuniao.data <= now_in_sao_paulo(now).date(),
-    )
-    if lider_id is not None:
-        query = query.join(Celula, Celula.id == CelulaReuniao.celula_id).where(
-            Celula.ativo.is_(True), Celula.lider_id == lider_id
-        )
-    return sum(
-        meeting_has_passed(data=data, hora=hora, now=now)
-        for data, hora in db.execute(query).all()
-    )
+    return sum(1 for _ in pending_report_rows(db, igreja_id, lider_id=lider_id, now=now))
 
 
 # ---------------------------------------------------------------------------

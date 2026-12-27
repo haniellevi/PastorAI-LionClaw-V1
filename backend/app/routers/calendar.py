@@ -76,6 +76,7 @@ from app.domain.phone import normalize_phone
 from app.services.calendar_oauth_flows import hash_secret, new_pkce_pair, new_secret
 from app.services.crypto import SecretDecryptionError, decrypt_secret, encrypt_secret
 from app.services.google_oauth import (
+    GoogleAuthorizationExpired,
     GoogleOAuthClient,
     GoogleOAuthError,
     get_google_oauth_client,
@@ -353,6 +354,8 @@ def _valid_access_token(
         ) from exc
     try:
         tokens = oauth.refresh_access_token(refresh)
+    except GoogleAuthorizationExpired as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except GoogleOAuthError as exc:
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)
@@ -367,7 +370,18 @@ def _valid_access_token(
 # ---------------------------------------------------------------------------
 # Endpoints (admin only, tenant-scoped) — except the public callback
 # ---------------------------------------------------------------------------
-@router.post("/connect", response_model=ConnectUrlOut)
+def require_google_calendar_enabled() -> None:
+    if not get_settings().google_calendar_import_enabled:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="A importação do Google Agenda está indisponível.",
+        )
+
+
+@router.post(
+    "/connect", response_model=ConnectUrlOut,
+    dependencies=[Depends(require_google_calendar_enabled)],
+)
 def connect(
     payload: ConnectRequest,
     request: Request,
@@ -437,6 +451,13 @@ def connect(
     )
 
 
+def _callback_redirect(url: str) -> RedirectResponse:
+    return RedirectResponse(url=url, headers={
+        "Cache-Control": "no-store",
+        "Referrer-Policy": "no-referrer",
+    })
+
+
 def _flow_redirect(db: Session, state_hash: str, fallback: str) -> RedirectResponse:
     """Redirect de leitura pura para callback repetido ou interrompido.
 
@@ -457,21 +478,40 @@ def _flow_redirect(db: Session, state_hash: str, fallback: str) -> RedirectRespo
         ).where(CalendarOAuthFlow.state_hash == state_hash)
     ).first()
     if row is None:
-        return RedirectResponse(url=_return_url(fallback, _MARKER_CANCELLED))
+        return _callback_redirect(_return_url(fallback, _MARKER_CANCELLED))
     origin, parked, consumed_at, finish_result = row
     if consumed_at is not None:
         if finish_result == "connected":
-            return RedirectResponse(url=_integrations_url(origin))
+            return _callback_redirect(_integrations_url(origin))
         if finish_result is None:
             # `_burn()` committed, but the first `/finish` is still exchanging
             # the code (or its HTTP response was interrupted).  It remains a
             # recoverable processing state, never a cancellation.
-            return RedirectResponse(url=_return_url(origin, _MARKER_READY))
+            return _callback_redirect(_return_url(origin, _MARKER_READY))
     marker = _MARKER_READY if parked else _MARKER_CANCELLED
-    return RedirectResponse(url=_return_url(origin, marker))
+    return _callback_redirect(_return_url(origin, marker))
 
 
-@router.get("/callback")
+def _return_cookie_name(state_hash: str) -> str:
+    return f"__Host-calendar-return-{state_hash}"
+
+
+def _has_return_proof(request: Request | None, state_hash: str) -> bool:
+    if request is None:
+        return False
+    proof = request.cookies.get(_return_cookie_name(state_hash))
+    if not proof:
+        return False
+    try:
+        return decrypt_secret(proof) == f"calendar-return:{state_hash}"
+    except (SecretDecryptionError, ValueError):
+        return False
+
+
+@router.get(
+    "/callback",
+    dependencies=[Depends(require_google_calendar_enabled)],
+)
 def callback(
     code: str = Query(default=""),
     state: str = Query(default=""),
@@ -490,7 +530,7 @@ def callback(
     """
     fallback = get_settings().frontend_url.rstrip("/")
     if not state:
-        return RedirectResponse(url=_return_url(fallback, _MARKER_CANCELLED))
+        return _callback_redirect(_return_url(fallback, _MARKER_CANCELLED))
     state_hash = hash_secret(state)
     now = dt.datetime.now(dt.timezone.utc)
     try:
@@ -508,15 +548,25 @@ def callback(
             .returning(CalendarOAuthFlow.return_origin)
         )
         origin = result.scalar_one_or_none()
-        db.commit()
         if origin:
-            return RedirectResponse(url=_return_url(origin, _MARKER_READY))
+            response = _callback_redirect(_return_url(origin, _MARKER_READY))
+            response.set_cookie(
+                _return_cookie_name(state_hash),
+                encrypt_secret(f"calendar-return:{state_hash}"),
+                secure=True,
+                httponly=True,
+                samesite="none",
+                max_age=get_settings().calendar_oauth_flow_ttl_minutes * 60,
+            )
+            db.commit()
+            return response
+        db.commit()
         # Nada atualizado: inexistente, já estacionado, consumido ou expirado.
         return _flow_redirect(db, state_hash, fallback)
     except Exception:  # noqa: BLE001 - o callback nunca devolve 5xx ao navegador
         db.rollback()
         logger.warning("Google OAuth callback rejected")
-        return RedirectResponse(url=_return_url(fallback, _MARKER_CANCELLED))
+        return _callback_redirect(_return_url(fallback, _MARKER_CANCELLED))
 
 
 def _burn(
@@ -551,13 +601,17 @@ def _finish_rejected() -> HTTPException:
     )
 
 
-@router.post("/connect/finish", response_model=FinishOut)
+@router.post(
+    "/connect/finish", response_model=FinishOut,
+    dependencies=[Depends(require_google_calendar_enabled)],
+)
 def finish_connection(
     payload: FinishRequest,
     response: Response,
     db: Session = Depends(get_db),
     current_user: CurrentUser = Depends(require_role(["admin"])),
     oauth: GoogleOAuthClient = Depends(get_google_oauth_client),
+    request: Request = None,
 ) -> FinishOut:
     """Consome o fluxo e persiste a conexão. Só quem tem o ``flowSecret`` conclui.
 
@@ -591,6 +645,19 @@ def finish_connection(
         _burn(db, flow, now, finish_result="failed")
         raise _finish_rejected()
 
+    if flow.expires_at <= now:
+        if flow.consumed_at is None:
+            _burn(db, flow, now, finish_result="failed")
+        else:
+            db.rollback()
+        raise _finish_rejected()
+    if (flow.code_encrypted or flow.consumed_at) and not _has_return_proof(
+        request, flow.state_hash
+    ):
+        db.rollback()
+        response.status_code = status.HTTP_202_ACCEPTED
+        return FinishOut(status="aguardando_callback", connected=False)
+
     # Replay depois de resposta HTTP perdida: só um resultado DURÁVEL deste
     # mesmo fluxo pode comprovar sucesso. O e-mail/connected antigos não bastam.
     if flow.finish_result == "connected":
@@ -622,9 +689,6 @@ def finish_connection(
         # um replay posterior até o TTL/purge.
         response.status_code = status.HTTP_202_ACCEPTED
         return FinishOut(status="processando", connected=False)
-    if flow.expires_at <= now:
-        _burn(db, flow, now, finish_result="failed")
-        raise _finish_rejected()
     if not flow.code_encrypted:
         # Callback ainda não estacionou (reload/back/corrida). NÃO consome.
         db.rollback()
@@ -740,7 +804,10 @@ def finish_connection(
     )
 
 
-@router.get("/status", response_model=StatusOut)
+@router.get(
+    "/status", response_model=StatusOut,
+    dependencies=[Depends(require_google_calendar_enabled)],
+)
 def get_status(
     db: Session = Depends(get_db),
     current_user: CurrentUser = Depends(require_role(["admin"])),
@@ -761,7 +828,10 @@ def get_status(
     )
 
 
-@router.get("/list", response_model=CalendarListOut)
+@router.get(
+    "/list", response_model=CalendarListOut,
+    dependencies=[Depends(require_google_calendar_enabled)],
+)
 def list_calendars(
     db: Session = Depends(get_db),
     current_user: CurrentUser = Depends(require_role(["admin"])),
@@ -777,6 +847,8 @@ def list_calendars(
     token = _valid_access_token(db, sync, oauth)
     try:
         cals = oauth.list_calendars(token)
+    except GoogleAuthorizationExpired as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except GoogleOAuthError as exc:
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)
@@ -798,7 +870,10 @@ def list_calendars(
     )
 
 
-@router.get("/import/preview", response_model=ImportPreviewOut)
+@router.get(
+    "/import/preview", response_model=ImportPreviewOut,
+    dependencies=[Depends(require_google_calendar_enabled)],
+)
 def import_preview(
     timeMin: str | None = Query(default=None),  # noqa: N803 - external camelCase
     timeMax: str | None = Query(default=None),  # noqa: N803
@@ -827,6 +902,8 @@ def import_preview(
     calendar_id = sync.google_calendar_id or "primary"
     try:
         events = oauth.list_events(token, calendar_id, time_min, time_max)
+    except GoogleAuthorizationExpired as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except GoogleOAuthError as exc:
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)
@@ -839,7 +916,10 @@ def import_preview(
     )
 
 
-@router.post("/import", response_model=ImportResultOut)
+@router.post(
+    "/import", response_model=ImportResultOut,
+    dependencies=[Depends(require_google_calendar_enabled)],
+)
 def import_events(
     timeMin: str | None = Query(default=None),  # noqa: N803 - external camelCase
     timeMax: str | None = Query(default=None),  # noqa: N803
@@ -869,6 +949,8 @@ def import_events(
     calendar_id = sync.google_calendar_id or "primary"
     try:
         previews = oauth.list_events(token, calendar_id, time_min, time_max)
+    except GoogleAuthorizationExpired as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except GoogleOAuthError as exc:
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)
@@ -936,7 +1018,10 @@ def import_events(
     )
 
 
-@router.put("", response_model=StatusOut)
+@router.put(
+    "", response_model=StatusOut,
+    dependencies=[Depends(require_google_calendar_enabled)],
+)
 def select_calendar(
     payload: SelectCalendarRequest,
     db: Session = Depends(get_db),
@@ -974,7 +1059,10 @@ def select_calendar(
     )
 
 
-@router.delete("", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete(
+    "", status_code=status.HTTP_204_NO_CONTENT,
+    dependencies=[Depends(require_google_calendar_enabled)],
+)
 def disconnect(
     db: Session = Depends(get_db),
     current_user: CurrentUser = Depends(require_role(["admin"])),
