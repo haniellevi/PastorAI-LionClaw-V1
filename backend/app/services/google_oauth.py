@@ -37,7 +37,6 @@ logger = logging.getLogger("pastorai.gcal_oauth")
 # escolher uma).
 _SCOPES = (
     "openid email "
-    "https://www.googleapis.com/auth/calendar.events "
     "https://www.googleapis.com/auth/calendar.readonly"
 )
 # Capacidade mínima que a conexão precisa ter para ser utilizável. Validada por
@@ -49,6 +48,10 @@ REQUIRED_SCOPE = "https://www.googleapis.com/auth/calendar.readonly"
 
 class GoogleOAuthError(Exception):
     """Raised when the OAuth flow fails or is misconfigured."""
+
+
+class GoogleAuthorizationExpired(GoogleOAuthError):
+    """The stored authorization must be replaced by a new consent."""
 
 
 @dataclass(frozen=True)
@@ -138,7 +141,6 @@ class GoogleOAuthClient:
             "scope": _SCOPES,
             "access_type": "offline",
             "prompt": "consent",
-            "include_granted_scopes": "true",
             "state": state,
             "code_challenge": code_challenge,
             "code_challenge_method": "S256",
@@ -191,6 +193,15 @@ class GoogleOAuthClient:
                 resp = client.post(self._settings.google_oauth_token_url, data=data)
                 resp.raise_for_status()
                 body = resp.json()
+        except httpx.HTTPStatusError as exc:
+            if data.get("grant_type") == "refresh_token" and exc.response.status_code == 400:
+                try:
+                    error = exc.response.json()
+                except ValueError:
+                    error = None
+                if isinstance(error, dict) and error.get("error") == "invalid_grant":
+                    raise GoogleAuthorizationExpired("Reconecte a agenda do Google") from exc
+            raise GoogleOAuthError("Falha na troca de tokens com o Google") from exc
         except httpx.HTTPError as exc:
             logger.warning("Google token request failed: %s", type(exc).__name__)
             raise GoogleOAuthError("Falha na troca de tokens com o Google") from exc
@@ -275,6 +286,10 @@ class GoogleOAuthClient:
                 )
                 resp.raise_for_status()
                 body = resp.json()
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code == 401:
+                raise GoogleAuthorizationExpired("Reconecte a agenda do Google") from exc
+            raise GoogleOAuthError("Falha ao consultar a agenda do Google") from exc
         except httpx.HTTPError as exc:
             logger.warning("Google events.list failed: %s", type(exc).__name__)
             raise GoogleOAuthError("Falha ao listar eventos do Google") from exc
@@ -298,6 +313,10 @@ class GoogleOAuthClient:
                 )
                 resp.raise_for_status()
                 body = resp.json()
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code == 401:
+                raise GoogleAuthorizationExpired("Reconecte a agenda do Google") from exc
+            raise GoogleOAuthError("Falha ao consultar a agenda do Google") from exc
         except httpx.HTTPError as exc:
             logger.warning("Google calendarList failed: %s", type(exc).__name__)
             raise GoogleOAuthError("Falha ao listar as agendas do Google") from exc

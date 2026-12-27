@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 from sqlalchemy import Text, case, cast, func, select
 from sqlalchemy.orm import Session
@@ -19,6 +19,7 @@ from sqlalchemy.orm import Session
 from app.db.models import AppUser, Celula, CelulaMembro, Pessoa
 from app.db.session import get_db
 from app.deps import CENTRAL_ROLES, CurrentUser, require_screen
+from app.domain.cell_meetings_schedule import now_in_sao_paulo
 from app.domain.dashboard_overview import (
     ETAPA_BUCKETS,
     TIPO_BUCKETS,
@@ -26,8 +27,7 @@ from app.domain.dashboard_overview import (
     normalize_counts,
 )
 from app.services.cell_health_service import count_pending_reports
-
-from app.services.today_report_access import read_report_access
+from app.services.today_report_access import read_report_access, read_today_reports
 
 router = APIRouter(prefix="/dashboard", tags=["dashboard"])
 
@@ -226,3 +226,12 @@ def overview(
         porTipo=por_tipo,
         porEtapa=por_etapa,
     )
+
+@router.get("/today-reports")
+def today_reports(
+    db: Session = Depends(get_db),
+    current_user: CurrentUser = Depends(require_screen("dashboard")),
+    page: int = Query(1, ge=1),
+    page_size: int = Query(25, ge=1, le=100),
+) -> dict:
+    return read_today_reports(db, current_user, now_in_sao_paulo(), page, page_size)

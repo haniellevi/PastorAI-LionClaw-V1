@@ -11,6 +11,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from dataclasses import dataclass
+from string import ascii_lowercase, digits
 
 
 _MARKER_CLOSERS = {"[": "]", "{": "}", "(": ")"}
@@ -32,10 +33,8 @@ _WEEKDAY_MEETING = re.compile(
     r"^(?:segunda|terca|quarta|quinta|sexta|sabado|domingo)(?:-feira)?"
     r"(?:\s*(?:,|as)?\s*(?:[01]?\d|2[0-3])(?::[0-5]\d)?h?)?$"
 )
-_CELL_BAIRRO = re.compile(
-    r"\b(?:no|na|em|do|da)\s+(?:bairro\s+)?"
-    r"(?P<bairro>[a-z0-9][a-z0-9 .'-]*?)\s*[?!.;,;:]*$"
-)
+_CELL_BAIRRO_PREFIX = re.compile(r"\b(?:no|na|em|do|da) +(?:bairro +)?(?=[a-z0-9])")
+_CELL_BAIRRO_CHARS = ascii_lowercase + digits + " .'-"
 _CELL_LOOKUP_INTENT = re.compile(
     r"\b(?:qual|que|onde|perto|proxim\w*|indique|indica|encontre|"
     r"encontrar|mostre|mostrar)\b"
@@ -47,6 +46,17 @@ _CELL_QUESTION_BAIRRO_REQUEST = re.compile(
     r"^(?:tem|existe|existem|ha)\s+(?:uma\s+)?celula(?:s)?\s+"
     r"(?:no|na|em|do|da)\s+(?:bairro\s+)?[a-z0-9].*\?\s*$"
 )
+_CELL_PLURAL_BAIRRO_REQUEST = re.compile(
+    r"^quais\s+(?:sao\s+as\s+)?celulas\s+(?:no|na|em|do|da)\s+[a-z0-9]"
+)
+_ADDRESS_QUESTION = (
+    r"(?:qual\s+(?:e\s+)?(?:o\s+)?endereco\s+(?:da|de)?\s*igreja"
+    r"|onde\s+fica\s+(?:a\s+)?igreja)"
+)
+_QUESTION_JOIN = r"(?:\s+e\s+|\s*\?\s*(?:e\s+)?)"
+_ADDRESS_FIRST_QUESTION = re.compile(rf"^{_ADDRESS_QUESTION}{_QUESTION_JOIN}")
+_ADDRESS_LAST_QUESTION = re.compile(rf"{_QUESTION_JOIN}{_ADDRESS_QUESTION}\s*\??$")
+_HOURS_QUESTION_START = re.compile(r"^(?:quais?|que|quando|tem|vai\s+ter)\b")
 # "Tem culto domingo" pergunta; "tem culto que marca a gente" só cita. Depois de
 # "tem culto" só pode vir dia ou hora até o fim da pergunta ou da mensagem.
 _CULTO_WHEN = (
@@ -325,15 +335,29 @@ def _request(value: object) -> tuple[str, str | None] | None:
         _CELL_LOOKUP_INTENT.search(text)
         or _CELL_BARE_BAIRRO_REQUEST.search(text)
         or _CELL_QUESTION_BAIRRO_REQUEST.search(text)
+        or _CELL_PLURAL_BAIRRO_REQUEST.match(text)
     ):
-        bairro = _CELL_BAIRRO.search(text)
-        return "celula", bairro.group("bairro").strip() if bairro else None
-    if _HOURS_CULTO_REQUEST.search(text):
-        return "horarios_culto", None
-    if (
+        # Só o sufixo com caracteres de bairro pode chegar ao fim da pergunta.
+        # Localizá-lo primeiro evita percorrer o restante para cada preposição.
+        body = text.rstrip("?!.;,:")
+        suffix_start = len(body.rstrip(_CELL_BAIRRO_CHARS))
+        prefix = _CELL_BAIRRO_PREFIX.search(body, suffix_start)
+        return "celula", body[prefix.end() :].strip() if prefix else None
+    asks_hours = _HOURS_CULTO_REQUEST.search(text)
+    asks_address = (
         re.search(r"\bendereco\s+(?:da|de)?\s*igreja\b", text)
         or re.search(r"\bonde\s+fica\s+(?:a\s+)?igreja\b", text)
-    ):
+    )
+    address_question = _ADDRESS_FIRST_QUESTION.match(text)
+    if address_question and _HOURS_CULTO_REQUEST.search(text[address_question.end() :]):
+        return "endereco_e_horarios", None
+    if asks_hours and _HOURS_QUESTION_START.match(text):
+        address_question = _ADDRESS_LAST_QUESTION.search(text)
+        if address_question:
+            return "endereco_e_horarios", None
+    if asks_hours:
+        return "horarios_culto", None
+    if asks_address:
         return "endereco_igreja", None
     return None
 
@@ -358,20 +382,21 @@ def resolve_public_info_reply(
         return None
     info = project_public_info(public_info)
     kind, bairro = request
-    if kind == "horarios_culto":
-        answer = (
-            f"Horário de culto: {info.horarios_culto}."
-            if info is not None and info.horarios_culto is not None
-            else _HOURS_MISSING
-        )
-        return _public_reply(answer)
-    if kind == "endereco_igreja":
-        answer = (
-            f"Endereço da igreja: {info.endereco_igreja}."
-            if info is not None and info.endereco_igreja is not None
-            else _ADDRESS_MISSING
-        )
-        return _public_reply(answer)
+    if kind != "celula":
+        answers = []
+        if kind in ("endereco_igreja", "endereco_e_horarios"):
+            answers.append(
+                f"Endereço da igreja: {info.endereco_igreja}."
+                if info is not None and info.endereco_igreja is not None
+                else _ADDRESS_MISSING
+            )
+        if kind in ("horarios_culto", "endereco_e_horarios"):
+            answers.append(
+                f"Horário de culto: {info.horarios_culto}."
+                if info is not None and info.horarios_culto is not None
+                else _HOURS_MISSING
+            )
+        return _public_reply(" ".join(answers))
 
     if info is None or not info.celulas:
         return _public_reply(_CELL_MISSING)

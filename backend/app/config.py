@@ -289,6 +289,7 @@ class Settings(BaseSettings):
     google_calendar_id: str = Field(default="primary")
 
     # ---- Google OAuth 2.0 (conectar a agenda existente por igreja - eventos F1)
+    google_calendar_import_enabled: bool = Field(default=False)
     google_oauth_client_id: str = Field(default="")
     google_oauth_client_secret: str = Field(default="")
     # Backend callback registrado no Google Cloud Console (ex.:
