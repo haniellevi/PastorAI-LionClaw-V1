@@ -69,6 +69,8 @@ class Settings(BaseSettings):
     app_env: str = Field(default="development")
     app_base_url: str = Field(default="http://localhost:8000")
     frontend_url: str = Field(default="http://localhost:3000")
+    church_institutional_cadastro_enabled: bool = Field(default=False)
+    personal_data_requests_enabled: bool = Field(default=False)
 
     # ---- Guard de envios externos (B2) --------------------------------------
     # Efeitos REAIS (WhatsApp, cobrança, LLM, agenda) ficam DESLIGADOS por
@@ -100,6 +102,8 @@ class Settings(BaseSettings):
     # igreja. As LEITURAS de célula (reuniões, presença, materiais, avisos) NÃO
     # dependem deste flag. Espelha a disciplina do PLANO-IMPLEMENTACAO-CELULAS.
     celulas_requests_enabled: bool = Field(default=False)
+    # Abertura de célula e nomeação têm rollout independente do fluxo legado.
+    celulas_pedidos_lideranca_enabled: bool = Field(default=False)
 
     # ---- Consolidação: convite de fonovisita com aceite em 24h (CAP55b) ------
     # Chave FECHADA por padrão. Só abre com marco de continuidade válido:

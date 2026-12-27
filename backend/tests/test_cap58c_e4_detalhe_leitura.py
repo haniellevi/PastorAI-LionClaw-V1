@@ -267,6 +267,10 @@ def test_app_registra_detalhe_registro_e_colecoes_de_leitura():
         ("GET", "/enviar/historico"),
         ("GET", "/enviar/pessoas/{pessoa_id}/avaliacoes"),
         ("POST", "/enviar/pessoas/{pessoa_id}/avaliacoes"),
+        ("GET", "/enviar/pedidos-lideranca/capacidade"),
+        ("GET", "/enviar/pedidos-lideranca"),
+        ("POST", "/enviar/pedidos-lideranca"),
+        ("POST", "/enviar/pedidos-lideranca/{pedido_id}/aprovar"),
     }
 
 

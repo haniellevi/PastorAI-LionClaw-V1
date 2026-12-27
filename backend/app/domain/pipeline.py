@@ -17,6 +17,7 @@ from dataclasses import dataclass
 # Canonical G12 stage order (pessoa_etapa enum).
 ETAPA_ORDER: tuple[str, ...] = ("ganhar", "consolidar", "discipular", "enviar")
 VALID_ETAPAS: frozenset[str] = frozenset(ETAPA_ORDER)
+ETAPAS_AVANCADAS = frozenset({"discipular", "enviar"})
 
 # Sub-stages (pessoa_subetapa enum).
 VALID_SUBETAPAS: frozenset[str] = frozenset(
@@ -72,6 +73,7 @@ def validate_transition(
     target_subetapa: str | None,
     presencas_celula: int,
     aceitou_jesus: bool,
+    autorizou_etapa_avancada: bool = False,
 ) -> TransitionResult:
     """Validate an explicit etapa/subetapa change for a person.
 
@@ -85,6 +87,9 @@ def validate_transition(
         return TransitionResult(False, f"Etapa inválida: {target_etapa}")
     if target_subetapa is not None and target_subetapa not in VALID_SUBETAPAS:
         return TransitionResult(False, f"Subetapa inválida: {target_subetapa}")
+
+    if target_etapa in ETAPAS_AVANCADAS and not autorizou_etapa_avancada:
+        return TransitionResult(False, "Use a Jornada com acesso de pastor ou administrador")
 
     is_promotion = etapa_rank(target_etapa) > etapa_rank(current_etapa)
     if (

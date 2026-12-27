@@ -257,6 +257,9 @@ def create_app() -> FastAPI:
     app.include_router(responsabilidades_router)
     from app.routers.conhecimento import router as conhecimento_router
     app.include_router(conhecimento_router)
+    from app.routers.personal_data_requests import build_router as build_personal_data_requests_router
+
+    app.include_router(build_personal_data_requests_router(enabled=settings.personal_data_requests_enabled))
     app.include_router(enviar.router)
     app.include_router(whatsapp.router)
     app.include_router(conversations.router)

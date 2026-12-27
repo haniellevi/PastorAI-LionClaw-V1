@@ -8,9 +8,11 @@ from sqlalchemy.orm import Session
 
 from app.db.session import get_db
 from app.deps import CurrentUser, require_central
+from app.routers import pedidos_lideranca
 from app.services import enviar_colecoes, enviar_decisoes, enviar_detalhe
 
 router = APIRouter(prefix="/enviar", tags=["enviar"])
+router.include_router(pedidos_lideranca.router)
 
 PEDIDO_INVALIDO = "Pedido inválido. Atualize a página e tente de novo."
 

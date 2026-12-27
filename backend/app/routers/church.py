@@ -23,14 +23,15 @@ import binascii
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from pydantic import BaseModel, Field
-from sqlalchemy import select
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+from sqlalchemy import column, select, table, text, update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
+from app.config import get_settings
 from app.db.models import Igreja
 from app.db.session import get_db
-from app.deps import CurrentUser, require_role
+from app.deps import CurrentUser, get_current_user, require_role
 from app.services.storage import (
     MAX_LOGO_BYTES,
     StorageError,
@@ -73,6 +74,114 @@ class BrandingOut(BaseModel):
 
     nome: str
     logoUrl: str | None = None  # noqa: N815 - external contract uses camelCase
+
+
+class ChurchCadastroOut(BaseModel):
+    enderecoInstitucional: str | None  # noqa: N815
+    horariosCulto: str | None  # noqa: N815
+
+
+class ChurchCadastroPayload(ChurchCadastroOut):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    @field_validator("enderecoInstitucional", "horariosCulto")
+    @classmethod
+    def _optional_text(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        value = value.strip()
+        # The panel measures length in UTF-16 code units.
+        if len(value) + sum(ord(char) > 0xFFFF for char in value) > 400:
+            raise ValueError("campo deve ter no máximo 400 caracteres")
+        return value or None
+
+
+# Keep these additive columns out of the base ORM projection so older
+# routes can still authenticate and read Igreja before the schema upgrade.
+_CADASTRO = table(
+    "igrejas",
+    column("id", Igreja.__table__.c.id.type),
+    column("endereco_institucional"),
+    column("horarios_culto"),
+    schema="public",
+)
+
+
+_CADASTRO_READY = text("""
+    SELECT count(*) = 2
+      AND pg_catalog.to_regprocedure('public.cadastro_institucional_admin(uuid)') IS NOT NULL
+    FROM pg_catalog.pg_attribute AS attr
+    WHERE attr.attrelid = pg_catalog.to_regclass('public.igrejas')
+      AND attr.attnum > 0
+      AND NOT attr.attisdropped
+      AND attr.attname IN ('endereco_institucional', 'horarios_culto')
+      AND pg_catalog.has_column_privilege(attr.attrelid, attr.attnum, 'SELECT')
+      AND pg_catalog.has_column_privilege(attr.attrelid, attr.attnum, 'UPDATE')
+""")
+
+
+def _require_cadastro_storage(db: Session) -> None:
+    if not get_settings().church_institutional_cadastro_enabled:
+        raise HTTPException(status_code=404, detail="Cadastro institucional indisponível")
+    if not db.execute(_CADASTRO_READY).scalar_one():
+        # 404 at the capability endpoint would activate the legacy editor.
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Cadastro institucional temporariamente indisponível",
+        )
+
+
+@router.get("/cadastro/capabilities")
+def get_church_cadastro_capabilities(
+    db: Session = Depends(get_db),
+    _current_user: CurrentUser = Depends(get_current_user),
+) -> dict[str, int]:
+    _require_cadastro_storage(db)
+    return {"version": 1}
+
+
+@router.get("/cadastro", response_model=ChurchCadastroOut)
+def get_church_cadastro(
+    db: Session = Depends(get_db),
+    current_user: CurrentUser = Depends(require_role(["admin"])),
+) -> ChurchCadastroOut:
+    _require_cadastro_storage(db)
+    fields = _CADASTRO.c
+    row = db.execute(
+        select(fields.endereco_institucional, fields.horarios_culto)
+        .where(fields.id == uuid.UUID(current_user.igreja_id))
+    ).one_or_none()
+    if row is None:
+        raise HTTPException(status_code=404, detail="Igreja não encontrada")
+    return ChurchCadastroOut(enderecoInstitucional=row[0], horariosCulto=row[1])
+
+
+@router.put("/cadastro", response_model=ChurchCadastroOut)
+def put_church_cadastro(
+    payload: ChurchCadastroPayload,
+    db: Session = Depends(get_db),
+    current_user: CurrentUser = Depends(require_role(["admin"])),
+) -> ChurchCadastroOut:
+    _require_cadastro_storage(db)
+    tenant = uuid.UUID(current_user.igreja_id)
+    if not db.execute(
+        text("select public.cadastro_institucional_admin(:tenant)"), {"tenant": tenant}
+    ).scalar_one():
+        raise HTTPException(status_code=403, detail="Cadastro restrito a administradores da igreja")
+    fields = _CADASTRO.c
+    row = db.execute(
+        update(_CADASTRO)
+        .where(fields.id == tenant)
+        .values(
+            endereco_institucional=payload.enderecoInstitucional,
+            horarios_culto=payload.horariosCulto,
+        )
+        .returning(fields.endereco_institucional, fields.horarios_culto)
+    ).one_or_none()
+    if row is None:
+        raise HTTPException(status_code=404, detail="Igreja não encontrada")
+    db.commit()
+    return ChurchCadastroOut(enderecoInstitucional=row[0], horariosCulto=row[1])
 
 
 def _sniff_image(data: bytes) -> tuple[str, str] | None:
