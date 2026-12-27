@@ -137,7 +137,7 @@ beforeEach(() => {
   authState.chatNome = null;
   authState.expireSession.mockClear();
   for (const mock of Object.values(apiMock)) mock.mockReset();
-  apiMock.authedFetch.mockResolvedValue(Response.json({}, { status: 503 }));
+  apiMock.authedFetch.mockResolvedValue(Response.json({}, { status: 404 }));
 
   apiMock.fetchWorkQueuePage.mockResolvedValue({
     items: [workItem],
@@ -257,4 +257,23 @@ it.each([
 
   const link = container.querySelector('.dh-hero-actions a[href="#minha-celula"]');
   expect(link?.textContent ?? undefined).toBe(label);
+});
+
+it.each([
+  [200, { pendentes: 2, atrasados: 1, sem_horario: 1 }, /2 relatórios pendentes.*1 em atraso.*sem horário/],
+  [200, { pendentes: 0, atrasados: 0, sem_horario: 1 }, /Horário de reunião a definir/],
+  [200, { pendentes: 0, atrasados: 0, sem_horario: 0 }, null],
+  [403, {}, null],
+] as const)("usa a leitura autorizada de Hoje (%s, %j)", async (status, data, label) => {
+  apiMock.authedFetch.mockImplementation((_token, path) => Promise.resolve(
+    path.startsWith("/dashboard/today-reports") ? Response.json(data, { status }) : Response.json({}, { status: 404 }),
+  ));
+  const overview = await apiMock.fetchOverview();
+  apiMock.fetchOverview.mockResolvedValue({ ...overview, scope: "celula", relatoriosPendentes: 9 });
+
+  await renderScreen();
+
+  const link = container.querySelector(".dh-hero-actions a[href=\"#minha-celula\"]");
+  if (label) expect(link?.textContent).toMatch(label);
+  else expect(link).toBeNull();
 });

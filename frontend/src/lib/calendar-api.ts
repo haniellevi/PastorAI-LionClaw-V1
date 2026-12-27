@@ -174,6 +174,7 @@ export async function finishConnection(
     throw new ApiError(409, "Não foi possível concluir a conexão com o Google.");
   }
   const res = await authedFetch(token, `/calendar/connect/finish`, {
+    credentials: "include",
     method: "POST",
     body: JSON.stringify({ flowSecret }),
   });

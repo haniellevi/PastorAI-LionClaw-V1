@@ -31,9 +31,16 @@
  * porque a PWA iOS pode ser encerrada em segundo plano e relançada; o jar da
  * origem sobrevive a isso. O storage é limpo ao concluir, receber o 409 do
  * `finish` (fluxo inutilizável) ou iniciar deliberadamente um fluxo novo. Um
- * marcador público `cancelled` e falhas 401/403/422 preservam o segredo. O
- * relógio do cliente não decide expiração: pode estar adiantado ou atrasado.
+ * marcador público `cancelled` preserva o segredo. A observação de sessão
+ * e prazo também funciona fora deste card.
  */
+import {
+  clearFlow,
+  googleFlowSessionGeneration,
+  readFlow,
+  writeFlow,
+  type StoredFlow,
+} from "@/lib/google-calendar-flow";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { useAuth } from "@/lib/auth-context";
@@ -64,11 +71,6 @@ const ROUTE_BASE = "integracoes";
 const ROUTE_READY = "integracoes/callback/ready";
 const ROUTE_CANCELLED = "integracoes/callback/cancelled";
 
-/** Versionada e vinculada ao usuário do app. Um navegador pode trocar de conta
- *  enquanto o consentimento está pendente; sem esse vínculo, a conta seguinte
- *  poderia consumir e invalidar o segredo da anterior. */
-const FLOW_KEY_PREFIX = "gcal_flow_v3";
-
 const MSG_CANCELLED = "A conexão com o Google foi cancelada.";
 const MSG_INCOMPLETE = "A conexão com o Google não foi concluída. Tente novamente.";
 const MSG_PENDING = "Você autorizou no Google? Conclua a conexão para ativar a agenda.";
@@ -77,69 +79,6 @@ const MSG_LEGACY = "Conta Google não registrada.";
 
 /** Mesma checagem pragmática do backend — só evita a viagem inútil. */
 const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
-
-interface StoredFlow {
-  secret: string;
-  /** Epoch ms vindo do servidor. O cliente nunca calcula prazo. */
-  expiresAt: number;
-}
-
-function flowKey(appUserId: string): string {
-  return `${FLOW_KEY_PREFIX}:${appUserId}`;
-}
-
-function clearFlow(appUserId: string): void {
-  try {
-    window.localStorage.removeItem(flowKey(appUserId));
-  } catch {
-    /* storage indisponível */
-  }
-}
-
-/** Fluxo guardado e estruturalmente válido, ou null.
- *
- * `expiresAt` valida o formato retornado pelo backend, mas o relógio local NÃO
- * decide se o fluxo morreu: um celular adiantado descartaria um segredo que o
- * servidor ainda aceita. O `/finish` é a autoridade do TTL. */
-function readFlow(appUserId: string): StoredFlow | null {
-  let raw: string | null = null;
-  try {
-    raw = window.localStorage.getItem(flowKey(appUserId));
-  } catch {
-    return null; // storage indisponível: o fluxo falha fechado
-  }
-  if (!raw) return null;
-  try {
-    const parsed = JSON.parse(raw) as Partial<StoredFlow>;
-    const { secret, expiresAt } = parsed;
-    if (
-      typeof secret === "string" &&
-      secret &&
-      typeof expiresAt === "number" &&
-      Number.isFinite(expiresAt)
-    ) {
-      return { secret, expiresAt };
-    }
-  } catch {
-    /* JSON corrompido cai no clear abaixo */
-  }
-  clearFlow(appUserId);
-  return null;
-}
-
-/** Grava e confirma a leitura. Alguns navegadores aceitam a chamada mas não
- * persistem quando o armazenamento está bloqueado; sem confirmação não há
- * posse recuperável e o consentimento não pode começar. */
-function writeFlow(appUserId: string, flow: StoredFlow): boolean {
-  try {
-    const serialized = JSON.stringify(flow);
-    const key = flowKey(appUserId);
-    window.localStorage.setItem(key, serialized);
-    return window.localStorage.getItem(key) === serialized;
-  } catch {
-    return false;
-  }
-}
 
 /** Só o 409 do handler prova que o fluxo morreu/foi consumido. 401/403 podem
  * acontecer antes do handler (sessão, billing, papel) e 422 antes de consultar
@@ -176,6 +115,7 @@ export function CalendarConnectCard({ onImported }: CalendarConnectCardProps) {
    *  nunca vai. Separado de `busy` só para o rótulo não dizer "Concluindo…". */
   const [redirecting, setRedirecting] = useState(false);
   const [importing, setImporting] = useState(false);
+  const [unavailable, setUnavailable] = useState(false);
   const [error, setError] = useState<string | null>(null);
   /** Estado recuperável do retorno do Google (cancelado / não concluído). */
   const [recoverable, setRecoverable] = useState<string | null>(null);
@@ -268,6 +208,7 @@ export function CalendarConnectCard({ onImported }: CalendarConnectCardProps) {
     try {
       const s = await fetchCalendarStatus(token);
       if (epoch !== mutationEpochRef.current) return; // leitura obsoleta
+      setUnavailable(false);
       setConnected(s.connected);
       setCalendarId(s.calendarId);
       setGoogleAccountEmail(s.googleAccountEmail);
@@ -281,6 +222,7 @@ export function CalendarConnectCard({ onImported }: CalendarConnectCardProps) {
       // Erro de leitura obsoleta também não fala: viraria alerta espúrio por
       // cima de uma conexão que deu certo.
       if (epoch !== mutationEpochRef.current) return;
+      setUnavailable(e instanceof ApiError && e.status === 503);
       onErr(e);
     } finally {
       setLoading(false);
@@ -349,12 +291,13 @@ export function CalendarConnectCard({ onImported }: CalendarConnectCardProps) {
           }
           result = await finishConnection(token, flow.secret);
         }
+        if (readFlow(appUserId)?.secret !== flow.secret) return;
         if (result.status === "conectado") {
           // Avança de novo ANTES de aplicar: pega também as leituras que
           // começaram durante o `finish` e ainda não resolveram.
           mutationEpochRef.current += 1;
           const successEpoch = mutationEpochRef.current;
-          clearFlow(appUserId);
+          clearFlow(appUserId, flow.secret);
           setPending(false);
           setRecoverable(null);
           setMismatch(null);
@@ -379,11 +322,12 @@ export function CalendarConnectCard({ onImported }: CalendarConnectCardProps) {
         setRecoverable(MSG_INCOMPLETE);
         await restoreStatusAfterUnsuccessfulFinish();
       } catch (e) {
+        if (readFlow(appUserId)?.secret !== flow.secret) return;
         // Mesmo e-mail, `sub` diferente: o backend preservou a conexão atual e
         // exige desconectá-la antes. Não transforme isso em estado recuperável,
         // pois ele esconderia justamente o botão de desconectar.
         if (e instanceof GoogleAccountReidentifiedError) {
-          clearFlow(appUserId);
+          clearFlow(appUserId, flow.secret);
           setPending(false);
           setRecoverable(null);
           setMismatch(null);
@@ -395,7 +339,7 @@ export function CalendarConnectCard({ onImported }: CalendarConnectCardProps) {
         // Conta divergente: terminal e acionável. O servidor não escreveu nada —
         // a conexão anterior, se havia, continua exatamente como estava.
         if (e instanceof GoogleAccountMismatchError) {
-          clearFlow(appUserId);
+          clearFlow(appUserId, flow.secret);
           setPending(false);
           setRecoverable(null);
           setReidentified(null);
@@ -406,8 +350,8 @@ export function CalendarConnectCard({ onImported }: CalendarConnectCardProps) {
         }
         // Só 409 é terminal para o fluxo; autorização/validação pré-handler
         // preserva o segredo para nova tentativa dentro do TTL.
-        if (makesFlowUnusable(e)) {
-          clearFlow(appUserId);
+        if (makesFlowUnusable(e) || e instanceof SessionExpiredError) {
+          clearFlow(appUserId, flow.secret);
           setPending(false);
         }
         if (!(e instanceof SessionExpiredError)) {
@@ -430,7 +374,7 @@ export function CalendarConnectCard({ onImported }: CalendarConnectCardProps) {
   );
 
   /** Única porta para o `finish`: relê o storage e desiste se não houver segredo
-   *  bem formado. A validade temporal é decidida pelo servidor. */
+   *  bem formado e ainda dentro do prazo informado pelo servidor. */
   const finishFromStorage = useCallback(async () => {
     if (!appUserId) return;
     const flow = readFlow(appUserId);
@@ -506,10 +450,12 @@ export function CalendarConnectCard({ onImported }: CalendarConnectCardProps) {
     clearFlow(appUserId);
     setPending(false);
     try {
+      const generation = googleFlowSessionGeneration();
       const { authUrl, flowSecret, expiresAt } = await fetchConnectUrl(
         token,
         declaredEmail,
       );
+      if (generation !== googleFlowSessionGeneration()) return;
       // Grava ANTES de sair da página: é a única chance.
       if (!writeFlow(appUserId, { secret: flowSecret, expiresAt })) {
         setError(
@@ -622,6 +568,14 @@ export function CalendarConnectCard({ onImported }: CalendarConnectCardProps) {
   }, [token, onErr]);
 
   if (!isAdmin) return null;
+  if (unavailable) {
+    return (
+      <div className="card card-pad">
+        <div className="panel-title">Conexão com o Google Agenda</div>
+        <p role="status">A importação do Google Agenda está indisponível.</p>
+      </div>
+    );
+  }
   // Os estados de retorno precisam aparecer mesmo antes de o status carregar —
   // e `connected` vindo de uma conclusão vale mesmo com uma leitura de status
   // ainda em voo, senão o card some justo depois de conectar.
@@ -797,7 +751,7 @@ export function CalendarConnectCard({ onImported }: CalendarConnectCardProps) {
           ) : null}
 
           <div className="conn-row" style={{ marginTop: "var(--s3)" }}>
-            <span style={{ color: "var(--muted)" }}>Agenda sincronizada</span>
+            <span style={{ color: "var(--muted)" }}>Agenda para importação</span>
             <span className="pill accent">{calendarId ?? "selecione abaixo"}</span>
           </div>
 
