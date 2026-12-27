@@ -13,7 +13,8 @@ import uuid
 from collections.abc import Iterator
 
 import pytest
-from fastapi import HTTPException, Response
+from fastapi import FastAPI, HTTPException
+from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, select, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
@@ -21,12 +22,13 @@ from sqlalchemy.orm import Session, sessionmaker
 import app.db.session  # noqa: F401 - registra o listener de sessão de produção
 from app.config import get_settings
 from app.db.models import AppUser, Base, CalendarOAuthFlow, CalendarSync, Igreja
-from app.deps import CurrentUser
+from app.db.session import get_db
+from app.deps import CurrentUser, get_current_user
 from app.routers.calendar import (
-    FinishRequest,
     SelectCalendarRequest,
     callback,
-    finish_connection,
+    get_google_oauth_client,
+    router,
     select_calendar,
 )
 from app.services.calendar_oauth_flows import (
@@ -195,6 +197,33 @@ def _user() -> CurrentUser:
     )
 
 
+def _browser(factory, oauth, monkeypatch):
+    # Opt-in confined to this simulated app. Use the real route dependencies.
+    monkeypatch.setattr(get_settings(), "google_calendar_import_enabled", True)
+    app = FastAPI()
+    app.include_router(router)
+
+    def db():
+        with factory() as session:
+            yield session
+
+    app.dependency_overrides[get_db] = db
+    app.dependency_overrides[get_current_user] = _user
+    app.dependency_overrides[get_google_oauth_client] = lambda: oauth
+    return TestClient(app, base_url="https://calendar.example.invalid", follow_redirects=False)
+
+
+def _receive_callback(browser):
+    response = browser.get("/calendar/callback", params={"state": _STATE, "code": "code-pronto"})
+    assert response.is_redirect
+    assert response.headers["location"].endswith("#integracoes/callback/ready")
+    assert len(browser.cookies) == 1
+
+
+def _finish(browser, secret=_FLOW_SECRET):
+    return browser.post("/calendar/connect/finish", json={"flowSecret": secret})
+
+
 def test_concurrent_callbacks_are_first_write_wins(
     engine_fx: Engine, crypto_enabled
 ) -> None:
@@ -279,28 +308,22 @@ class _BlockingOAuth:
 
 
 def test_concurrent_finish_exchanges_once_and_replay_is_processing(
-    engine_fx: Engine, crypto_enabled
+    engine_fx: Engine, crypto_enabled, monkeypatch
 ) -> None:
     """A segunda request não troca code nem infere sucesso da conexão antiga."""
     factory = _factory(engine_fx)
-    _seed(factory, crypto_enabled, code="code-pronto")
+    _seed(factory, crypto_enabled, code=None)
     oauth = _BlockingOAuth()
+    browser = _browser(factory, oauth, monkeypatch)
+    _receive_callback(browser)
     outcomes: dict[str, tuple[int, str]] = {}
 
     def worker(label: str) -> None:
-        session = factory()
-        response = Response()
         try:
-            result = finish_connection(
-                FinishRequest(flowSecret=_FLOW_SECRET),
-                response=response,
-                db=session,
-                current_user=_user(),
-                oauth=oauth,
-            )
-            outcomes[label] = (response.status_code, result.status)
-        finally:
-            session.close()
+            response = _finish(browser)
+            outcomes[label] = (response.status_code, response.json()["status"])
+        except Exception as exc:
+            outcomes[label] = (0, type(exc).__name__)
 
     first = threading.Thread(target=worker, args=("first",))
     first.start()
@@ -331,35 +354,25 @@ def test_concurrent_finish_exchanges_once_and_replay_is_processing(
         assert sync.google_account_email == _EMAIL
         assert sync.google_account_sub == _SUB
 
-    # O consentimento já expirou, mas a resposta do finish se perdeu enquanto a
-    # PWA estava offline: o cron preserva a prova durável deste MESMO segredo.
+    replay = _finish(browser)
+    assert replay.status_code == 200
+    assert replay.json()["status"] == "conectado"
+    assert oauth.exchanges == 1
+
     with factory() as session:
         flow = session.execute(select(CalendarOAuthFlow)).scalar_one()
         flow.expires_at = dt.datetime.now(dt.timezone.utc) - dt.timedelta(seconds=1)
         session.commit()
-
     with factory() as session:
         assert purge_expired_flows(session, now=dt.datetime.now(dt.timezone.utc)) == 0
         session.commit()
-
-    # Depois do commit, o mesmo segredo devolve a prova durável sem falar com o
-    # Google uma segunda vez.
-    with factory() as session:
-        response = Response()
-        replay = finish_connection(
-            FinishRequest(flowSecret=_FLOW_SECRET),
-            response=response,
-            db=session,
-            current_user=_user(),
-            oauth=oauth,
-        )
-    assert response.status_code == 200
-    assert replay.status == "conectado"
+    assert _finish(browser).status_code == 409
     assert oauth.exchanges == 1
+    browser.close()
 
 
 def test_stale_calendar_selection_waiting_behind_account_switch_is_rejected(
-    engine_fx: Engine, crypto_enabled
+    engine_fx: Engine, crypto_enabled, monkeypatch
 ) -> None:
     """Uma seleção de A não pode ser persistida sob B depois do row lock."""
     factory = _factory(engine_fx)
@@ -367,7 +380,7 @@ def test_stale_calendar_selection_waiting_behind_account_switch_is_rejected(
     _seed(
         factory,
         crypto_enabled,
-        code="code-pronto",
+        code=None,
         expected_email=_OTHER_EMAIL,
         sync_connected_em=connection_a,
     )
@@ -377,25 +390,18 @@ def test_stale_calendar_selection_waiting_behind_account_switch_is_rejected(
         ),
         block_probe=True,
     )
+    browser = _browser(factory, oauth, monkeypatch)
+    _receive_callback(browser)
     outcomes: dict[str, int] = {}
     errors: dict[str, Exception] = {}
 
     def finish_worker() -> None:
-        session = factory()
-        response = Response()
         try:
-            finish_connection(
-                FinishRequest(flowSecret=_FLOW_SECRET),
-                response=response,
-                db=session,
-                current_user=_user(),
-                oauth=oauth,
-            )
+            response = _finish(browser)
             outcomes["finish"] = response.status_code
         except Exception as exc:  # torna uma falha de thread observável
             errors["finish"] = exc
-        finally:
-            session.close()
+
 
     def select_worker() -> None:
         session = factory()
@@ -445,34 +451,28 @@ def test_stale_calendar_selection_waiting_behind_account_switch_is_rejected(
         assert sync.connected_em != connection_a
         # A seleção de A jamais atravessou para a conexão B.
         assert sync.google_calendar_id is None
+    browser.close()
 
 
 def test_expiry_purge_keeps_an_inflight_finish_until_it_commits(
-    engine_fx: Engine, crypto_enabled
+    engine_fx: Engine, crypto_enabled, monkeypatch
 ) -> None:
     """O cron não pode apagar a linha entre `_burn` e o commit final do finish."""
     factory = _factory(engine_fx)
-    _seed(factory, crypto_enabled, code="code-pronto")
+    _seed(factory, crypto_enabled, code=None)
     oauth = _BlockingOAuth()
+    browser = _browser(factory, oauth, monkeypatch)
+    _receive_callback(browser)
     outcomes: dict[str, tuple[int, str]] = {}
     errors: dict[str, Exception] = {}
 
     def worker() -> None:
-        session = factory()
-        response = Response()
         try:
-            result = finish_connection(
-                FinishRequest(flowSecret=_FLOW_SECRET),
-                response=response,
-                db=session,
-                current_user=_user(),
-                oauth=oauth,
-            )
-            outcomes["finish"] = (response.status_code, result.status)
+            response = _finish(browser)
+            outcomes["finish"] = (response.status_code, response.json()["status"])
         except Exception as exc:  # prova que o purge não causa StaleDataError
             errors["finish"] = exc
-        finally:
-            session.close()
+
 
     finish = threading.Thread(target=worker)
     finish.start()
@@ -497,6 +497,7 @@ def test_expiry_purge_keeps_an_inflight_finish_until_it_commits(
     assert not finish.is_alive()
     assert errors == {}
     assert outcomes["finish"] == (200, "conectado")
+    browser.close()
 
 
 def test_expiry_purge_collects_an_abandoned_inflight_finish_after_grace(
@@ -544,3 +545,30 @@ def test_expiry_purge_collects_completed_replay_after_grace(
 
     with factory() as session:
         assert session.execute(select(CalendarOAuthFlow)).scalar_one_or_none() is None
+
+
+def test_finish_recuses_missing_or_invalid_return_proof(engine_fx, crypto_enabled, monkeypatch):
+    factory = _factory(engine_fx)
+    _seed(factory, crypto_enabled, code=None)
+    oauth = _BlockingOAuth()
+    with _browser(factory, oauth, monkeypatch) as returned, _browser(factory, oauth, monkeypatch) as other:
+        _receive_callback(returned)
+        missing = _finish(other)
+        assert missing.status_code == 202
+        assert missing.json()["status"] == "aguardando_callback"
+
+        # Same cookie slot, invalid proof, still without consuming the flow.
+        other.cookies.set(next(iter(returned.cookies.keys())), "prova-ficticia-invalida")
+        wrong = _finish(other)
+        assert wrong.status_code == 202
+        assert wrong.json()["status"] == "aguardando_callback"
+        assert _finish(returned, secret="segredo-ficticio-incorreto").status_code == 409
+        assert oauth.exchanges == 0
+
+        with factory() as session:
+            flow = session.execute(select(CalendarOAuthFlow)).scalar_one()
+            assert flow.consumed_at is None
+            assert flow.code_encrypted is not None
+        oauth.release.set()
+        assert _finish(returned).status_code == 200
+        assert oauth.exchanges == 1
