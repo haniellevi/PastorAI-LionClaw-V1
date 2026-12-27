@@ -11,6 +11,7 @@ vi.mock('@/lib/multiplicacoes-api',()=>({getMultiplicacoesList:async()=>({penden
 vi.mock('@/lib/lookup-api',()=>({fetchContactLookupPage:mocks.lookup,fetchCellLookupPage:async()=>({items:[],page:1,pageSize:25,total:0})}));
 vi.mock('@/lib/cell-requests-api',()=>({listRequests:async()=>({items:[],page:1,pageSize:25,total:0})}));
 vi.mock('@/lib/enviar-api',()=>({getAvaliacao:mocks.read,getEnviarPessoas:async()=>({available:true,items:[],total:0,page:1,page_size:25}),getEnviarHistorico:async()=>({available:true,items:[],total:0,page:1,page_size:25})}));
+vi.mock('@/lib/hidden-features',()=>({isHidden:()=>false}));
 globalThis.IS_REACT_ACT_ENVIRONMENT=true;
 let cleanup=()=>{};
 afterEach(()=>{cleanup();vi.resetAllMocks()});

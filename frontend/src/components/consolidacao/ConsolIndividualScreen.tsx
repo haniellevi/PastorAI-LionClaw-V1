@@ -20,6 +20,7 @@ import {
   mergeStages,
   nextMandatory,
 } from "@/lib/consolidacao-api";
+import { isHidden } from "@/lib/hidden-features";
 import { Icon } from "@/lib/icons";
 
 import { AssignmentPanel } from "./AssignmentPanel";
@@ -164,7 +165,10 @@ export function ConsolIndividualScreen() {
           <p className="lock-note" style={{ marginTop: "var(--s3)" }}>
             <Icon name="lock" />
             Concluídas todas as visitas, a pessoa é marcada como consolidada individual
-            no registro. A gestão de turmas da Universidade da Vida ainda está indisponível.
+            no registro.
+            {isHidden("universidadeVida")
+              ? null
+              : " A gestão de turmas da Universidade da Vida ainda está indisponível."}
           </p>
         </details>
       </div>

@@ -39,8 +39,10 @@ export function CentralCelulaScreen() {
   const isCentral = user?.roles.includes("pastor") || user?.roles.includes("admin") || false;
 
   const [tab, setTab] = useState<CentralTab>("dashboard");
+  const [requestToOpen, setRequestToOpen] = useState<string | null>(null);
   const [revealHealth, setRevealHealth] = useState(false);
   const openTab = useCallback((nextTab: CentralTab, showHealth = false) => {
+    setRequestToOpen(null);
     setRevealHealth(nextTab === "cells" && showHealth);
     setTab(nextTab);
   }, []);
@@ -122,6 +124,10 @@ export function CentralCelulaScreen() {
               error={dashError}
               onRetry={() => void loadDashboard("initial")}
               onGoTo={openTab}
+              onDecideRequest={(requestId) => {
+                openTab("requests");
+                setRequestToOpen(requestId);
+              }}
             />
           ) : null}
 
@@ -130,7 +136,7 @@ export function CentralCelulaScreen() {
           ) : null}
 
           {tab === "requests" && token ? (
-            <RequestsPanel token={token} onToast={flashToast} onChanged={refreshDashboard} />
+            <RequestsPanel initialRequestId={requestToOpen} token={token} onToast={flashToast} onChanged={refreshDashboard} />
           ) : null}
 
           {tab === "notices" && token ? (

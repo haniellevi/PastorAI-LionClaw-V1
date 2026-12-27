@@ -186,6 +186,7 @@ export function ContatosScreen({ selectedId }: { selectedId?: string | null }) {
 
   // Reativação (desarquivamento) de Pessoa — FECH-06/REATIVAR-1.
   const [unarchiveTarget, setUnarchiveTarget] = useState<Contact | null>(null);
+  const unarchiveInFlight = useRef(false);
   const [unarchiveBusy, setUnarchiveBusy] = useState(false);
   const [unarchiveError, setUnarchiveError] = useState<string | null>(null);
 
@@ -595,25 +596,39 @@ export function ContatosScreen({ selectedId }: { selectedId?: string | null }) {
   );
 
   const handleUnarchiveConfirm = useCallback(async () => {
-    if (!token || !unarchiveTarget) return;
+    if (!token || !unarchiveTarget || unarchiveInFlight.current) return;
+    unarchiveInFlight.current = true;
     setUnarchiveBusy(true);
     setUnarchiveError(null);
     try {
-      const result = await unarchiveContact(token, unarchiveTarget.id);
+      const personId = unarchiveTarget.id;
+      const alreadyActive = await unarchiveContact(token, personId).then(
+        () => false,
+        (err: unknown) => {
+          // O servidor usa 409 também para conflitos de telefone.
+          if (err instanceof ApiError && err.status === 409 && err.message === "Pessoa não está arquivada") {
+            return true;
+          }
+          throw err;
+        },
+      );
       const nextTotal = Math.max(0, pagination.total - 1);
       const lastPage = Math.max(1, Math.ceil(nextTotal / pagination.pageSize));
       const targetPage = Math.min(currentPage, lastPage);
-      if (selected === result.pessoa_id) {
+      if (selected === personId) {
         setDetachedSelected({ ...unarchiveTarget, arquivada: false });
       }
       // O selo de sessão do fluxo de arquivar (se houver) também deixa de valer.
       setArchivedInfo((prev) => {
-        if (!(result.pessoa_id in prev)) return prev;
+        if (!(personId in prev)) return prev;
         const next = { ...prev };
-        delete next[result.pessoa_id];
+        delete next[personId];
         return next;
       });
-      flashToast({ kind: "ok", text: `${unarchiveTarget.nome} foi reativada.` });
+      flashToast({
+        kind: "ok",
+        text: alreadyActive ? `${unarchiveTarget.nome} já estava ativa.` : `${unarchiveTarget.nome} foi reativada.`,
+      });
       setUnarchiveTarget(null);
       if (targetPage !== currentPage) setCurrentPage(targetPage);
       await loadPage(targetPage);
@@ -623,6 +638,7 @@ export function ContatosScreen({ selectedId }: { selectedId?: string | null }) {
         err instanceof ApiError ? err.message : "Não foi possível reativar esta pessoa.",
       );
     } finally {
+      unarchiveInFlight.current = false;
       setUnarchiveBusy(false);
     }
   }, [

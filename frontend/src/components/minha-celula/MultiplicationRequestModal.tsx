@@ -7,7 +7,9 @@ import "../cells/operations-ux-v2.css";
  * Solicitação (`POST /cell-requests` tipo `multiplicacao`, RF-14): não multiplica
  * na hora, vai para a Central aprovar. Payload espelha `MultiplicacaoPayload`
  * (backend, extra="forbid"): nome_nova_celula + novo_lider_id + N membros
- * transferidos (o novo líder incluído, se for da célula) + descendência (opcional).
+ * transferidos (o novo líder incluído, se for da célula) + campos opcionais
+ * já aceitos e aplicados na aprovação (dia, horário, endereço, anfitrião,
+ * auxiliar, data prevista e descendência).
  * Com `request`, refaz a solicitação que a Central devolveu: abre com o que foi
  * pedido e com a observação dela, e reenvia em vez de criar outra.
  */
@@ -31,6 +33,18 @@ import { outsiderLabel } from "@/lib/cell-request-view";
 import { ReturnedRequestNote } from "./ReturnedRequestNote";
 import type { FlashToast } from "./types";
 
+const HORA_RE = /^([01][0-9]|2[0-3]):[0-5][0-9]$/;
+
+const DAYS = [
+  "Domingo",
+  "Segunda-feira",
+  "Terça-feira",
+  "Quarta-feira",
+  "Quinta-feira",
+  "Sexta-feira",
+  "Sábado",
+];
+
 export function MultiplicationRequestModal({
   token,
   cellId,
@@ -52,9 +66,15 @@ export function MultiplicationRequestModal({
 }) {
   const asked = request?.payload_proposto ?? {};
   const askedLeader = String(asked.novo_lider_id ?? "");
+  const askedAnfitriao = String(asked.anfitriao_id ?? "");
+  const askedAuxiliar = String(asked.auxiliar_id ?? "");
+  const askedDia = String(asked.dia_reuniao ?? "");
   const askedMembers = Array.isArray(asked.membros_transferidos_ids) ? asked.membros_transferidos_ids.map(String) : [];
   const isMember = (id: string) => members.some((m) => m.pessoa_id === id);
   const askedLeaderOutsider = askedLeader !== "" && !isMember(askedLeader);
+  const askedAnfitriaoOutsider = askedAnfitriao !== "" && !isMember(askedAnfitriao);
+  const askedAuxiliarOutsider = askedAuxiliar !== "" && !isMember(askedAuxiliar);
+  const legacyDia = askedDia !== "" && !DAYS.includes(askedDia) ? askedDia : null;
   /** Quem pode mudar de célula: os membros de hoje e quem o pedido já citava. */
   const transferable = [
     ...members,
@@ -67,9 +87,19 @@ export function MultiplicationRequestModal({
   const [novoLiderId, setNovoLiderId] = useState(askedLeader);
   // O líder entra sozinho na lista: se ele mudar, o anterior não fica marcado.
   const [selected, setSelected] = useState(() => new Set(askedMembers.filter((id) => id !== askedLeader)));
+  const [diaReuniao, setDiaReuniao] = useState(askedDia);
+  const [horario, setHorario] = useState(String(asked.horario ?? ""));
+  const [endereco, setEndereco] = useState(String(asked.endereco ?? ""));
+  const [anfitriaoId, setAnfitriaoId] = useState(askedAnfitriao);
+  const [auxiliarId, setAuxiliarId] = useState(askedAuxiliar);
+  const [dataPrevista, setDataPrevista] = useState(String(asked.data_prevista ?? ""));
   const [descendencia, setDescendencia] = useState(String(asked.descendencia ?? ""));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const horaError =
+    horario.trim() && !HORA_RE.test(horario.trim())
+      ? "Use o formato 24h HH:MM (ex.: 20:00)."
+      : undefined;
 
   // Aptidão por pessoa (regra 2026-07-06): novo líder precisa ter feito o
   // Reencontro, não ser CSIM e não liderar célula ativa. Vem de api-contacts;
@@ -135,12 +165,27 @@ export function MultiplicationRequestModal({
       setError("Selecione ao menos um membro para a nova célula.");
       return;
     }
+    if (horaError) {
+      setError(horaError);
+      return;
+    }
+    const optionalField = (key: string, value: string): Record<string, string | null> => {
+      const trimmed = value.trim();
+      if (trimmed) return { [key]: trimmed };
+      if (key in asked) return { [key]: null };
+      return {};
+    };
     const payload = {
-      // Dia, endereço e outros que este formulário não mostra seguem como estavam.
       ...asked,
       nome_nova_celula: nome.trim(),
       novo_lider_id: novoLiderId,
       membros_transferidos_ids: membroIds,
+      ...optionalField("dia_reuniao", diaReuniao),
+      ...optionalField("horario", horario),
+      ...optionalField("endereco", endereco),
+      ...optionalField("anfitriao_id", anfitriaoId),
+      ...optionalField("auxiliar_id", auxiliarId),
+      ...optionalField("data_prevista", dataPrevista),
       descendencia: descendencia.trim() || null,
     };
     setBusy(true);
@@ -188,7 +233,12 @@ export function MultiplicationRequestModal({
       {request ? (
         <ReturnedRequestNote
           request={request}
-          citesOutsider={askedLeaderOutsider || transferable.length > members.length}
+          citesOutsider={
+            askedLeaderOutsider ||
+            askedAnfitriaoOutsider ||
+            askedAuxiliarOutsider ||
+            transferable.length > members.length
+          }
         />
       ) : null}
 
@@ -266,17 +316,120 @@ export function MultiplicationRequestModal({
             </div>
           </div>
 
-          <div className="field">
-            <label htmlFor="mult-desc">Descendência (opcional)</label>
-            <input
-              id="mult-desc"
-              type="text"
-              value={descendencia}
-              onChange={(e) => setDescendencia(e.target.value)}
+          <div className="row">
+            <div className="field">
+              <label htmlFor="mult-dia">Dia da reunião (opcional)</label>
+              <select
+                id="mult-dia"
+                value={diaReuniao}
+                onChange={(e) => setDiaReuniao(e.target.value)}
+                disabled={busy}
+              >
+                <option value="">Selecione…</option>
+                {legacyDia ? <option value={legacyDia}>{legacyDia}</option> : null}
+                {DAYS.map((day) => (
+                  <option key={day} value={day}>
+                    {day}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <Field
+              label="Horário (opcional)"
+              placeholder="Ex.: 20:00"
+              value={horario}
+              onChange={(e) => setHorario(e.target.value)}
+              error={horaError}
               disabled={busy}
-              maxLength={120}
-              placeholder="Ex.: G12 Norte"
+              maxLength={5}
+              inputMode="numeric"
             />
+          </div>
+
+          <div className="field">
+            <label htmlFor="mult-endereco">Endereço (opcional)</label>
+            <textarea
+              id="mult-endereco"
+              rows={2}
+              value={endereco}
+              onChange={(e) => setEndereco(e.target.value)}
+              disabled={busy}
+              maxLength={300}
+              placeholder="Rua, número, bairro, referência…"
+            />
+          </div>
+
+          <div className="row">
+            <div className="field">
+              <label htmlFor="mult-anfitriao">Anfitrião (opcional)</label>
+              <select
+                id="mult-anfitriao"
+                value={anfitriaoId}
+                onChange={(e) => setAnfitriaoId(e.target.value)}
+                disabled={busy}
+              >
+                <option value="">Selecione…</option>
+                {askedAnfitriaoOutsider ? (
+                  <option value={askedAnfitriao}>
+                    {outsiderLabel(request?.nomes_citados, askedAnfitriao)}
+                  </option>
+                ) : null}
+                {members.map((m) => (
+                  <option key={m.pessoa_id} value={m.pessoa_id}>
+                    {m.nome}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="field">
+              <label htmlFor="mult-auxiliar">Auxiliar (opcional)</label>
+              <select
+                id="mult-auxiliar"
+                value={auxiliarId}
+                onChange={(e) => setAuxiliarId(e.target.value)}
+                disabled={busy}
+              >
+                <option value="">Selecione…</option>
+                {askedAuxiliarOutsider ? (
+                  <option value={askedAuxiliar}>
+                    {outsiderLabel(request?.nomes_citados, askedAuxiliar)}
+                  </option>
+                ) : null}
+                {members.map((m) => (
+                  <option key={m.pessoa_id} value={m.pessoa_id}>
+                    {m.nome}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <div className="row">
+            <div className="field">
+              <label htmlFor="mult-data">Data prevista (opcional)</label>
+              <input
+                id="mult-data"
+                type="date"
+                value={dataPrevista}
+                onChange={(e) => setDataPrevista(e.target.value)}
+                disabled={busy}
+              />
+            </div>
+
+            <div className="field">
+              <label htmlFor="mult-desc">Descendência (opcional)</label>
+              <input
+                id="mult-desc"
+                type="text"
+                value={descendencia}
+                onChange={(e) => setDescendencia(e.target.value)}
+                disabled={busy}
+                maxLength={120}
+                placeholder="Ex.: G12 Norte"
+              />
+            </div>
           </div>
 
           <div className="modal-foot">

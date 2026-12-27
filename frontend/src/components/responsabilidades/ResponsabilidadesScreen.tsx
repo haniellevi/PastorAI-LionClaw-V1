@@ -19,6 +19,8 @@ const ESCRITA_MENSAGEM: Record<Exclude<Escrita, 'habilitada'>, string> = {
 };
 const MOTIVO_MIN = 10;
 const MOTIVO_MAX = 500;
+const setorVisivel = (setor: Setor) => Object.hasOwn(SETORES, setor);
+const rotuloSetor = (setor: Setor) => setorVisivel(setor) ? SETORES[setor] : 'Setor do registro original';
 const dateLabel = (date: string) => date.split('-').reverse().join('/');
 function PessoaNome({ token, id, onExpired }: { token: string; id: string; onExpired: () => void }) {
   const [nome, setNome] = useState<string | null>(null);
@@ -139,6 +141,7 @@ export function ResponsabilidadesScreen() {
   if (!allowed || denied) return <div className="screen"><h1>Responsabilidades</h1><p role="alert">Acesso restrito a admin ou pastor.</p></div>;
   const ending = form && form !== 'atribuir' && modo === 'encerrar' ? form : null;
   const retificando = form && form !== 'atribuir' && modo === 'retificar' ? form : null;
+  const setorOcultoOriginal = retificando && !setorVisivel(retificando.setor) ? retificando.setor : null;
   const podeEscrever = escrita === 'habilitada';
   const podeRetificar = podeEscrever && retificacao;
   const camposAtribuicao = form === 'atribuir' || (!!retificando && comCorrecao);
@@ -152,7 +155,7 @@ export function ResponsabilidadesScreen() {
     <p id="vigencia-ajuda">O fim é o primeiro dia sem responsabilidade. As datas seguem America/Sao_Paulo.</p>
     {notice && <p role="status">{notice}</p>}
     {form && <section className="card card-pad" aria-labelledby="responsabilidade-form-title">
-      <h2 id="responsabilidade-form-title" ref={formHeading} tabIndex={-1}>{ending ? `Encerrar · ${SETORES[ending.setor]}` : retificando ? `Retificar · ${SETORES[retificando.setor]}` : 'Atribuir responsabilidade'}</h2>
+      <h2 id="responsabilidade-form-title" ref={formHeading} tabIndex={-1}>{ending ? `Encerrar · ${rotuloSetor(ending.setor)}` : retificando ? `Retificar · ${rotuloSetor(retificando.setor)}` : 'Atribuir responsabilidade'}</h2>
       <form onSubmit={submit} aria-busy={saving} aria-describedby="responsabilidade-form-error vigencia-ajuda">
         <fieldset disabled={saving}>
           <legend className="sr-only">{ending ? 'Confirmar encerramento' : retificando ? 'Retificar lançamento' : 'Dados da atribuição'}</legend>
@@ -163,7 +166,21 @@ export function ResponsabilidadesScreen() {
           </>}
           {camposAtribuicao && <>
             <PaginatedLookup loadPage={loadPessoas} selected={pessoa} onSelect={setPessoa} label="Pessoa ativa (obrigatório)" inputId="responsabilidade-pessoa" getLabel={p => p.nome} isDisabled={p => !!p.arquivada} onSessionExpired={expireSession} />
-            <div className="field"><label htmlFor="atribuir-setor">Setor</label><select id="atribuir-setor" value={novoSetor} onChange={e => setNovoSetor(e.target.value as Setor)}>{Object.entries(SETORES).map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select></div>
+            <div className="field">
+              <label htmlFor="atribuir-setor">Setor</label>
+              <select
+                id="atribuir-setor"
+                value={novoSetor === setorOcultoOriginal ? '' : novoSetor}
+                onChange={e => {
+                  const escolhido = e.target.value as Setor | '';
+                  if (escolhido === '' && setorOcultoOriginal) setNovoSetor(setorOcultoOriginal);
+                  else if (escolhido && setorVisivel(escolhido)) setNovoSetor(escolhido);
+                }}
+              >
+                {setorOcultoOriginal ? <option value="">Manter setor atual</option> : null}
+                {Object.entries(SETORES).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+              </select>
+            </div>
             <div className="field"><label htmlFor="atribuir-inicio">Início</label><input id="atribuir-inicio" type="date" required value={inicio} onChange={e => setInicio(e.target.value)} /></div>
           </>}
           {ending && <p>Confirme o fim de {dateLabel(ending.inicio)}{ending.fim ? ` até ${dateLabel(ending.fim)} (exclusivo)` : ' em diante'}. O registro será mantido no histórico.</p>}
@@ -180,7 +197,7 @@ export function ResponsabilidadesScreen() {
       {loading ? <p role="status">Carregando responsabilidades…</p> : error ? <div role="alert">{error} <button className="btn" onClick={() => setReload(v => v + 1)}>Tentar novamente</button></div> : <>
         {rows.length === 0 && <p>Nenhuma responsabilidade encontrada neste filtro.</p>}
         {rows.slice(0, PAGE_SIZE).map(row => <article className="card card-pad" key={row.id} data-responsabilidade={row.id}>
-          <h3>{SETORES[row.setor]}</h3>
+          <h3>{rotuloSetor(row.setor)}</h3>
           {row.anulada_em && <p><span className="pill danger">Anulada</span></p>}
           {row.retifica_id && <p><span className="pill muted">Corrige lançamento anulado</span></p>}
           <PessoaNome token={token!} id={row.pessoa_id} onExpired={expireSession} />

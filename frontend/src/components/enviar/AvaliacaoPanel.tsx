@@ -3,6 +3,7 @@ import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { SessionExpiredError } from '@/lib/api';
 import { ApiError } from '@/lib/dashboard-api';
 import { getAvaliacao, postAvaliacao, type DecisaoInput } from '@/lib/enviar-api';
+import { isHidden, type HiddenFeature } from '@/lib/hidden-features';
 import {
   lerDetalheAvaliacao, ROTULO_CRITERIO, ROTULO_MOTIVO_FECHADA, ROTULO_TIPO,
   type DetalheAvaliacao, type DetalheV1, type OpcaoEscrita,
@@ -21,6 +22,10 @@ const dataCurta = (iso: string) => new Date(iso).toLocaleDateString('pt-BR');
 const situacaoCriterio = (criterio: DetalheV1['criterios'][number]['criterio'], marcado: boolean) =>
   criterio !== 'reencontro' ? 'não informada' : marcado ? 'marcado pelo administrador' : 'não marcado';
 const CONFLITO = 'A decisão não foi confirmada, porque houve outra alteração ao mesmo tempo. O motivo foi mantido.';
+const CRITERIO_ESCONDIDO: Partial<Record<DetalheV1['criterios'][number]['criterio'], HiddenFeature>> = {
+  uv: 'universidadeVida',
+  cd: 'capacitacaoDestino',
+};
 
 function corpoDaOpcao(opcao: OpcaoEscrita, detalhe: DetalheV1, motivo: string): Omit<DecisaoInput, 'id'> {
   if (opcao === 'nao_apto') return { decisao: 'nao_apto', origem: 'avaliacao', motivo };
@@ -115,6 +120,12 @@ export function AvaliacaoPanel({ pessoaId, token, onExpired, onSaved, reloadToke
 
   const retry = () => { setError(null); setData(null); setAttempt(n => n + 1); };
   const ultima = detalhe?.decisao_vigente ?? null;
+  const criteriosVisiveis = detalhe
+    ? detalhe.criterios.filter(c => {
+        const feature = CRITERIO_ESCONDIDO[c.criterio];
+        return feature === undefined || !isHidden(feature);
+      })
+    : [];
   return <section className="card card-pad" aria-label="Avaliação de aptidão à liderança">
     <h3>Avaliação de aptidão à liderança</h3>
     {error ? <p role="alert">{error.message}</p> : null}
@@ -124,7 +135,7 @@ export function AvaliacaoPanel({ pessoaId, token, onExpired, onSaved, reloadToke
     {data?.formato === 'nao_reconhecido' ? <p role="note">Formato de avaliação não reconhecido nesta versão; nada é mostrado como aptidão.</p> : null}
     {detalhe ? <>
       <h4>Decisões pastorais (sem verificação de formação)</h4>
-      <ul aria-label="Critérios de formação">{detalhe.criterios.map(c => <li key={c.criterio}>{ROTULO_CRITERIO[c.criterio]}: {situacaoCriterio(c.criterio, detalhe.indicacao_administrativa.apto_lider)}</li>)}</ul>
+      <ul aria-label="Critérios de formação">{criteriosVisiveis.map(c => <li key={c.criterio}>{ROTULO_CRITERIO[c.criterio]}: {situacaoCriterio(c.criterio, detalhe.indicacao_administrativa.apto_lider)}</li>)}</ul>
       <p>{detalhe.indicacao_administrativa.apto_lider ? 'Indicação administrativa: sim (não comprova formação)' : 'Sem indicação administrativa'}</p>
       <p>{ultima ? `Última decisão pastoral: ${ROTULO_TIPO[ultima.tipo]}` : 'Nenhuma decisão pastoral registrada.'}</p>
       <p role="note">Decisões pastorais registradas aqui ficam sem efeito na liderança: quem libera para liderar continua sendo o admin.</p>

@@ -405,3 +405,36 @@ it("relê a lista ao fechar o Vincular Pessoa sem salvar", async () => {
   expect(container.querySelector('[role="dialog"]')).toBeNull();
   expect(container.textContent).not.toContain("Sem Pessoa vinculada");
 });
+
+it("convite com envio inconclusivo confirma acesso e orienta conferir o recebimento", async () => {
+  mocks.inviteMember.mockResolvedValue({ usuarioId: "u-novo", status: "convidado", emailEnviado: false });
+  act(() => root.render(h(EquipeScreen))); await flushEffects();
+  act(() => [...container.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Dar acesso ao painel")!.click());
+  await flushEffects();
+  act(() => [...container.querySelectorAll("button")].find((b) => b.textContent?.includes("Ana Vinculada"))!.click());
+  await act(async () => {
+    [...container.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Enviar convite")!.click();
+    await Promise.resolve();
+  });
+  await flushEffects();
+  const status = container.querySelector('.toast[role="status"]')?.textContent ?? "";
+  expect(status).toBe("Acesso criado, mas o envio do e-mail não foi confirmado. Por enquanto, o envio é restrito a endereços liberados. Confira se a pessoa recebeu o convite e, se precisar, reenvie por aqui.");
+  expect(status).not.toMatch(/configurad|servidor|—/i);
+});
+
+it("reenvio inconclusivo informa que o acesso continua criado e orienta conferir o recebimento", async () => {
+  mocks.fetchTeam.mockResolvedValue({
+    items: [{ usuarioId: "u-pend", nome: "Convite Pendente", email: "pendente@example.invalid", status: "convidado", pessoaId: null, papeis: ["membro"] }],
+    page: 1, pageSize: 100, total: 1,
+  });
+  mocks.resendInvite.mockResolvedValue({ emailEnviado: false });
+  act(() => root.render(h(EquipeScreen))); await flushEffects();
+  await act(async () => {
+    [...container.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Reenviar convite")!.click();
+    await Promise.resolve();
+  });
+  await flushEffects();
+  const status = container.querySelector('.toast[role="status"]')?.textContent ?? "";
+  expect(status).toBe("O acesso continua criado, mas o envio do e-mail não foi confirmado. Por enquanto, o envio é restrito a endereços liberados. Confira se a pessoa recebeu o convite e, se precisar, reenvie por aqui.");
+  expect(status).not.toMatch(/configura|servidor|—/i);
+});

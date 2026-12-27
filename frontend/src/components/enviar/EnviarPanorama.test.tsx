@@ -186,3 +186,13 @@ it('com a lista no ar ou com o pedido de nomeação devolvido, a frase não apar
  expect(el.textContent).toContain('indisponível nesta versão');
  expect(el.textContent).not.toContain(ONDE_DECIDIR);
 });
+
+it('panoramaEnviar escondido: não desenha o quadro nem consulta /enviar/pessoas ou /enviar/historico',async()=>{
+ escondidas.add('panoramaEnviar');
+ const signal=vi.fn();
+ const el=await render(true,{onDisponibilidade:signal});
+ expect(el.innerHTML).toBe('');
+ expect(mocks.people).not.toHaveBeenCalled();
+ expect(mocks.history).not.toHaveBeenCalled();
+ expect(signal).not.toHaveBeenCalled();
+});

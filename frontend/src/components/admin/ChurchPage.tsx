@@ -858,7 +858,7 @@ function AdminsTab({
       setEmail("");
       return emailEnviado
         ? undefined
-        : "Acesso criado, mas o e-mail de convite não saiu (e-mail não configurado no servidor). Configure o envio e reenvie.";
+        : "Acesso criado, mas o envio do e-mail não foi confirmado. Por enquanto, o envio é restrito a endereços liberados. Confira se a pessoa recebeu o convite e, se precisar, reenvie por aqui.";
     }, "Convite enviado.");
   };
 
@@ -946,7 +946,7 @@ function AdminsTab({
                           const { emailEnviado } = await resendAdminInvite(token, igrejaId, a.id);
                           return emailEnviado
                             ? undefined
-                            : "Não foi possível enviar o e-mail (verifique a configuração de e-mail).";
+                            : "O acesso continua criado, mas o envio do e-mail não foi confirmado. Por enquanto, o envio é restrito a endereços liberados. Confira se a pessoa recebeu o convite e, se precisar, reenvie por aqui.";
                         },
                         "Convite reenviado.",
                       )

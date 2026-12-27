@@ -142,7 +142,7 @@ describe("CentralCelulaScreen — sugestões de vínculo", () => {
     expect(container.textContent).not.toContain("Not Found");
 
     // Dados e contadores do dashboard continuam visíveis.
-    expect(container.textContent).toContain("3 pendências pedem atenção");
+    expect(container.textContent).toContain("1 pendência na lista. 3 no total da igreja.");
     expect(container.textContent).toContain("Célula Beta");
     expect(container.textContent).toContain("Totais da igreja");
 
@@ -234,7 +234,7 @@ describe("CentralCelulaScreen — sugestões de vínculo", () => {
     expect(container.querySelector('section[aria-label="Sugestões de vínculo por visita"]')).toBeNull();
     expect(container.textContent).not.toContain("Sugestões de vínculo");
     expect(calls).not.toContain("/cell-central/visit-cell-suggestions");
-    expect(container.textContent).toContain("3 pendências pedem atenção");
+    expect(container.textContent).toContain("1 pendência na lista. 3 no total da igreja.");
     expect(container.textContent).toContain("Célula Beta");
   });
 });

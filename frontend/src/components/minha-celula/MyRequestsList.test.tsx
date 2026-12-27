@@ -191,6 +191,91 @@ describe("de quem é o pedido", () => {
     expect(acoes()["Alterar dia"]).toEqual(["Reenviar", "Cancelar"]);
     expect(container.querySelector('[role="alert"]')).toBeNull();
   });
+
+  it("mostra a célula e quem pediu quando a lista do pastor tem pedidos de mais de uma pessoa ou célula", async () => {
+    mocks.papeis = ["pastor"];
+    mocks.team.mockResolvedValue(equipe("pessoa-minha"));
+    await abrir(
+      pedido("alterar_dia", {
+        celula_id: "c1",
+        solicitante_id: "pessoa-minha",
+        celula_nome: "Célula Vida",
+        solicitante_nome: "Pastor Daniel",
+      }),
+      pedido("alterar_horario", {
+        celula_id: "c2",
+        solicitante_id: "outra-pessoa",
+        celula_nome: "Célula Esperança",
+        solicitante_nome: "Líder Lucas",
+      }),
+    );
+
+    const origens = [...container.querySelectorAll(".req-origin")].map((el) => el.textContent);
+    expect(origens).toEqual([
+      "Célula Vida · Pedido por Pastor Daniel",
+      "Célula Esperança · Pedido por Líder Lucas",
+    ]);
+  });
+
+  it("mostra só o nome disponível quando apenas célula ou solicitante vem preenchido", async () => {
+    mocks.papeis = ["admin"];
+    mocks.team.mockResolvedValue(equipe("pessoa-minha"));
+    await abrir(
+      pedido("alterar_dia", {
+        celula_id: "c1",
+        solicitante_id: "pessoa-minha",
+        celula_nome: "Célula Vida",
+        solicitante_nome: null,
+      }),
+      pedido("alterar_horario", {
+        celula_id: "c2",
+        solicitante_id: "outra-pessoa",
+        celula_nome: null,
+        solicitante_nome: "Líder Lucas",
+      }),
+    );
+
+    const origens = [...container.querySelectorAll(".req-origin")].map((el) => el.textContent);
+    expect(origens).toEqual(["Célula Vida", "Pedido por Líder Lucas"]);
+  });
+
+  it("mostra célula e quem pediu quando o pastor vê um único pedido que é de outra pessoa", async () => {
+    mocks.papeis = ["pastor"];
+    mocks.team.mockResolvedValue(equipe("pessoa-minha"));
+    await abrir(
+      pedido("alterar_horario", {
+        celula_id: "c2",
+        solicitante_id: "outra-pessoa",
+        celula_nome: "Célula Esperança",
+        solicitante_nome: "Líder Lucas",
+      }),
+    );
+
+    const origens = [...container.querySelectorAll(".req-origin")].map((el) => el.textContent);
+    expect(origens).toEqual(["Célula Esperança · Pedido por Líder Lucas"]);
+  });
+
+  it("para o líder que só vê os próprios pedidos da mesma célula, não polui com célula nem autor", async () => {
+    mocks.papeis = ["lider_celula"];
+    await abrir(
+      pedido("alterar_dia", {
+        celula_id: "c1",
+        solicitante_id: "lider-1",
+        celula_nome: "Célula Vida",
+        solicitante_nome: "Líder Lucas",
+      }),
+      pedido("alterar_horario", {
+        celula_id: "c1",
+        solicitante_id: "lider-1",
+        celula_nome: "Célula Vida",
+        solicitante_nome: "Líder Lucas",
+      }),
+    );
+
+    expect(container.querySelectorAll(".req-origin")).toHaveLength(0);
+    expect(container.textContent).not.toContain("Pedido por");
+    expect(container.textContent).not.toContain("Célula Vida");
+  });
 });
 
 describe("refazer o pedido", () => {

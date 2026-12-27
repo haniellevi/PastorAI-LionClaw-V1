@@ -619,7 +619,7 @@ for (const width of [390, 1440]) {
     await expect(create.getByRole("definition").filter({ hasText: "Igreja Criação Laboratório" })).toBeVisible();
     await create.getByRole("button", { name: "Provisionar igreja", exact: true }).click();
     await expect(create).toHaveCount(0);
-    await expect(page.getByRole("status").filter({ hasText: /convite.*falhou/i })).toBeVisible();
+    await expect(page.getByRole("status").filter({ hasText: /envio do e-mail não foi confirmado.*endereços liberados/i })).toBeVisible();
     expect(fixture.creations).toHaveLength(1);
     expect(fixture.creations[0]?.nome).toBe("Igreja Criação Laboratório");
     const tools = page.getByRole("navigation", { name: "Operações da plataforma", exact: true });

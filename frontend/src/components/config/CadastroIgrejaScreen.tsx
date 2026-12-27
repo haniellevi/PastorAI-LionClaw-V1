@@ -111,7 +111,7 @@ export function CadastroIgrejaScreen() {
   }
 
   return (
-    <div className="screen admin-screen administration-ux" key="cadastro-igreja">
+    <div className="screen admin-screen administration-ux church-registration" key="cadastro-igreja">
       <div className="screen-head"><div className="titles">
         <h2>Cadastro da igreja</h2>
         <p>{allowed && scoped && supported === false

@@ -9060,3 +9060,18 @@ table.data-table {
   color: var(--text-secondary);
   font-weight: 400;
 }
+
+.card[aria-label="Aceite da fonovisita"] > :is(.panel-title, .section-body),
+.card[aria-label="Aceite da fonovisita"] .qitem {
+  padding-inline: var(--s4);
+}
+
+.card[aria-label="Aceite da fonovisita"] :is(.panel-title, .actions) {
+  flex-wrap: wrap;
+}
+
+.card[aria-label="Aceite da fonovisita"] :is(.qbody, select) {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}

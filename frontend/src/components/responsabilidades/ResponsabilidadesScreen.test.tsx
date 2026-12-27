@@ -240,3 +240,46 @@ it('capacidade incoerente (retificação sem escrita) mantém Retificar desligad
  expect(button('Retificar').disabled).toBe(true);
  expect(button('Retificar').getAttribute('aria-describedby')).toBe('escrita-estado');
 });
+
+it.each([
+ { setor: 'universidade_vida', escolhas: [], esperado: 'universidade_vida' },
+ { setor: 'capacitacao_destino', escolhas: ['agenda'], esperado: 'agenda' },
+ { setor: 'universidade_vida', escolhas: ['agenda', ''], esperado: 'universidade_vida' },
+])('retifica setor oculto $setor com escolhas $escolhas', async ({ setor, escolhas, esperado }) => {
+ mocks.caps.mockResolvedValue(abertas);
+ mocks.list.mockResolvedValue([{ ...row, setor }]);
+ mocks.rect.mockResolvedValue({ anulada: row, correcao });
+ await render();
+ await act(async () => button('Retificar').click());
+ changeText('#retificar-motivo', 'Lançamento na Pessoa errada');
+ await act(async () => host.querySelector<HTMLInputElement>('#retificar-com-correcao')!.click());
+ const select = host.querySelector<HTMLSelectElement>('#atribuir-setor')!;
+ expect(select.selectedOptions[0]?.textContent).toBe('Manter setor atual');
+ expect([...select.options].map(option => option.value)).not.toContain(setor);
+ expect(host.textContent).not.toMatch(/Universidade da Vida|Capacitação Destino/);
+ for (const escolha of escolhas) {
+  await act(async () => { select.value = escolha; select.dispatchEvent(new Event('change', { bubbles: true })); });
+ }
+ await act(async () => button('Pessoa sintética').click());
+ await act(async () => host.querySelector<HTMLInputElement>('#retificar-confirmar')!.click());
+ await act(async () => host.querySelector('form')!.requestSubmit());
+ expect(mocks.rect).toHaveBeenCalledWith('synthetic', 'r1', {
+  motivo: 'Lançamento na Pessoa errada',
+  correcao: { pessoa_id: 'p1', setor: esperado, inicio: '2026-01-01', fim: null },
+ });
+});
+
+it('descarta a escolha de setor ao abrir a retificação de outro registro', async () => {
+ mocks.caps.mockResolvedValue(abertas);
+ mocks.list.mockResolvedValue([{ ...row, setor: 'universidade_vida' }, { ...row, id: 'r2', setor: 'capacitacao_destino' }]);
+ await render();
+ const abrir = async (index: number) => {
+  await act(async () => [...host.querySelectorAll<HTMLButtonElement>('article button')].filter(item => item.textContent === 'Retificar')[index]!.click());
+  await act(async () => host.querySelector<HTMLInputElement>('#retificar-com-correcao')!.click());
+  return host.querySelector<HTMLSelectElement>('#atribuir-setor')!;
+ };
+ const select = await abrir(0);
+ await act(async () => { select.value = 'agenda'; select.dispatchEvent(new Event('change', { bubbles: true })); });
+ expect(select.value).toBe('agenda');
+ expect((await abrir(1)).selectedOptions[0]?.textContent).toBe('Manter setor atual');
+});

@@ -4,7 +4,7 @@ import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
 import { usePrayerAccess } from "./usePrayerAccess";
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
-it("never keeps a prior account capability while the next account loads", async () => {
+it("removes prior access and keeps the feature hidden when the capability route returns 404", async () => {
   const fetch = vi
     .fn()
     .mockResolvedValueOnce(
@@ -35,7 +35,7 @@ it("never keeps a prior account capability while the next account loads", async 
     expect(element.textContent).toBe("loading");
     await act(async () =>
       resolve(
-        new Response(JSON.stringify({ allowed: false }), { status: 200 }),
+        new Response(JSON.stringify({ detail: "Not Found" }), { status: 404 }),
       ),
     );
     expect(element.textContent).toBe("denied");
