@@ -717,6 +717,11 @@ export function DashboardScreen() {
     : Math.max(queueTotal, openItems.length);
 
   // ---- resumo do escopo (dados reais; sem deltas inventados) ----------------
+  const pendingReports = overview?.relatoriosPendentes ?? 0;
+  const showPendingReportsLink =
+    operationsReady && supplementsReady && canSeeMyCell &&
+    responsibilities.queueScope === "celula" && overview?.scope === "celula" &&
+    pendingReports > 0;
   const membros = overview?.porTipo?.membro;
   const summaryRows: SummaryRow[] = [
     {
@@ -1103,6 +1108,16 @@ export function DashboardScreen() {
           )}
         </div>
         <div className="dh-hero-actions">
+          {showPendingReportsLink ? (
+            <a
+              href="#minha-celula"
+              className="ds-btn ds-btn--secondary"
+              onClick={(event) => activateDashboardLink(event, "minha-celula", navigate)}
+            >
+              <Icon name="document" />
+              <span>{pendingReports} {pendingReports === 1 ? "relatório pendente" : "relatórios pendentes"} em Minha Célula</span>
+            </a>
+          ) : null}
           {user && canSee("inbox", user.roles, matrix) ? (
             <a
               href="#inbox"
@@ -1289,9 +1304,14 @@ export function DashboardScreen() {
             <>
               <div className="dh-queue" id="dashboard-work-queue">
                 {[...displayedGroups].map(([responsavelId, group]) => {
+                  const isOwnAssignment =
+                    responsibilities.queueScope === "celula" &&
+                    Boolean(responsavelId) && responsavelId === user?.appUserId;
                   const label = responsavelId === null
                     ? "Não atribuído"
-                    : memberById.get(responsavelId)?.nome?.trim() || "Responsável não identificado";
+                    : isOwnAssignment
+                      ? "Você"
+                      : memberById.get(responsavelId)?.nome?.trim() || "Responsável não identificado";
                   return (
                     <section className="dh-queue-group" key={responsavelId === null ? "unassigned" : `assigned:${responsavelId}`}>
                       <h4 className="dh-queue-group-title">{label} <span>({group.length} em exibição)</span></h4>
@@ -1303,9 +1323,11 @@ export function DashboardScreen() {
                             priority={item === displayedItems[0]}
                             now={now}
                             responsibleName={
-                              item.responsavelId
-                                ? memberById.get(item.responsavelId)?.nome ?? null
-                                : null
+                              isOwnAssignment
+                                ? "Você"
+                                : item.responsavelId
+                                  ? memberById.get(item.responsavelId)?.nome ?? null
+                                  : null
                             }
                             canLinkCell={canUseCellLink}
                             canAssignQueue={canUseAssignment}
@@ -1355,7 +1377,7 @@ export function DashboardScreen() {
             <details className="dh-summary">
               <summary className="dh-summary-toggle">Visão geral do seu cuidado</summary>
               <div className="dh-summary-body">
-                {summaryRows.map((row) => (
+                {summaryRows.filter((row) => !showPendingReportsLink || row.key !== "relatorios").map((row) => (
                   <SummaryLine
                     key={row.key}
                     row={row}

@@ -38,6 +38,9 @@ vi.mock("@/lib/reports-api", async (importOriginal) => {
   return { ...actual, fetchReports: apiMock.fetchReports };
 });
 
+const coverageMock = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/weekly-coverage-api", () => ({ fetchWeeklyCoverage: coverageMock }));
+
 const { RelatoriosScreen } = await import("./RelatoriosScreen");
 
 declare global {
@@ -71,12 +74,22 @@ function page(status: "pendente" | "atrasado" | "recebido"): Page<ReportItem> {
 /** Requisições em voo, na ordem de disparo. */
 let pending: Array<{ semana: string | undefined; resolve: (p: Page<ReportItem>) => void }>;
 
-async function resolveRequest(index: number, p: Page<ReportItem>) {
+type FixtureStatus = "pendente" | "atrasado";
+let coverageRequests: Array<{ week: string; resolve: (value: {
+  missing: []; meetings: Map<string, FixtureStatus>;
+}) => void }>;
+
+async function resolveRequest(index: number, p: Page<ReportItem>, status?: FixtureStatus) {
   const alvo = pending[index];
   if (!alvo) throw new Error(`não há requisição em voo na posição ${index}`);
   pending.splice(index, 1);
   await act(async () => {
     alvo.resolve(p);
+    const report = p.items[0];
+    const coverage = coverageRequests.at(-1);
+    if (report && status && coverage?.week === report.semana) {
+      coverage.resolve({ missing: [], meetings: new Map([[report.id, status]]) });
+    }
   });
 }
 
@@ -92,7 +105,12 @@ let root: Root;
 
 beforeEach(() => {
   vi.useFakeTimers();
+  vi.setSystemTime(new Date("2026-07-29T23:00:00Z"));
   pending = [];
+  coverageRequests = [];
+  coverageMock.mockImplementation((_token: string, week: string) =>
+    new Promise((resolve) => { coverageRequests.push({ week, resolve }); }),
+  );
   apiMock.fetchReports.mockReset();
   apiMock.fetchReports.mockImplementation(
     (_token: string, semana?: string) =>
@@ -148,7 +166,7 @@ describe("RelatoriosScreen — refetch na fronteira do SLA (P2 #221)", () => {
     expect(pending).toHaveLength(1);
 
     // 1. Primeira resposta do servidor: Pendente (pílula warn).
-    await resolveRequest(0, page("pendente"));
+    await resolveRequest(0, page("pendente"), "pendente");
     expect(pillText()).toBe("Pendente | pill warn");
 
     // 2. Passam 60s -> a tela dispara um novo fetch sozinha.
@@ -158,14 +176,14 @@ describe("RelatoriosScreen — refetch na fronteira do SLA (P2 #221)", () => {
 
     // 3. A segunda resposta traz Atrasado (o backend cruzou data+hora+2h).
     //    Sem reload: a mesma árvore React trocou a pílula.
-    await resolveRequest(0, page("atrasado"));
+    await resolveRequest(0, page("atrasado"), "atrasado");
     expect(pillText()).toBe("Atrasado | pill danger");
     expect(container.querySelector(".list-row")?.className).toContain("overdue");
   });
 
   it("o refresh em segundo plano não mostra skeleton nem apaga os dados", async () => {
     render();
-    await resolveRequest(0, page("pendente"));
+    await resolveRequest(0, page("pendente"), "pendente");
     expect(container.querySelector(".skeleton")).toBeNull();
     expect(text()).toContain("Célula Zoe");
 
@@ -174,16 +192,16 @@ describe("RelatoriosScreen — refetch na fronteira do SLA (P2 #221)", () => {
     expect(pending).toHaveLength(1);
     expect(container.querySelector(".skeleton")).toBeNull();
     expect(text()).toContain("Célula Zoe");
-    expect(pillText()).toBe("Pendente | pill warn");
+    expect(pillText()).toBe("Situação indisponível | pill muted");
 
-    await resolveRequest(0, page("atrasado"));
+    await resolveRequest(0, page("atrasado"), "atrasado");
     expect(container.querySelector(".skeleton")).toBeNull();
     expect(text()).toContain("Célula Zoe");
   });
 
   it("não dispara polls concorrentes: ciclo com requisição em voo é pulado", async () => {
     render();
-    await resolveRequest(0, page("pendente"));
+    await resolveRequest(0, page("pendente"), "pendente");
     expect(apiMock.fetchReports).toHaveBeenCalledTimes(1);
 
     // 1º ciclo dispara e NÃO resolve.
@@ -198,7 +216,7 @@ describe("RelatoriosScreen — refetch na fronteira do SLA (P2 #221)", () => {
     expect(pending).toHaveLength(1);
 
     // Depois que a resposta chega, o ciclo seguinte volta a buscar.
-    await resolveRequest(0, page("atrasado"));
+    await resolveRequest(0, page("atrasado"), "atrasado");
     await advance(60_000);
     expect(apiMock.fetchReports).toHaveBeenCalledTimes(3);
   });
@@ -208,7 +226,7 @@ describe("RelatoriosScreen — refetch na fronteira do SLA (P2 #221)", () => {
     // congelado: nem o SLA da reunião de domingo nem a virada de semana
     // chegavam à tela. O relógio do produto agora vale para as duas abas.
     render();
-    await resolveRequest(0, page("pendente"));
+    await resolveRequest(0, page("pendente"), "pendente");
     expect(apiMock.fetchReports).toHaveBeenCalledTimes(1);
 
     // Troca de aba: dispara a carga do histórico (semana explícita).
@@ -229,14 +247,14 @@ describe("RelatoriosScreen — refetch na fronteira do SLA (P2 #221)", () => {
     clickTab("Semana atual");
     expect(apiMock.fetchReports).toHaveBeenCalledTimes(5);
     expect(pending[0]?.semana).toBeUndefined();
-    await resolveRequest(0, page("pendente"));
+    await resolveRequest(0, page("pendente"), "pendente");
     await advance(60_000);
     expect(apiMock.fetchReports).toHaveBeenCalledTimes(6);
   });
 
   it("desmontar a tela cancela o polling", async () => {
     render();
-    await resolveRequest(0, page("pendente"));
+    await resolveRequest(0, page("pendente"), "pendente");
     expect(apiMock.fetchReports).toHaveBeenCalledTimes(1);
 
     act(() => root.unmount());

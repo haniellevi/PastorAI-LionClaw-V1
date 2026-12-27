@@ -181,14 +181,14 @@ describe("ReportDetailModal — contrato honesto (REPORT-SOT-IMPLEMENT-1)", () =
       observacoes: null,
     });
     const text = container.textContent ?? "";
-    expect(text).toContain("Pendente");
+    expect(text).toContain("Situação indisponível");
     expect(text).toContain("Relatório ainda não enviado.");
     expect(text).toContain("Minha Célula");
     expect(text).not.toContain("WhatsApp");
     expect(text).not.toContain("Presentes");
   });
 
-  it("atrasado usa o rótulo Atrasado e também não mostra números", () => {
+  it("atraso legado sem cobertura autorizada não é exibido e não revela números", () => {
     renderModal(vi.fn(), {
       ...report,
       status: "atrasado",
@@ -199,7 +199,8 @@ describe("ReportDetailModal — contrato honesto (REPORT-SOT-IMPLEMENT-1)", () =
       observacoes: null,
     });
     const text = container.textContent ?? "";
-    expect(text).toContain("Atrasado");
+    expect(text).toContain("Situação indisponível");
+    expect(text).not.toContain("Atrasado");
     expect(text).not.toContain("Presentes");
   });
 });

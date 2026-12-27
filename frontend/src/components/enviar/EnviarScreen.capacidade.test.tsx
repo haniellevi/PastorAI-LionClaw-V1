@@ -136,7 +136,8 @@ it('líder de célula não vê a seção de Aptidão e não dispara lookup',asyn
  mocks.people.mockResolvedValue(unavailable);
  const el=await render();
  expect(aptidao(el)).toBeNull();
- expect(el.textContent).toContain('Leitura de pessoas do Enviar indisponível nesta versão do servidor.');
+ expect(mocks.people).not.toHaveBeenCalled();
+ expect(el.textContent).toContain('Meus pedidos isolados');
  expectNoAction(el);
 });
 

@@ -59,7 +59,12 @@ function payloadName(p: MultiplicacaoPendente): string {
 type CapacidadeAvaliacao = "verificando" | EnviarDisponibilidade;
 
 export function EnviarScreen() {
-  const { token, user, expireSession } = useAuth();
+  const auth = useAuth();
+  const central = auth.user?.roles.some(role => role === "admin" || role === "pastor");
+  return <EnviarScreenSession key={JSON.stringify([auth.token, central])} {...auth} />;
+}
+
+function EnviarScreenSession({ token, user, expireSession }: ReturnType<typeof useAuth>) {
   const canEvaluate = user?.roles.some(role => role === "admin" || role === "pastor") ?? false;
   const [requestsReload, setRequestsReload] = useState(0);
   const [requestNotice, setRequestNotice] = useState("");
@@ -67,7 +72,7 @@ export function EnviarScreen() {
   const canOpenPeople = user ? canSee("contatos", user.roles) : false;
   const showAbertura = !isHidden("pedidoAbrirCelula");
   const showNomeacao = !isHidden("pedidoNomearLider");
-  const showPanorama = !isHidden("panoramaEnviar");
+  const showPanorama = canEvaluate && !isHidden("panoramaEnviar");
   const pedidosAtalho = [showNomeacao ? "nomeação" : "", showAbertura ? "abertura" : ""].filter(Boolean).join(" ou ");
   const [candidate, setCandidate] = useState<ContactLookup | null>(null);
   const loadCandidates = useCallback((q: string, page: number, signal: AbortSignal) =>

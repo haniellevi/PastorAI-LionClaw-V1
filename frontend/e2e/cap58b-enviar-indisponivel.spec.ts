@@ -98,7 +98,7 @@ const menorVao = (grupo: Locator) => grupo.evaluate((el) => {
 test.beforeEach(async ({ request }) => resetHarness(request));
 
 for (const role of ["admin", "pastor", "lider_celula"] as const) {
-  test(`panorama e pedidos escondidos: Enviar não pede rotas indisponíveis, não trava em Verificando e mantém atalhos (${role})`, async ({ page }) => {
+  test(`panorama e pedidos escondidos: Enviar não pede rotas indisponíveis, não trava em Verificando e mantém atalhos (${role})`, async ({ page }, testInfo) => {
     test.skip(!HIDDEN_FEATURES.panoramaEnviar || !HIDDEN_FEATURES.pedidoAbrirCelula || !HIDDEN_FEATURES.pedidoNomearLider, "Uma das partes escondidas de Enviar voltou ao painel.");
     const safety = await armBrowserSafety(page);
     await loginThroughUi(page);
@@ -131,6 +131,7 @@ for (const role of ["admin", "pastor", "lider_celula"] as const) {
       await expect(page.getByRole("region", { name: "Nomeações", exact: true })).toHaveCount(0);
       const axe = await new AxeBuilder({ page }).include(".ops-v2").analyze();
       expect(axe.violations).toEqual([]);
+      await page.screenshot({ path: testInfo.outputPath(`enviar-${role}-${width}.png`), fullPage: true });
     }
     expect(fixture.enviar).toEqual([]);
     expect(fixture.contactLookups).toBe(before);
@@ -232,20 +233,20 @@ test("contrato futuro 200 → publicado 404 via Atualizar: painel desmonta, pess
   expectOnly404s(safety, fixture);
 });
 
-test("líder de célula com backend publicado (404): panorama indisponível, sem Aptidão e sem Central", async ({ page }) => {
+test("líder de célula com backend publicado (404): sem consulta do panorama e sem Central", async ({ page }) => {
   const safety = await armBrowserSafety(page);
   await showHiddenFeatures(page);
   await loginThroughUi(page);
   const fixture = await fixtures(page, "publicado404", "lider_celula");
   await page.goto("/#enviar");
-  await expect(panorama(page).getByRole("status")).toHaveText("Leitura de pessoas do Enviar indisponível nesta versão do servidor. Isso não significa que não haja pessoas aptas ou pendentes.");
+  await expect(panorama(page)).toHaveCount(0);
   await expect(aptidao(page)).toHaveCount(0);
-  await expect(panorama(page).getByRole("link", { name: "Decidir na Central de Célula", exact: true })).toHaveCount(0);
-  await panorama(page).getByRole("button", { name: "Histórico", exact: true }).click();
-  await expect(panorama(page).getByRole("status")).toHaveText("Histórico do Enviar indisponível nesta versão do servidor. Os pedidos continuam em Meus pedidos.");
+  await expect(page.getByRole("navigation", { name: "Ações de Enviar" })
+    .getByRole("link", { name: "Decidir na Central de Célula" })).toHaveCount(0);
+  await expect(page.getByRole("region", { name: "Nomeações", exact: true })).toBeVisible();
   const axe = await new AxeBuilder({ page }).include(".ops-v2").analyze();
   expect(axe.violations).toEqual([]);
-  expect(fixture.enviar.every((entry) => entry.method === "GET" && !entry.path.endsWith("/avaliacoes"))).toBe(true);
+  expect(fixture.enviar).toEqual([]);
   expect(fixture.writes).toEqual([]);
-  expectOnly404s(safety, fixture);
+  expectCleanBrowser(safety);
 });

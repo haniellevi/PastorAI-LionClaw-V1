@@ -34,22 +34,26 @@ import "../cells/operations-ux-v2.css";
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import { StatusPill } from "@/components/dashboard/StatusPill";
 import { DataTable, type Column } from "@/components/ui/DataTable";
 import { SessionExpiredError } from "@/lib/api";
 import { useAuth } from "@/lib/auth-context";
 import { ApiError } from "@/lib/dashboard-api";
 import { Icon } from "@/lib/icons";
 import {
+  currentIsoWeekInSaoPaulo,
   fetchReports,
+  IncompleteReportsError,
   formatMeetingDate,
   previousIsoWeekInSaoPaulo,
-  reportSla,
   splitReports,
   type ReportItem,
 } from "@/lib/reports-api";
 
 import { ReportDetailModal } from "./ReportDetailModal";
+
+import { CoveragePill, WeeklyCoverage } from "./WeeklyCoverage";
+
+import type { MeetingStatus } from "@/lib/weekly-coverage-api";
 
 type Tab = "atual" | "historico";
 
@@ -57,13 +61,37 @@ type Tab = "atual" | "historico";
 const REFRESH_MS = 60_000;
 
 export function RelatoriosScreen() {
-  const { token, expireSession } = useAuth();
+  const { token, user, expireSession } = useAuth();
+  return <ReportsForSession key={JSON.stringify([token, user?.appUserId, user?.churchId])} token={token} expireSession={expireSession} />;
+}
+
+function ReportsForSession({ token, expireSession }: {
+  token: ReturnType<typeof useAuth>["token"];
+  expireSession: () => void;
+}) {
+  const [coverage, setCoverage] = useState<{
+    week: string;
+    tick: number;
+    meetings: ReadonlyMap<string, MeetingStatus>;
+  } | null>(null);
 
   const [reports, setReports] = useState<ReportItem[]>([]);
+  const [reportsTick, setReportsTick] = useState<number | null>(null);
+  const [protectedMeetings, setProtectedMeetings] = useState<ReadonlySet<string>>(() => new Set());
   const [loading, setLoading] = useState(true);
   const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [tab, setTab] = useState<Tab>("atual");
+  function selectTab(next: Tab) {
+    if (tab === next) return;
+    setCoverage(null);
+    setReports([]);
+    setReportsTick(null);
+    setLoaded(false);
+    setLoading(true);
+    setDetailId(null);
+    setTab(next);
+  }
 
   // Guardamos o ID da reunião, não o objeto: o polling troca o array `reports`,
   // e uma cópia congelada deixaria o modal aberto exibindo o status antigo.
@@ -89,6 +117,13 @@ export function RelatoriosScreen() {
     [tab, now],
   );
 
+  const coverageWeek = semana ?? currentIsoWeekInSaoPaulo(new Date(now));
+
+  const meetingStatus = (report: ReportItem) =>
+    coverage?.week === coverageWeek && report.semana === coverageWeek && coverage.tick === now
+      ? coverage.meetings.get(report.id)
+      : undefined;
+
   const handleSessionError = useCallback(
     (err: unknown): boolean => {
       if (err instanceof SessionExpiredError) {
@@ -101,7 +136,7 @@ export function RelatoriosScreen() {
   );
 
   const load = useCallback(
-    async (mode: "initial" | "retry" | "refresh") => {
+    async (mode: "initial" | "retry" | "refresh", tick: number) => {
       if (!token) return;
       const background = mode === "refresh";
       // Um poll nunca concorre com uma busca em voo: pula o ciclo e tenta no
@@ -109,6 +144,7 @@ export function RelatoriosScreen() {
       if (background && inFlight.current) return;
       const requestId = ++latestRequest.current;
       inFlight.current = true;
+      setReportsTick(null);
       if (!background) {
         if (mode === "initial") setLoading(true);
         setError(null);
@@ -119,16 +155,16 @@ export function RelatoriosScreen() {
         // não escreve nada — senão o histórico sobrescreveria a semana atual.
         if (requestId !== latestRequest.current) return;
         setReports(page.items);
+        setReportsTick(tick);
         setLoaded(true);
         setError(null);
       } catch (err) {
-        if (handleSessionError(err)) return;
-        if (requestId !== latestRequest.current) return;
+        if (requestId !== latestRequest.current || handleSessionError(err)) return;
         // Falha de poll é silenciosa: mantém na tela os dados já carregados,
         // sem piscar banner de erro, e tenta de novo no ciclo seguinte.
-        if (!background) {
+        if (!background || err instanceof IncompleteReportsError) {
           setError(
-            err instanceof ApiError ? err.message : "Não foi possível carregar os relatórios.",
+            (err instanceof ApiError || err instanceof IncompleteReportsError) ? err.message : "Não foi possível carregar os relatórios.",
           );
         }
       } finally {
@@ -146,14 +182,17 @@ export function RelatoriosScreen() {
   // Declarado ANTES do efeito do tick: efeitos rodam na ordem de declaração,
   // então quando o refresh acontece o `load` já enxerga a semana recalculada.
   const loadRef = useRef(load);
+  const tickRef = useRef(now);
   useEffect(() => {
     loadRef.current = load;
+    tickRef.current = now;
   });
 
   // Carga dirigida pelo usuário/contexto: montagem, troca de aba e virada de
   // semana (quando `semana` muda, `load` muda junto).
   useEffect(() => {
-    void load("initial");
+    void load("initial", tickRef.current);
+    return () => { latestRequest.current += 1; };
   }, [load]);
 
   // ÚNICO relógio da tela: avança o instante a cada 60s. Não busca nada aqui —
@@ -174,29 +213,47 @@ export function RelatoriosScreen() {
       skipFirstTick.current = false;
       return;
     }
-    void loadRef.current("refresh");
+    void loadRef.current("refresh", now);
   }, [now]);
 
-  const { recebidos, pendentes } = useMemo(() => splitReports(reports), [reports]);
+  const meetingKey = (report: ReportItem) => JSON.stringify([report.semana, report.id]);
+  const mismatches = reports.filter((report) => {
+    const status = coverage?.week === coverageWeek && report.semana === coverageWeek
+      ? coverage.meetings.get(report.id) : undefined;
+    return status !== undefined && (status === "cancelada" || (status === "enviado") !== (report.status === "recebido"));
+  });
+  // Uma omissão posterior não desfaz a divergência registrada para esta sessão e semana.
+  const newlyProtected = mismatches.map(meetingKey).filter((key) => !protectedMeetings.has(key));
+  if (newlyProtected.length > 0) {
+    setProtectedMeetings(new Set([...protectedMeetings, ...newlyProtected]));
+  }
+  const mismatchedIds = new Set(mismatches.map((report) => report.id));
+  const divergentes = reports.filter((report) =>
+    mismatchedIds.has(report.id)
+    || (protectedMeetings.has(meetingKey(report))
+      && !(reportsTick === now && report.status === "recebido" && meetingStatus(report) === "enviado")),
+  );
+  const divergentIds = new Set(divergentes.map((report) => report.id));
+  const { recebidos, pendentes } = splitReports(reports.filter((report) => !divergentIds.has(report.id)));
 
   // O item do modal é DERIVADO do array atual: quando o poll traz a mesma
   // reunião já enviada (ou atrasada), o modal aberto acompanha na hora.
   const detail = useMemo(
-    () => (detailId ? reports.find((r) => r.id === detailId) ?? null : null),
-    [detailId, reports],
+    () => (detailId ? reports.find((r) => r.id === detailId && r.semana === coverageWeek) ?? null : null),
+    [detailId, reports, coverageWeek],
   );
 
   // Reunião sumiu do resultado (mudou de semana, foi cancelada): fecha o modal e
   // esquece o ID — sem isso, um poll futuro que a trouxesse de volta reabriria
   // o diálogo sozinho.
   useEffect(() => {
-    if (detailId !== null && !reports.some((r) => r.id === detailId)) {
+    if (detailId !== null && !reports.some((r) => r.id === detailId && r.semana === coverageWeek)) {
       setDetailId(null);
     }
-  }, [detailId, reports]);
+  }, [detailId, reports, coverageWeek]);
 
   const showSkeleton = loading && !loaded;
-  const reunioesTotal = recebidos.length + pendentes.length;
+  const reunioesTotal = recebidos.length + pendentes.length + divergentes.length;
 
   const recebidosColumns: Array<Column<ReportItem>> = useMemo(
     () => [
@@ -240,7 +297,7 @@ export function RelatoriosScreen() {
               type="button"
               className={`tab${tab === "atual" ? " active" : ""}`}
               aria-pressed={tab === "atual"}
-              onClick={() => setTab("atual")}
+              onClick={() => selectTab("atual")}
             >
               Semana atual
             </button>
@@ -248,7 +305,7 @@ export function RelatoriosScreen() {
               type="button"
               className={`tab${tab === "historico" ? " active" : ""}`}
               aria-pressed={tab === "historico"}
-              onClick={() => setTab("historico")}
+              onClick={() => selectTab("historico")}
             >
               Histórico
             </button>
@@ -262,7 +319,7 @@ export function RelatoriosScreen() {
         <div className="error-banner" role="alert">
           <Icon name="alert" />
           <span>{error}</span>
-          <button type="button" className="btn btn-sm" onClick={() => void load("retry")} disabled={loading}>
+          <button type="button" className="btn btn-sm" onClick={() => void load("retry", now)} disabled={loading}>
             Tentar novamente
           </button>
         </div>
@@ -288,7 +345,7 @@ export function RelatoriosScreen() {
           <div className="empty-state" style={{ padding: "var(--s6)" }}>
             <Icon name="document" />
             <p>
-              <strong>{tab === "atual" ? "Nenhuma reunião de célula nesta semana." : "Nenhuma reunião de célula na semana anterior."}</strong> Os
+              <strong>{tab === "atual" ? "Nenhuma reunião registrada para exibir nesta semana." : "Nenhuma reunião registrada para exibir na semana anterior."}</strong> Os
               relatórios aparecem aqui depois que as reuniões forem agendadas
               pelos líderes.
             </p>
@@ -296,30 +353,43 @@ export function RelatoriosScreen() {
         </div>
       ) : (
         <div className="reports-workspace">
+          {divergentes.length > 0 && (
+            <section className="card card-pad" aria-label="Relatórios com situação divergente">
+              <h3>Relatórios com situação divergente <span className="count">· {divergentes.length}</span></h3>
+              <p>As consultas retornaram situações diferentes. Atualize para conferir.</p>
+              <button type="button" className="btn btn-sm" onClick={() => setNow(Date.now())}>Atualizar consultas</button>
+              <ul>{divergentes.map((report) => (
+                <li key={report.id}>
+                  <button type="button" className="btn btn-sm" onClick={() => setDetailId(report.id)}>
+                    {report.celulaNome ?? "Célula"} · {formatMeetingDate(report.dataReuniao)} · Situação divergente
+                  </button>
+                </li>
+              ))}</ul>
+            </section>
+          )}
           <div className="card reports-pending">
             <div className="panel-title">
-              <Icon name="alert" /> Pendentes
+              <Icon name="alert" /> Relatórios ainda não recebidos
               <span className="count">· {pendentes.length} reunião(ões)</span>
             </div>
             {pendentes.length === 0 ? (
               <div className="empty-state" style={{ padding: "var(--s5)" }}>
                 <Icon name="check" />
                 <p>
-                  <strong>Tudo em dia!</strong> Todas as reuniões desta semana já
-                  tiveram o relatório enviado.
+                  <strong>Nenhum relatório a exibir nesta lista.</strong>
                 </p>
               </div>
             ) : (
               <div>
                 {pendentes.map((r) => {
-                  const sla = reportSla(r);
+                  const status = meetingStatus(r);
                   return (
-                    <div className={`list-row${sla.overdue ? " overdue" : ""}`} key={r.id}>
+                    <div className={`list-row${status === "atrasado" ? " overdue" : ""}`} key={r.id}>
                       <div style={{ flex: 1 }}>
                         <div className="nm">{r.celulaNome ?? "—"}</div>
                         <div className="sub">Reunião de {formatMeetingDate(r.dataReuniao)}</div>
                       </div>
-                      <StatusPill tone={sla.tone}>{sla.label}</StatusPill>
+                      <CoveragePill status={status} />
                       <button type="button" className="btn btn-sm" aria-label={`Ver relatório de ${r.celulaNome ?? "Célula"}, reunião de ${formatMeetingDate(r.dataReuniao)}`} onClick={() => setDetailId(r.id)}>
                         Ver relatório
                       </button>
@@ -341,7 +411,7 @@ export function RelatoriosScreen() {
               rowKey={(r) => r.id}
               empty={{
                 icon: "document",
-                title: "Nenhum relatório recebido ainda.",
+                title: divergentes.length ? "Nenhum relatório confirmado neste grupo." : "Nenhum relatório recebido ainda.",
                 hint: "Os relatórios enviados pelos líderes aparecem aqui.",
               }}
               onRowClick={(r) => setDetailId(r.id)}
@@ -351,7 +421,18 @@ export function RelatoriosScreen() {
         </div>
       )}
 
-      {detail ? <ReportDetailModal report={detail} onClose={() => setDetailId(null)} /> : null}
+      {token && (
+        <WeeklyCoverage
+          key={JSON.stringify([token, coverageWeek])}
+          token={token}
+          week={coverageWeek}
+          tick={now}
+          onSessionExpired={expireSession}
+          onCoverage={setCoverage}
+        />
+      )}
+
+      {detail ? <ReportDetailModal report={detail} coverageStatus={meetingStatus(detail)} divergent={divergentIds.has(detail.id)} onClose={() => setDetailId(null)} /> : null}
     </div>
   );
 }

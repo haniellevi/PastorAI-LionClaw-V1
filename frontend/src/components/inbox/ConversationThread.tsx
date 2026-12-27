@@ -227,6 +227,7 @@ export function ConversationThread({
   holderName,
   degraded,
   agentAvailability,
+  manualReplyAvailable,
   busy,
   conflict,
   messages,
@@ -261,6 +262,7 @@ export function ConversationThread({
   holderName: string | null;
   degraded: boolean;
   agentAvailability: AgentAvailability;
+  manualReplyAvailable?: boolean;
   busy: boolean;
   conflict: string | null;
   messages: ChatMessage[];
@@ -330,7 +332,7 @@ export function ConversationThread({
   const holder = conversation.assumidoPor;
   const isMine = estado === "humano" && holder === selfId;
   const heldByOther = estado === "humano" && holder !== null && holder !== selfId;
-  const canCompose = isMine && !degraded && !sendingText && recordingContext != null;
+  const canCompose = isMine && manualReplyAvailable !== false && !degraded && !sendingText && recordingContext != null;
 
   // Invalidate before painting another conversation or authorization context.
   useLayoutEffect(() => {
@@ -654,7 +656,7 @@ export function ConversationThread({
         ) : null}
         {outsideFilter ? <DsBanner kind="info">Conversa aberta fora deste filtro.</DsBanner> : null}
         <DsBanner kind="info">{isMine ? "Em atendimento por você. A IA está pausada nesta conversa." : copy.bannerText}</DsBanner>
-        {isMine && !degraded ? (
+        {isMine && !degraded && manualReplyAvailable !== true ? (
           <DsBanner kind="warning">
             O envio pelo painel está fechado. A resposta sai pelo celular da igreja.
           </DsBanner>
@@ -790,7 +792,9 @@ export function ConversationThread({
                   ? "Envio desabilitado — WhatsApp indisponível"
                   : !isMine
                     ? "Assuma primeiro"
-                    : pendingFile
+                    : manualReplyAvailable === false
+                      ? "Envio pelo painel desativado"
+                      : pendingFile
                       ? "Adicione uma legenda (opcional)…"
                       : "Escreva uma resposta…"
               }

@@ -233,6 +233,7 @@ function InboxSession() {
 
   // "unknown" quando o papel não pode ler a conexão (não-admin) — tratado como
   // operante, sem banner de degradação.
+  const [manualReplyAvailable, setManualReplyAvailable] = useState<boolean>();
   const [connStatus, setConnStatus] = useState<ConnectionStatus | "unknown">("unknown");
   // Fail closed in the UI: "Sem atendente" is shown only after the tenant-scoped
   // runtime flag has been read successfully.
@@ -393,6 +394,7 @@ function InboxSession() {
         fetchInboxAgentStatus(token, signal),
       );
       if (agentStatusRefreshPendingRef.current) return;
+      setManualReplyAvailable(info.respostaManualDisponivel);
       setAgentAvailability(
         info.configured && info.ativo && !info.pausedByChurch
           ? "active"
@@ -1105,6 +1107,7 @@ function InboxSession() {
             conversation={selected}
             selfId={user?.appUserId ?? ""}
             recordingContext={recordingContext}
+            manualReplyAvailable={manualReplyAvailable}
             holderName={selected.assumidoPorNome}
             degraded={degraded}
             agentAvailability={agentAvailability}

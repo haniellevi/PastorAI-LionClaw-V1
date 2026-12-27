@@ -17,6 +17,8 @@ import { preloadRouteData } from "@/lib/route-data-preload";
 import { adminSurfaceHref } from "@/lib/surface";
 import { useHashRoute } from "@/lib/use-hash-route";
 
+import { ChurchAiUsage } from "../assistant/ChurchAiUsage";
+import { PanelHelp } from "../assistant/PanelHelp";
 import { BottomNav } from "./BottomNav";
 import { JourneyStepper } from "./JourneyStepper";
 import { preloadScreenModule } from "./screen-loaders";
@@ -180,6 +182,10 @@ export function AppShell() {
           menuOpen={mobileOpen}
           onMenuToggle={() => setMobileOpen((v) => !v)}
         />
+        {token && <PanelHelp key={JSON.stringify([user.appUserId, user.churchId, user.roles, token])} token={token} churchId={user.churchId} />}
+        {token && isAdmin(user.roles) && (
+          <ChurchAiUsage key={JSON.stringify([user.appUserId, user.churchId, user.roles, token])} token={token} churchId={user.churchId} />
+        )}
         <JourneyStepper />
         <ScreenView route={resolvedBase} param={resolvedParam} />
       </main>

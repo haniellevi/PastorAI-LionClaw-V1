@@ -173,6 +173,7 @@ export async function fetchConversations(
 }
 
 export interface InboxAgentStatus {
+  respostaManualDisponivel?: boolean;
   configured: boolean;
   ativo: boolean;
   pausedByChurch: boolean;
@@ -183,7 +184,7 @@ export async function fetchInboxAgentStatus(
   token: string,
   signal?: AbortSignal,
 ): Promise<InboxAgentStatus> {
-  const res = await authedFetch(token, "/conversations/agent-status", { signal, cache: "no-store" });
+  const res = await authedFetch(token, "/conversations/agent-status?include_manual_reply=true", { signal, cache: "no-store" });
   if (res.status === 403) {
     throw new ApiError(403, "Acesso restrito ao inbox.");
   }

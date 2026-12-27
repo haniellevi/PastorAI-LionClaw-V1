@@ -191,13 +191,13 @@ describe("P2-1 — Histórico deriva a semana no fuso do produto", () => {
 // P2-2 — modal aberto acompanha o polling
 // ===========================================================================
 describe("P2-2 — o modal aberto acompanha o refresh", () => {
-  it("Pendente -> Recebido com os dados novos, sem fechar e reabrir", async () => {
+  it("Situação indisponível -> Recebido com os dados novos, sem fechar e reabrir", async () => {
     render();
     await resolveRequest(0, page([PENDENTE]));
 
     clickVerPendente();
     expect(dialog()).not.toBeNull();
-    expect(dialogText()).toContain("Pendente");
+    expect(dialogText()).toContain("Situação indisponível");
     expect(dialogText()).toContain("Relatório ainda não enviado.");
     expect(dialogText()).not.toContain("Presentes");
 

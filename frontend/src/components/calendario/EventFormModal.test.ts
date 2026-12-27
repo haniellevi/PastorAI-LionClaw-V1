@@ -195,7 +195,7 @@ describe("EventFormModal — o que o servidor ainda não faz", () => {
     sincronizado: false,
   };
 
-  it("diz que o lembrete ainda não é enviado nem guardado, com os campos à mostra", () => {
+  it("explica a antecedência relativa e que a tela não dispara o lembrete", () => {
     render(false);
     const janela = container.querySelector<HTMLSelectElement>('select[id$="-reminder-window"]');
     const grupo = container.querySelector("fieldset");
@@ -203,7 +203,7 @@ describe("EventFormModal — o que o servidor ainda não faz", () => {
       container.querySelector("#" + el?.getAttribute("aria-describedby"))?.textContent;
 
     expect(ajuda(janela)).toBe(
-      "O lembrete ainda não é enviado, e o que você escolher aqui não fica guardado.",
+      "A antecedência é relativa ao início do evento. Esta tela não dispara lembretes.",
     );
     expect(ajuda(grupo)).toBe("Vale para o lembrete acima, que ainda não é enviado.");
     expect(grupo?.querySelectorAll('input[type="checkbox"]')).toHaveLength(4);

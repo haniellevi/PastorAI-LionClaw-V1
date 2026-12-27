@@ -95,6 +95,7 @@ export function WhatsappScreen() {
   const allowed = user ? canManageWhatsapp(user.roles) : false;
   const status: ConnectionStatus = info?.status ?? "offline";
   const meta = STATUS_META[status];
+  const managementBlocked = info?.gerenciamentoDisponivel === false;
 
   const handleSessionError = useCallback(
     (err: unknown): boolean => {
@@ -193,6 +194,7 @@ export function WhatsappScreen() {
       try {
         const res = await connectWhatsapp(token, action);
         setInfo((prev) => ({
+          ...prev,
           numero: prev?.numero ?? null,
           status: res.status,
           ultimaSync: new Date().toISOString(),
@@ -237,6 +239,7 @@ export function WhatsappScreen() {
       try {
         const res = await connectWhatsapp(token, "reconnect", numero);
         setInfo((prev) => ({
+          ...prev,
           numero: prev?.numero ?? null,
           status: res.status,
           ultimaSync: new Date().toISOString(),
@@ -284,7 +287,9 @@ export function WhatsappScreen() {
     setNotice(null);
     try {
       const res = await disconnectWhatsapp(token);
-      setInfo({ numero: null, status: res.status, ultimaSync: new Date().toISOString() });
+      setInfo((prev) => ({
+        ...prev, numero: null, status: res.status, ultimaSync: new Date().toISOString(),
+      }));
       setQr(null);
       setQrExpired(false);
       setPairingCode(null);
@@ -338,6 +343,9 @@ export function WhatsappScreen() {
 
   return (
     <div className="screen admin-screen whatsapp-screen administration-ux" key="whatsapp">
+      {managementBlocked && (
+        <p role="status">As alterações na conexão do WhatsApp estão desativadas.</p>
+      )}
       <div className="screen-head">
         <div className="titles">
           <h2>Número oficial do WhatsApp</h2>
@@ -424,7 +432,7 @@ export function WhatsappScreen() {
                     type="button"
                     className="btn"
                     onClick={() => void doConnect("reconnect")}
-                    disabled={busy}
+                    disabled={busy || managementBlocked}
                   >
                     {busy ? "Reconectando…" : "Reparear aparelho"}
                   </button>
@@ -432,7 +440,7 @@ export function WhatsappScreen() {
                     type="button"
                     className="btn btn-danger"
                     onClick={() => setConfirmDisconnect(true)}
-                    disabled={busy}
+                    disabled={busy || managementBlocked}
                   >
                     <Icon name="logout" />
                     <span>Desconectar</span>
@@ -443,7 +451,7 @@ export function WhatsappScreen() {
                   type="button"
                   className="btn btn-primary"
                   onClick={() => void doConnect(primaryAction)}
-                  disabled={busy}
+                  disabled={busy || managementBlocked}
                 >
                   <Icon name="whatsapp" />
                   <span>
@@ -478,7 +486,7 @@ export function WhatsappScreen() {
                     type="button"
                     className="btn btn-sm btn-danger"
                     onClick={() => void doDisconnect()}
-                    disabled={busy}
+                    disabled={busy || managementBlocked}
                   >
                     {busy ? "Desconectando…" : "Confirmar desconexão"}
                   </button>
@@ -486,7 +494,7 @@ export function WhatsappScreen() {
                     type="button"
                     className="btn btn-sm"
                     onClick={() => setConfirmDisconnect(false)}
-                    disabled={busy}
+                    disabled={busy || managementBlocked}
                   >
                     Cancelar
                   </button>
@@ -533,7 +541,7 @@ export function WhatsappScreen() {
                       ? "Aguardando código"
                       : status === "reconectando"
                         ? "Reconectando…"
-                        : "Clique em Conectar para gerar o QR"}
+                        : managementBlocked ? "Geração de QR desativada" : "Clique em Conectar para gerar o QR"}
             </p>
 
             {!isOnline && qrExpired ? (
@@ -541,7 +549,7 @@ export function WhatsappScreen() {
                 type="button"
                 className="btn btn-primary"
                 onClick={() => void doConnect("reconnect")}
-                disabled={busy}
+                disabled={busy || managementBlocked}
                 style={{ marginTop: "var(--s3)" }}
               >
                 <Icon name="refresh" />
@@ -587,14 +595,14 @@ export function WhatsappScreen() {
                     placeholder="Ex.: 5500000000000"
                     value={numeroInput}
                     onChange={(e) => setNumeroInput(e.target.value.replace(/\D/g, ""))}
-                    disabled={busy}
+                    disabled={busy || managementBlocked}
                     style={{ flex: 1 }}
                   />
                   <button
                     type="button"
                     className="btn"
                     onClick={() => void doGenerateCode(numeroInput)}
-                    disabled={busy || numeroInput.length < 10}
+                    disabled={busy || managementBlocked || numeroInput.length < 10}
                   >
                     {busy ? "Gerando…" : "Gerar código"}
                   </button>

@@ -57,6 +57,8 @@ import {
   partitionEvents,
   shiftCursor,
   updateEvent,
+  ReminderChoiceRequiredError,
+  type UpdateEventInput,
   viewLabel,
   type ConfirmEventInput,
   type CreateEventInput,
@@ -191,6 +193,7 @@ export function CalendarioScreen() {
   // EVT-4: detalhe / edição / exclusão. `selected` abre o detalhe; `editing`
   // abre o form em modo edição. `mut*` cobrem excluir/confirmar (ações do detalhe).
   const [selected, setSelected] = useState<EventItem | null>(null);
+  const [reminderChoiceEventId, setReminderChoiceEventId] = useState<string | null>(null);
   const [editing, setEditing] = useState<EventItem | null>(null);
   const [mutBusy, setMutBusy] = useState(false);
   const [mutError, setMutError] = useState<string | null>(null);
@@ -448,16 +451,21 @@ export function CalendarioScreen() {
   );
 
   const handleEdit = useCallback(
-    async (input: CreateEventInput) => {
+    async (input: UpdateEventInput) => {
       if (!token || !editing) return;
       setSaving(true);
       setFormError(null);
       try {
         const updated = await updateEvent(token, editing.id, input);
         replaceEvent(updated);
+        setReminderChoiceEventId(null);
         setEditing(null);
         flashToast({ kind: "ok", text: `Evento "${updated.titulo}" atualizado.` });
       } catch (err) {
+        if (err instanceof ReminderChoiceRequiredError) {
+          setReminderChoiceEventId(editing.id);
+          return;
+        }
         if (handleSessionError(err)) return;
         setFormError(err instanceof ApiError ? err.message : "Não foi possível salvar as alterações.");
       } finally {
@@ -920,6 +928,7 @@ export function CalendarioScreen() {
           }}
           onEdit={() => {
             setFormError(null);
+            setReminderChoiceEventId(null);
             setEditing(selected);
             setSelected(null);
           }}
@@ -948,7 +957,9 @@ export function CalendarioScreen() {
 
       {showForm || editing ? (
         <EventFormModal
+          key={editing?.id ?? "new-event"}
           event={editing ?? undefined}
+          reminderChoiceRequired={editing != null && reminderChoiceEventId === editing.id}
           // P0b-1: só na criação — editar sempre usa a data do próprio evento
           // (recorrentes têm data=null; um defaultDate remanescente não deve vazar).
           defaultDate={editing ? undefined : formDefaultDate}
@@ -956,11 +967,14 @@ export function CalendarioScreen() {
           error={formError}
           onClose={() => {
             setShowForm(false);
+            setReminderChoiceEventId(null);
             setEditing(null);
             setFormError(null);
             setFormDefaultDate(undefined);
           }}
-          onSubmit={(input) => void (editing ? handleEdit(input) : handleCreate(input))}
+          onSubmit={(input, reminderChoice) => void (editing
+            ? handleEdit(reminderChoice === undefined ? input : { ...input, antecedenciaHoras: reminderChoice })
+            : handleCreate(input))}
         />
       ) : null}
 
