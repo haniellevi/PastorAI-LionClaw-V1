@@ -6,8 +6,10 @@ os encontros, os de ``test_salvar_ao_mesmo_tempo_pg17``. Dados fictícios.
 """
 from __future__ import annotations
 
+import datetime as dt
 import uuid
 from itertools import product
+from zoneinfo import ZoneInfo
 
 import pytest
 from sqlalchemy.orm import Session
@@ -525,7 +527,25 @@ def test_a_lista_traz_o_nome_da_pessoa(casa, rota):  # noqa: F811
 # --------------------------------------------------------------------------
 # Relatórios pendentes do resumo
 # --------------------------------------------------------------------------
-def test_relatorios_pendentes_do_hoje_sao_os_da_central(casa):  # noqa: F811
+def test_relatorios_pendentes_do_hoje_sao_os_da_central(casa, monkeypatch):  # noqa: F811
+    from app.services import cell_health_service
+
+    # 00:30 UTC já é dia 11 em UTC, mas ainda é dia 10 em São Paulo.
+    clock = dt.datetime(2026, 6, 11, 0, 30, tzinfo=dt.timezone.utc)
+    local_day = clock.astimezone(ZoneInfo("America/Sao_Paulo")).date()
+    def _at_clock(count, instant):
+        def pending(db, igreja_id, *, lider_id=None, now=None):
+            return count(db, igreja_id, lider_id=lider_id, now=instant)
+        return pending
+
+    original = cell_health_service.now_in_sao_paulo
+    monkeypatch.setattr(cell_health_service, "now_in_sao_paulo", lambda now=None: original(now or clock))
+    monkeypatch.setattr(cell_health_service, "count_pending_reports",
+                        _at_clock(cell_health_service.count_pending_reports, clock))
+    from app.routers import dashboard
+    monkeypatch.setattr(dashboard, "count_pending_reports",
+                        _at_clock(dashboard.count_pending_reports, clock))
+
     lider = _conta(casa.engine, casa.id, "lider_celula", pessoa=_pessoa(casa.engine, casa.id))
     sem_celula = _conta(casa.engine, casa.id, "lider_celula", pessoa=_pessoa(casa.engine, casa.id))
     dele, inativa = (_celula(casa.engine, casa.id, lider["pessoa"]) for _ in range(2))
@@ -533,23 +553,23 @@ def test_relatorios_pendentes_do_hoje_sao_os_da_central(casa):  # noqa: F811
     de_outro = _celula(casa.engine, casa.id, casa.admin["pessoa"])
     da_vizinha = _celula(casa.engine, casa.vizinha.id, casa.vizinha.admin["pessoa"])
     for igreja, celula, dias, hora, status, relatorio in (
-        (casa.id, dele, -8, "20:00", "planejada", "pendente"),        # conta
-        (casa.id, dele, -1, None, "realizada", "pendente"),           # conta
+        (casa.id, dele, 0, "21:30", "planejada", "pendente"),        # conta
+        (casa.id, dele, -1, None, "realizada", "pendente"),           # sem hora definida
         (casa.id, dele, -2, "20:00", "planejada", "enviado"),
         (casa.id, dele, -3, "20:00", "cancelada", "pendente"),
-        (casa.id, dele, 7, "20:00", "planejada", "pendente"),
-        (casa.id, inativa, -4, "20:00", "planejada", "pendente"),     # só na igreja inteira
+        (casa.id, dele, 0, "21:31", "planejada", "pendente"),
+        (casa.id, inativa, -4, "20:00", "planejada", "pendente"),     # célula inativa
         (casa.id, de_outro, -5, "20:00", "planejada", "pendente"),    # só na igreja inteira
         (casa.vizinha.id, da_vizinha, -6, "20:00", "planejada", "pendente"),
     ):
         _executar(casa.engine, "insert into celula_reuniao(igreja_id, celula_id, data, hora, status, relatorio_status) "
-                  "values (:i, :c, (now() at time zone 'America/Sao_Paulo')::date + :d, :h, :s, :r)",
-                  i=igreja, c=celula, d=dias, h=hora, s=status, r=relatorio)
+                  "values (:i, :c, :d, :h, :s, :r)",
+                  i=igreja, c=celula, d=local_day + dt.timedelta(days=dias), h=hora, s=status, r=relatorio)
 
     def hoje(quem):
         return casa.pedir(quem, "GET", "/dashboard/overview").json()["relatoriosPendentes"]
 
     pastor = _conta(casa.engine, casa.id, "pastor")
     da_central = casa.pedir(pastor, "GET", "/cell-central/dashboard").json()["relatorios_pendentes"]
-    assert (da_central, hoje(pastor), hoje(casa.admin), hoje(casa.consolidador)) == (4, 4, 4, 4)
-    assert (hoje(lider), hoje(sem_celula), hoje(casa.vizinha.admin)) == (2, 0, 1)
+    assert (da_central, hoje(pastor), hoje(casa.admin), hoje(casa.consolidador)) == (2, 2, 2, 0)
+    assert (hoje(lider), hoje(sem_celula), hoje(casa.vizinha.admin)) == (1, 0, 1)

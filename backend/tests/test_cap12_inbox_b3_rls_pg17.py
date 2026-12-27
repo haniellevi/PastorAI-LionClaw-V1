@@ -28,6 +28,7 @@ from __future__ import annotations
 import datetime as dt
 import uuid
 from collections.abc import Iterator
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -771,6 +772,7 @@ def test_b3_visibility_transfer_and_cap13_with_two_churches_under_rls(
         headers=_auth("clerk-op-a"),
     )
     assert ok_gate_send.status_code == 503
+    assert evo_calls == []
 
     # With simulated provider double: blocked never calls provider; confirmed persists and returns 200.
     app.dependency_overrides[get_evolution_client] = lambda: _SpyEvolution()
@@ -784,11 +786,19 @@ def test_b3_visibility_transfer_and_cap13_with_two_churches_under_rls(
     )
     assert evo_calls == []
 
-    sent_ok = client.post(
-        f"/conversations/{CONV_OP_CONFIRMED_A}/messages",
-        json={"texto": "Oi confirmado"},
-        headers=_auth("clerk-op-a"),
-    )
+    from app.routers import conversations as conversation_routes
+
+    # Only this router's simulated dispatch sees the positive capability.
+    # The actual settings and transport guard remain closed.
+    with monkeypatch.context() as simulated:
+        simulated.setattr(conversation_routes, "get_settings", lambda: SimpleNamespace(
+            whatsapp_manual_reply_enabled=True, agent_term_version=get_settings().agent_term_version,
+        ))
+        sent_ok = client.post(
+            f"/conversations/{CONV_OP_CONFIRMED_A}/messages",
+            json={"texto": "Oi confirmado"},
+            headers=_auth("clerk-op-a"),
+        )
     assert sent_ok.status_code == 200, sent_ok.text
     assert sent_ok.json()["texto"] == "Oi confirmado"
     assert len(evo_calls) == 1

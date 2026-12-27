@@ -416,13 +416,39 @@ def test_anotacao_interna_depois_do_termo_nao_anula_o_aceite(conversar) -> None:
     assert conversa.chega("aceito") == [_OBRIGADO]
 
 
-def test_anotacao_interna_da_equipe_nao_chega_a_ia(conversar) -> None:
+def test_anotacao_interna_da_equipe_nao_chega_a_ia(conversar, monkeypatch) -> None:
     """Ela é gravada como saída humana, mas nunca foi enviada à pessoa."""
-    conversa = conversar()
+    from fastapi import HTTPException
+
+    conversa = conversar(allow_real_sends=False)
+    assert conversa.evolution.send_text("igreja-a", _JID, "Teste veto") is False
+    assert conversa.saidas == []
+
+    def simulated_send(instance, telefone, texto, *, igreja_id=None):
+        conversa.saidas.append((telefone, texto))
+        return True
+
+    def simulated_agent_send(instance, telefone, texto, *, igreja_id=None, before_send):
+        before_send()
+        simulated_send(instance, telefone, texto, igreja_id=igreja_id)
+        return SimpleNamespace(status="aceito")
+
+    monkeypatch.setattr(conversa.evolution, "send_text", simulated_send)
+    monkeypatch.setattr(conversa.evolution, "send_agent_text", simulated_agent_send)
     assert conversa.chega("oi") == [conversa.termo]
     assert conversa.chega("aceito") == [_OBRIGADO]
     conversa.anotar("segredo da equipe")
-    conversa.responder_pelo_painel("recado do painel")
+    before = list(conversa.saidas)
+    with pytest.raises(HTTPException) as denied:
+        conversa.responder_pelo_painel("recado do painel")
+    assert denied.value.status_code == 503
+    assert conversa.saidas == before
+    with monkeypatch.context() as simulated:
+        simulated.setattr(conversations, "get_settings", lambda: SimpleNamespace(
+            whatsapp_manual_reply_enabled=True, agent_term_version=get_settings().agent_term_version,
+        ))
+        conversa.responder_pelo_painel("recado do painel")
+    assert len(conversa.saidas) == len(before) + 1
     assert conversa.chega("recado do celular", da_igreja=True) == []
     assert conversa.chega("e agora?") == [_IA]
     assert "segredo da equipe" not in conversa.prompts[-1]
