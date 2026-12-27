@@ -1,0 +1,28 @@
+.dados-pedidos {
+  max-width: 56rem;
+  margin: 2rem auto;
+  padding: 1.25rem;
+  font-family: system-ui, sans-serif;
+}
+.dados-pedidos h1 { font-size: clamp(1.6rem, 4vw, 2.25rem); }
+.dados-pedidos h2 { font-size: 1.1rem; }
+.dados-pedidos form, .dados-pedidos nav {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: .75rem;
+  margin-block: 1.25rem;
+}
+.dados-pedidos label { display: grid; gap: .35rem; }
+.dados-pedidos input, .dados-pedidos select, .dados-pedidos button {
+  font: inherit;
+  min-height: 2.75rem;
+  max-width: 100%;
+  padding: .5rem .75rem;
+}
+.dados-pedidos dl { display: flex; flex-wrap: wrap; gap: .75rem 1.5rem; }
+.dados-pedidos dt { font-weight: 600; }
+.dados-pedidos dd { margin: 0; }
+.dados-protocolo { overflow-wrap: anywhere; }
+.dados-lista { padding: 0; list-style: none; }
+.dados-lista li { border-block-start: 1px solid #858585; padding-block: .75rem; }

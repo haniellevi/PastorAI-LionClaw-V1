@@ -11,8 +11,10 @@ vi.mock('@/lib/lookup-api',()=>({fetchContactLookupPage:vi.fn()}));
 vi.mock('@/lib/enviar-api',()=>({getEnviarPessoas:mocks.people,getEnviarHistorico:async()=>({available:true,items:[],total:0,page:1,page_size:25})}));
 vi.mock('../lookups/PaginatedLookup',()=>({PaginatedLookup:({onSelect}:{onSelect:(person:{id:string;nome:string})=>void})=><button onClick={()=>onSelect({id:'p',nome:'Sintética'})}>Selecionar pessoa sintética</button>}));
 vi.mock('./AvaliacaoPanel',()=>({AvaliacaoPanel:({onSaved}:{onSaved:()=>void})=><button onClick={onSaved}>Salvar avaliação sintética</button>}));
-vi.mock('./AberturaForm',()=>({AberturaForm:({onCreated}:{onCreated:()=>void})=><button onClick={onCreated}>Criar abertura sintética</button>}));
-vi.mock('./NomeacaoForm',()=>({NomeacaoForm:({onCreated}:{onCreated:()=>void})=><button onClick={onCreated}>Criar nomeação sintética</button>}));
+vi.mock('./PedidosLideranca',()=>({PedidosLideranca:({onCreated}:{onCreated:()=>void})=><>
+ <button onClick={onCreated}>Criar abertura sintética</button>
+ <button onClick={onCreated}>Criar nomeação sintética</button>
+</>}));
 vi.mock('../minha-celula/MyRequestsList',()=>({MyRequestsList:()=>null}));
 vi.mock('@/lib/hidden-features',()=>({isHidden:()=>false}));
 globalThis.IS_REACT_ACT_ENVIRONMENT=true;

@@ -27,12 +27,23 @@ import {
 import { Icon } from "@/lib/icons";
 import { tipoLabel } from "@/lib/contacts-api";
 
+import { JornadaGestao } from "./JornadaGestao";
+
 type VTab = "arvore" | "indicadores";
 
 const SYNTHETIC_ROOT = "__root__";
 
 export function G12Screen() {
-  const { token, expireSession } = useAuth();
+  const { token, user, expireSession } = useAuth();
+  const podeGerenciar = user?.roles.some(role => role === "admin" || role === "pastor") ?? false;
+  const rolesKey = [...(user?.roles ?? [])].sort().join("|");
+  const scopeKey = JSON.stringify([token, user?.churchId, user?.appUserId, rolesKey]);
+  return <G12Sessao key={scopeKey} {...{ token, podeGerenciar, expireSession }} />;
+}
+
+function G12Sessao({ token, podeGerenciar, expireSession }: {
+  token: string | null; podeGerenciar: boolean; expireSession: () => void;
+}) {
 
   const [roots, setRoots] = useState<TreeNode[]>([]);
   const [loading, setLoading] = useState(true);
@@ -43,6 +54,7 @@ export function G12Screen() {
   // Caminho de drill-down (índices de filhos a partir da raiz).
   const [path, setPath] = useState<number[]>([]);
   const breadcrumb = useRef<HTMLElement | null>(null);
+  const buscaAtual = useRef<AbortController | null>(null);
 
   const handleSessionError = useCallback(
     (err: unknown): boolean => {
@@ -58,18 +70,22 @@ export function G12Screen() {
   const load = useCallback(
     async (mode: "initial" | "retry") => {
       if (!token) return;
+      buscaAtual.current?.abort();
+      const controller = new AbortController();
+      buscaAtual.current = controller;
       if (mode === "initial") setLoading(true);
       setError(null);
       try {
-        const tree = await fetchDescendencias(token);
+        const tree = await fetchDescendencias(token, null, controller.signal);
+        if (controller.signal.aborted) return;
         setRoots(tree);
         setPath([]);
         setLoaded(true);
       } catch (err) {
-        if (handleSessionError(err)) return;
+        if (controller.signal.aborted || handleSessionError(err)) return;
         setError(err instanceof ApiError ? err.message : "Não foi possível carregar o organograma.");
       } finally {
-        setLoading(false);
+        if (!controller.signal.aborted) setLoading(false);
       }
     },
     [token, handleSessionError],
@@ -77,6 +93,7 @@ export function G12Screen() {
 
   useEffect(() => {
     void load("initial");
+    return () => buscaAtual.current?.abort();
   }, [load]);
 
   // Raiz lógica: o único líder de topo, ou um nó sintético sobre a "floresta".
@@ -128,6 +145,8 @@ export function G12Screen() {
           </button>
         </div>
       </div>
+
+      {token && podeGerenciar ? <JornadaGestao token={token} onSaved={() => void load("retry")} onExpired={expireSession} /> : null}
 
       {error ? (
         <div className="error-banner" role="alert">

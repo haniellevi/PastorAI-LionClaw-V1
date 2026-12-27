@@ -164,7 +164,7 @@ it.each([
 ])('o atalho para os pedidos acompanha o que está à mostra (escondidos: %j)',async(partes,atalho)=>{
  partes.forEach(parte=>escondidas.add(parte));
  mocks.people.mockResolvedValue(page([]));
- const el=await render();
+ const el=await render(true,{pedidosDisponiveis:true});
  const links=[...el.querySelectorAll('nav[aria-label="Ações de Enviar"] a')].map(a=>a.textContent);
  expect(links).toEqual([...(atalho?[atalho]:[]),'Solicitar multiplicação em Minha Célula','Decidir na Central de Célula']);
 });

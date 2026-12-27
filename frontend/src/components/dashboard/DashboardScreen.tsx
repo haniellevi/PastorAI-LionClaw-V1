@@ -36,6 +36,7 @@ import { DsEmptyState } from "@/components/ds/EmptyState";
 import { DsField } from "@/components/ds/Field";
 import { DsToast, DsToastRegion } from "@/components/ds/Toast";
 import { SessionExpiredError } from "@/lib/api";
+import { fetchTodayReports, type TodayReports } from "@/lib/today-reports-api";
 import { useAuth } from "@/lib/auth-context";
 import {
   getMyNotices,
@@ -717,6 +718,31 @@ export function DashboardScreen() {
     : Math.max(queueTotal, openItems.length);
 
   // ---- resumo do escopo (dados reais; sem deltas inventados) ----------------
+  const reportKey = token && canSeeMyCell && responsibilities.queueScope === "celula"
+    ? JSON.stringify([token, user?.churchId, user?.appUserId, rolesKey]) : null;
+  const [reportRead, setReportRead] = useState<{ key: string; data: TodayReports | "legacy" | null } | null>(null);
+  const [reportRefresh, setReportRefresh] = useState(0);
+  useEffect(() => {
+    if (!reportKey || !token) return;
+    const controller = new AbortController();
+    void fetchTodayReports(token, controller.signal)
+      .then((data) => {
+        if (!controller.signal.aborted) setReportRead({ key: reportKey, data });
+      })
+      .catch((error: unknown) => {
+        if (controller.signal.aborted) return;
+        setReportRead({ key: reportKey, data: null });
+        if (error instanceof SessionExpiredError) expireSession();
+      });
+    return () => controller.abort();
+  }, [reportKey, token, expireSession, reportRefresh]);
+  const reportResult = reportRead?.key === reportKey ? reportRead?.data : null;
+  const reports = reportResult === "legacy" ? null : reportResult;
+  const pendingReports = reports?.pendentes ?? overview?.relatoriosPendentes ?? 0;
+  const showPendingReportsLink = reportKey !== null && (
+    reports ? reports.pendentes > 0 || reports.sem_horario > 0
+      : reportResult === "legacy" && operationsReady && supplementsReady && overview?.scope === "celula" && pendingReports > 0
+  );
   const membros = overview?.porTipo?.membro;
   const summaryRows: SummaryRow[] = [
     {
@@ -747,7 +773,7 @@ export function DashboardScreen() {
       key: "relatorios",
       label: "Relatórios pendentes",
       icon: "document",
-      value: overview?.relatoriosPendentes,
+      value: reportKey && reportResult !== "legacy" ? reports?.pendentes : overview?.relatoriosPendentes,
       sub: "reuniões sem relatório enviado",
       target: "relatorios",
     },
@@ -1042,6 +1068,8 @@ export function DashboardScreen() {
   );
 
   const handleRefresh = useCallback(() => {
+    setReportRead(null);
+    setReportRefresh((current) => current + 1);
     if (operationsKey) void loadOperations("retry", operationsKey);
     if (contextKey) void loadContext("retry", contextKey);
   }, [operationsKey, contextKey, loadOperations, loadContext]);
@@ -1103,6 +1131,22 @@ export function DashboardScreen() {
           )}
         </div>
         <div className="dh-hero-actions">
+          {showPendingReportsLink ? (
+            <a
+              href="#minha-celula"
+              className="ds-btn ds-btn--secondary"
+              onClick={(event) => activateDashboardLink(event, "minha-celula", navigate)}
+            >
+              <Icon name="document" />
+              <span>
+                {pendingReports > 0
+                  ? `${pendingReports} ${pendingReports === 1 ? "relatório pendente" : "relatórios pendentes"}`
+                  : "Horário de reunião a definir"} em Minha Célula
+                {reports && reports.atrasados > 0 ? ` · ${reports.atrasados} em atraso` : ""}
+                {reports && pendingReports > 0 && reports.sem_horario > 0 ? " · Há reunião sem horário definido" : ""}
+              </span>
+            </a>
+          ) : null}
           {user && canSee("inbox", user.roles, matrix) ? (
             <a
               href="#inbox"
@@ -1289,9 +1333,14 @@ export function DashboardScreen() {
             <>
               <div className="dh-queue" id="dashboard-work-queue">
                 {[...displayedGroups].map(([responsavelId, group]) => {
+                  const isOwnAssignment =
+                    responsibilities.queueScope === "celula" &&
+                    Boolean(responsavelId) && responsavelId === user?.appUserId;
                   const label = responsavelId === null
                     ? "Não atribuído"
-                    : memberById.get(responsavelId)?.nome?.trim() || "Responsável não identificado";
+                    : isOwnAssignment
+                      ? "Você"
+                      : memberById.get(responsavelId)?.nome?.trim() || "Responsável não identificado";
                   return (
                     <section className="dh-queue-group" key={responsavelId === null ? "unassigned" : `assigned:${responsavelId}`}>
                       <h4 className="dh-queue-group-title">{label} <span>({group.length} em exibição)</span></h4>
@@ -1303,9 +1352,11 @@ export function DashboardScreen() {
                             priority={item === displayedItems[0]}
                             now={now}
                             responsibleName={
-                              item.responsavelId
-                                ? memberById.get(item.responsavelId)?.nome ?? null
-                                : null
+                              isOwnAssignment
+                                ? "Você"
+                                : item.responsavelId
+                                  ? memberById.get(item.responsavelId)?.nome ?? null
+                                  : null
                             }
                             canLinkCell={canUseCellLink}
                             canAssignQueue={canUseAssignment}
@@ -1355,7 +1406,7 @@ export function DashboardScreen() {
             <details className="dh-summary">
               <summary className="dh-summary-toggle">Visão geral do seu cuidado</summary>
               <div className="dh-summary-body">
-                {summaryRows.map((row) => (
+                {summaryRows.filter((row) => !showPendingReportsLink || row.key !== "relatorios").map((row) => (
                   <SummaryLine
                     key={row.key}
                     row={row}

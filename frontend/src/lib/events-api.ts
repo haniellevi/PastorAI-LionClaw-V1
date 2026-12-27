@@ -124,7 +124,7 @@ export interface UpdateEventInput {
   descricao?: string | null;
   tipo?: EventTipo | null; // P0b-3
   publicoAlvo?: PublicoAlvo[] | null;
-  antecedenciaHoras?: ReminderWindowHours | null;
+  antecedenciaHoras?: number | null;
 }
 
 // ---------------------------------------------------------------------------
@@ -243,6 +243,12 @@ export async function createEvent(
   return (await res.json()) as EventItem;
 }
 
+export class ReminderChoiceRequiredError extends ApiError {
+  constructor() {
+    super(409, "Escolha o lembrete para a nova data do evento.");
+  }
+}
+
 /** EVT-4: edição parcial de um evento (PUT /events/{id}). */
 export async function updateEvent(
   token: string,
@@ -260,6 +266,12 @@ export async function updateEvent(
     throw new ApiError(404, "Evento não encontrado.");
   }
   if (!res.ok) {
+    if (res.status === 409) {
+      const body = await res.clone().json().catch(() => null);
+      if (body?.detail?.code === "reminder_choice_required") {
+        throw new ReminderChoiceRequiredError();
+      }
+    }
     const detail = await readDetail(res);
     throw new ApiError(res.status, detail ?? "Não foi possível salvar as alterações.");
   }

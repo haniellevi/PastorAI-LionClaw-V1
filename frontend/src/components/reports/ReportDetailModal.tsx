@@ -11,7 +11,8 @@ import "../cells/operations-ux-v2.css";
  * o relatório é enviado pelo líder no painel, então qualquer rótulo fixo de
  * "WhatsApp" seria falso.
  */
-import { StatusPill } from "@/components/dashboard/StatusPill";
+import { CoveragePill } from "./WeeklyCoverage";
+import type { MeetingStatus } from "@/lib/weekly-coverage-api";
 import { Dialog as DsDialog } from "@/components/ds/Dialog";
 import { Icon } from "@/lib/icons";
 import { formatMeetingDate, isReceived, type ReportItem } from "@/lib/reports-api";
@@ -24,12 +25,15 @@ function fmtOferta(value: number | null): string {
 export function ReportDetailModal({
   report,
   onClose,
+  coverageStatus,
+  divergent = false,
 }: {
   report: ReportItem;
   onClose: () => void;
+  coverageStatus?: MeetingStatus;
+  divergent?: boolean;
 }) {
   const recebido = isReceived(report);
-  const atrasado = report.status === "atrasado";
 
   // Somente-leitura: fechar sem restrição (Esc/backdrop/botão do DsDialog).
   return (
@@ -40,12 +44,12 @@ export function ReportDetailModal({
             <h3>{report.celulaNome ?? "Célula"}</h3>
             <div className="sub mono">Reunião de {formatMeetingDate(report.dataReuniao)}</div>
           </div>
-          <StatusPill tone={recebido ? "ok" : atrasado ? "danger" : "warn"}>
-            {recebido ? "Recebido" : atrasado ? "Atrasado" : "Pendente"}
-          </StatusPill>
+          {divergent ? <span className="pill muted">Situação divergente</span> : <CoveragePill status={coverageStatus ?? (recebido ? "enviado" : undefined)} />}
         </div>
 
-        {recebido ? (
+        {divergent ? (
+          <p>As consultas retornaram situações diferentes. Atualize para conferir.</p>
+        ) : recebido ? (
           <dl className="detail-list">
             <div>
               <dt>Presentes</dt>
@@ -68,6 +72,8 @@ export function ReportDetailModal({
               <dd>{formatMeetingDate(report.dataReuniao)}</dd>
             </div>
           </dl>
+        ) : coverageStatus === "enviado" || coverageStatus === "cancelada" ? (
+          <p className="sub">Conteúdo do relatório indisponível nesta consulta.</p>
         ) : (
           <div className="empty-state" style={{ padding: "var(--s5)" }}>
             <Icon name="clock" />
@@ -78,7 +84,7 @@ export function ReportDetailModal({
           </div>
         )}
 
-        {report.observacoes ? (
+        {!divergent && report.observacoes ? (
           <div className="field" style={{ marginBottom: 0 }}>
             <label>Observações</label>
             <p className="sub" style={{ color: "var(--muted)" }}>{report.observacoes}</p>

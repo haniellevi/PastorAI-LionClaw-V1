@@ -189,15 +189,13 @@ describe("fetchReports — busca todas as páginas", () => {
     expect(calls).toHaveLength(2);
   });
 
-  it("página vazia encerra o laço mesmo com total inconsistente", async () => {
+  it("página vazia antes do total rejeita a leitura e encerra o laço", async () => {
     mockPages([
       { items: Array.from({ length: 200 }, (_, i) => reuniao(`r-${i}`, "recebido")), total: 999 },
       { items: [], total: 999 },
     ]);
 
-    const page = await fetchReports(TOKEN, "2026-W31");
-
-    expect(page.items).toHaveLength(200);
+    await expect(fetchReports(TOKEN, "2026-W31")).rejects.toThrow(/relatórios incompletos/);
     expect(calls).toHaveLength(2);
   });
 

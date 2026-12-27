@@ -13,8 +13,9 @@ const situation = { apto_para_avaliacao: 'Apto para avaliação', pendente: 'For
 const status: Record<string, string> = { aguardando: 'Aguardando decisão', ajuste_solicitado: 'Ajuste solicitado', aprovada: 'Aprovada', rejeitada: 'Rejeitada', cancelada: 'Cancelada' };
 function date(value: string) { return new Date(value).toLocaleDateString('pt-BR', { timeZone: 'UTC' }); }
 
-export function EnviarPanorama({ token, onExpired, canDecide, reloadToken = 0, onDisponibilidade }: {
+export function EnviarPanorama({ token, onExpired, canDecide, reloadToken = 0, onDisponibilidade, pedidosDisponiveis = false }: {
   token: string; onExpired: () => void; canDecide: boolean; reloadToken?: number;
+  pedidosDisponiveis?: boolean;
   onDisponibilidade?: (colecao: EnviarColecaoNome, estado: EnviarDisponibilidade) => void;
 }) {
   const hidden = isHidden('panoramaEnviar');
@@ -50,7 +51,7 @@ export function EnviarPanorama({ token, onExpired, canDecide, reloadToken = 0, o
   }, [hidden, token, q, page, view, reload, reloadToken, onExpired]);
   if (hidden) return null;
   // O atalho cita só os pedidos à mostra e some quando os dois estão escondidos.
-  const pedidos = [isHidden('pedidoNomearLider') ? '' : 'nomeação', isHidden('pedidoAbrirCelula') ? '' : 'abertura'].filter(Boolean).join(' ou ');
+  const pedidos = pedidosDisponiveis ? [isHidden('pedidoNomearLider') ? '' : 'nomeação', isHidden('pedidoAbrirCelula') ? '' : 'abertura'].filter(Boolean).join(' ou ') : '';
   return <section className="card card-pad" aria-label="Pessoas e histórico de Enviar">
     <h3>Pessoas e histórico</h3>
     <p>A avaliação de aptidão não nomeia líderes. Legados preservam sua situação; formação pendente exige conferência pastoral.</p>

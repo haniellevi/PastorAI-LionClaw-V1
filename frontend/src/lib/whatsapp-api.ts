@@ -19,6 +19,7 @@ import type { Role } from "./roles";
 export type ConnectionStatus = "online" | "offline" | "reconectando";
 
 export interface ConnectionInfo {
+  gerenciamentoDisponivel?: boolean;
   numero: string | null;
   status: ConnectionStatus;
   ultimaSync: string | null;
@@ -78,11 +79,15 @@ export async function fetchConnection(
     numero?: string | null;
     status?: unknown;
     ultimaSync?: string | null;
+    gerenciamentoDisponivel?: unknown;
   };
   return {
     numero: data.numero ?? null,
     status: normalizeStatus(data.status),
     ultimaSync: data.ultimaSync ?? null,
+    ...(typeof data.gerenciamentoDisponivel === "boolean"
+      ? { gerenciamentoDisponivel: data.gerenciamentoDisponivel }
+      : {}),
   };
 }
 

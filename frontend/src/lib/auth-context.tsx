@@ -32,6 +32,7 @@ import {
 } from "./api";
 import { normalizeRoles, type Role } from "./roles";
 import type { PermissionMatrix } from "./permissions";
+import { observeGoogleFlowSession } from "./google-calendar-flow";
 import { clearAuthedResponseCache } from "./dashboard-api";
 
 const TOKEN_KEY = "pastorai:token";
@@ -233,6 +234,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const tokenRef = useRef<string | null>(null);
   const [permissionSnapshot, setPermissionSnapshot] = useState<{ token: string; matrix: PermissionMatrix } | null>(null);
   const sessionGeneration = useRef(0);
+
+  const sessionToken = tokenRef.current;
+  const appUserId = user?.appUserId;
+  useEffect(() => {
+    if (status === "authenticated" && appUserId && sessionToken) {
+      observeGoogleFlowSession({ id: appUserId, token: sessionToken });
+    } else {
+      observeGoogleFlowSession(status === "unauthenticated" ? null : undefined);
+    }
+  }, [status, appUserId, sessionToken]);
 
   // Bootstrap: restaura sessão de um token persistido.
   useEffect(() => {

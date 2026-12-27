@@ -61,6 +61,12 @@ export interface ReportSlaInfo {
 // ---------------------------------------------------------------------------
 // Leitura
 // ---------------------------------------------------------------------------
+export class IncompleteReportsError extends Error {
+  constructor() {
+    super("A consulta retornou relatórios incompletos. Tente novamente.");
+  }
+}
+
 export async function fetchReports(
   token: string,
   semana?: string,
@@ -74,7 +80,7 @@ export async function fetchReports(
   // Mesmo laço de `fetchContacts`.
   const items: ReportItem[] = [];
   let page = 1;
-  let total = 0;
+  let total: number | undefined;
   for (;;) {
     const query = new URLSearchParams({
       page: String(page),
@@ -83,14 +89,19 @@ export async function fetchReports(
     if (semana) query.set("semana", semana);
     // Uma página que falha derruba a leitura inteira (o ApiError sobe): melhor
     // o banner de erro do que a tela exibir metade da semana como se fosse tudo.
-    const res = await authedFetch(token, `/reports?${query.toString()}`);
+    const res = await authedFetch(token, `/reports?${query.toString()}`, { cache: "no-store" });
     if (!res.ok) {
       throw new ApiError(res.status, "Não foi possível carregar os relatórios.");
     }
     const batch = (await res.json()) as Page<ReportItem>;
-    items.push(...batch.items);
+    const complete = Array.isArray(batch?.items) && Number.isSafeInteger(batch.total) && batch.total >= 0
+      && (total === undefined || total === batch.total)
+      && items.length + batch.items.length <= batch.total
+      && (batch.items.length > 0 || items.length === batch.total);
+    if (!complete) throw new IncompleteReportsError();
     total = batch.total;
-    if (batch.items.length === 0 || items.length >= total) break;
+    items.push(...batch.items);
+    if (items.length === total) break;
     page += 1;
   }
   return { items, page: 1, pageSize, total };
@@ -167,6 +178,11 @@ function isoWeekOfCivilDate(year: number, month: number, day: number): string {
   const week =
     1 + Math.round((date.getTime() - firstThursday.getTime()) / 86400000 / 7 + (firstDow - 3) / 7);
   return `${date.getUTCFullYear()}-W${String(week).padStart(2, "0")}`;
+}
+
+export function currentIsoWeekInSaoPaulo(now: Date): string {
+  const { year, month, day } = saoPauloCivilDate(now);
+  return isoWeekOfCivilDate(year, month, day);
 }
 
 /**

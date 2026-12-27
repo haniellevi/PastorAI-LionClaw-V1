@@ -692,7 +692,7 @@ describe("identidade conectada", () => {
     await render();
 
     expect(text()).toContain("Conta Google não registrada");
-    expect(text()).toContain("Agenda sincronizada"); // segue conectada
+    expect(text()).toContain("Agenda para importação"); // segue conectada
     expect(button(CTA_REGISTER)).toBeTruthy();
     expect(button(CTA_SWITCH)).toBeUndefined();
 
@@ -1016,7 +1016,7 @@ describe("marcador ready", () => {
 
     await render();
 
-    expect(text()).toContain("Agenda sincronizada");
+    expect(text()).toContain("Agenda para importação");
     expect(text()).toContain("cal@x");
     expect(storedFlow()).toBeNull();
 
@@ -1024,7 +1024,7 @@ describe("marcador ready", () => {
       resolveStatus(DESCONECTADO);
     });
 
-    expect(text()).toContain("Agenda sincronizada");
+    expect(text()).toContain("Agenda para importação");
     expect(text()).toContain("cal@x");
     expect(storedFlow()).toBeNull();
     expect(button(CTA_FINISH)).toBeUndefined();
@@ -1042,19 +1042,12 @@ describe("marcador ready", () => {
     expect(button(CTA_FINISH)).toBeUndefined();
   });
 
-  it("deixa o servidor validar o prazo mesmo se o relógio local estiver adiantado", async () => {
+  it("descarta o segredo vencido antes de tentar o retorno", async () => {
     setHash("#integracoes/callback/ready");
     seedFlow("segredo", Date.now() - 1_000);
-    // O timestamp parece vencido apenas para o dispositivo; o servidor, cuja
-    // hora criou o TTL, ainda aceita o fluxo.
-    finishConnection.mockResolvedValue(CONECTADO);
-
     await render();
-
-    expect(finishConnection).toHaveBeenCalledWith("tok", "segredo");
+    expect(finishConnection).not.toHaveBeenCalled();
     expect(storedFlow()).toBeNull();
-    expect(button(CTA_FINISH)).toBeUndefined();
-    expect(text()).toContain("Agenda sincronizada");
   });
 });
 
@@ -1081,7 +1074,7 @@ describe("fora do marcador ready — conclusão é do usuário", () => {
 
     expect(finishConnection).toHaveBeenCalledTimes(1);
     expect(finishConnection).toHaveBeenCalledWith("tok", "segredo");
-    expect(text()).toContain("Agenda sincronizada");
+    expect(text()).toContain("Agenda para importação");
     expect(storedFlow()).toBeNull();
   });
 
@@ -1097,16 +1090,13 @@ describe("fora do marcador ready — conclusão é do usuário", () => {
     expect(storedFlow()?.secret).toBe("segredo-da-pwa");
   });
 
-  it("prazo aparentemente vencido continua disponível para validação do servidor", async () => {
+  it("oferece novo vínculo quando o prazo guardado venceu", async () => {
     setHash("#integracoes");
     seedFlow("velho", Date.now() - 60_000);
-
     await render();
-
-    expect(finishConnection).not.toHaveBeenCalled();
-    expect(storedFlow()?.secret).toBe("velho");
-    expect(button(CTA_FINISH)).toBeTruthy();
-    expect(button(CTA_CONNECT)).toBeUndefined();
+    expect(storedFlow()).toBeNull();
+    expect(button(CTA_FINISH)).toBeUndefined();
+    expect(button(CTA_CONNECT)).toBeTruthy();
   });
 
   it("armazenamento corrompido é removido e nenhum finish acontece", async () => {
@@ -1337,4 +1327,16 @@ describe("iniciar um fluxo novo", () => {
     expect(button(CTA_CONNECT)).toBeUndefined();
     expect(finishConnection).not.toHaveBeenCalled();
   });
+});
+
+it("a conclusão antiga não apaga o segredo de um fluxo novo", async () => {
+  setHash("#integracoes");
+  seedFlow("antigo");
+  finishConnection.mockImplementationOnce(async () => {
+    seedFlow("novo");
+    return CONECTADO;
+  });
+  await render();
+  await click(button(CTA_FINISH)!);
+  expect(storedFlow()?.secret).toBe("novo");
 });

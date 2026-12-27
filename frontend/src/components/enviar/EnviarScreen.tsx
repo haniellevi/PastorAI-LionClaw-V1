@@ -25,8 +25,7 @@ import { useCallback, useEffect, useState } from "react";
 import { PaginatedLookup } from "../lookups/PaginatedLookup";
 import { fetchContactLookupPage, type ContactLookup } from "@/lib/lookup-api";
 import { EnviarPanorama, type EnviarColecaoNome, type EnviarDisponibilidade } from "./EnviarPanorama";
-import { AberturaForm } from "./AberturaForm";
-import { NomeacaoForm } from "./NomeacaoForm";
+import { PedidosLideranca } from "./PedidosLideranca";
 import { MyRequestsList } from "../minha-celula/MyRequestsList";
 import { AvaliacaoPanel } from "./AvaliacaoPanel";
 import { StatusPill } from "@/components/dashboard/StatusPill";
@@ -59,16 +58,25 @@ function payloadName(p: MultiplicacaoPendente): string {
 type CapacidadeAvaliacao = "verificando" | EnviarDisponibilidade;
 
 export function EnviarScreen() {
-  const { token, user, expireSession } = useAuth();
+  const auth = useAuth();
+  const central = auth.user?.roles.some(role => role === "admin" || role === "pastor");
+  return <EnviarScreenSession key={JSON.stringify([auth.token, central])} {...auth} />;
+}
+
+function EnviarScreenSession({ token, user, expireSession }: ReturnType<typeof useAuth>) {
   const canEvaluate = user?.roles.some(role => role === "admin" || role === "pastor") ?? false;
   const [requestsReload, setRequestsReload] = useState(0);
   const [requestNotice, setRequestNotice] = useState("");
   const canRequest = canEvaluate || (user?.roles.includes("lider_celula") ?? false);
   const canOpenPeople = user ? canSee("contatos", user.roles) : false;
+  const [revisaoCapacidade, setRevisaoCapacidade] = useState(0);
+  const [pedidosDisponiveis, setPedidosDisponiveis] = useState(false);
   const showAbertura = !isHidden("pedidoAbrirCelula");
   const showNomeacao = !isHidden("pedidoNomearLider");
-  const showPanorama = !isHidden("panoramaEnviar");
-  const pedidosAtalho = [showNomeacao ? "nomeação" : "", showAbertura ? "abertura" : ""].filter(Boolean).join(" ou ");
+  const pedidosAtalho = pedidosDisponiveis
+    ? [showNomeacao ? "nomeação" : "", showAbertura ? "abertura" : ""].filter(Boolean).join(" ou ")
+    : "";
+  const showPanorama = canEvaluate && !isHidden("panoramaEnviar");
   const [candidate, setCandidate] = useState<ContactLookup | null>(null);
   const loadCandidates = useCallback((q: string, page: number, signal: AbortSignal) =>
     fetchContactLookupPage(token!, { q, page, pageSize: 25, signal }), [token]);
@@ -126,7 +134,7 @@ export function EnviarScreen() {
           <h2>Enviar</h2>
           <p>Acompanhe pedidos e registros que fortalecem a próxima geração.</p>
         </div>
-        <div className="actions"><button type="button" className="btn" disabled={loading} onClick={() => { setRequestsReload(n => n + 1); void load(); }}><Icon name="refresh" /> Atualizar</button></div>
+        <div className="actions"><button type="button" className="btn" disabled={loading} onClick={() => { setPedidosDisponiveis(false); setRevisaoCapacidade(n => n + 1); setRequestsReload(n => n + 1); void load(); }}><Icon name="refresh" /> Atualizar</button></div>
       </div>
       <div className="info-banner" role="note">
         <Icon name="info" />
@@ -139,15 +147,16 @@ export function EnviarScreen() {
 
       {canRequest && token ? (
         showPanorama ? (
-          <EnviarPanorama token={token} onExpired={expireSession} canDecide={canEvaluate} reloadToken={requestsReload} onDisponibilidade={onDisponibilidade} />
+          <EnviarPanorama token={token} onExpired={expireSession} canDecide={canEvaluate} reloadToken={requestsReload} onDisponibilidade={onDisponibilidade} pedidosDisponiveis={pedidosDisponiveis} />
         ) : (
           <section className="card card-pad" aria-label="Atalhos de Enviar">
             <nav aria-label="Ações de Enviar" className="actions">
-              {pedidosAtalho ? (
-                <a href="#enviar" onClick={event => { event.preventDefault(); const target = document.getElementById("enviar-pedidos"); target?.scrollIntoView({ block: "start" }); target?.focus({ preventScroll: true }); }}>
-                  Iniciar {pedidosAtalho}
-                </a>
-              ) : null}
+              {pedidosAtalho && <a href="#enviar-pedidos" onClick={event => {
+                event.preventDefault();
+                const target = document.getElementById("enviar-pedidos");
+                target?.scrollIntoView({ block: "start" });
+                target?.focus({ preventScroll: true });
+              }}>Iniciar {pedidosAtalho}</a>}
               <a href="#minha-celula">Solicitar multiplicação em Minha Célula</a>
               {canEvaluate ? <a href="#central-celula">Decidir na Central de Célula</a> : null}
             </nav>
@@ -174,9 +183,9 @@ export function EnviarScreen() {
           </>}
       </section> : null}
 
-      {canRequest && token ? <section id="enviar-pedidos" tabIndex={-1} className="card card-pad" aria-label={showAbertura || showNomeacao ? "Nomeações" : "Meus pedidos"}>
-        {showAbertura ? <AberturaForm token={token} onCreated={() => setRequestsReload(n => n + 1)} /> : null}
-        {showNomeacao ? <NomeacaoForm token={token} onCreated={() => setRequestsReload(n => n + 1)} /> : null}
+      {canRequest && token ? <section id="enviar-pedidos" tabIndex={-1} className="card card-pad" aria-label={pedidosAtalho ? "Nomeações" : "Meus pedidos"}>
+        <PedidosLideranca token={token} onExpired={expireSession} abertura={showAbertura} nomeacao={showNomeacao} onDisponivel={setPedidosDisponiveis} revisaoCapacidade={revisaoCapacidade}
+          onCreated={() => setRequestsReload(n => n + 1)} />
         {requestNotice ? <p role="status">{requestNotice}</p> : null}
         <MyRequestsList token={token} reloadToken={requestsReload} onToast={notice => setRequestNotice(notice.text)} />
       </section> : null}

@@ -12,8 +12,15 @@ vi.mock('@/lib/multiplicacoes-api',()=>({getMultiplicacoesList:mocks.multiplicac
 vi.mock('@/lib/lookup-api',()=>({fetchContactLookupPage:mocks.lookup,fetchCellLookupPage:vi.fn()}));
 vi.mock('@/lib/enviar-api',()=>({getEnviarPessoas:mocks.people,getEnviarHistorico:mocks.history,getAvaliacao:mocks.read,postAvaliacao:mocks.save}));
 // Formulários CAP-33 e Meus pedidos ficam fora do recorte; isolados para que todo lookup observado venha da Aptidão.
-vi.mock('./AberturaForm',()=>({AberturaForm:()=><p>Formulário de abertura isolado</p>}));
-vi.mock('./NomeacaoForm',()=>({NomeacaoForm:()=><p>Formulário de nomeação isolado</p>}));
+vi.mock('./PedidosLideranca',async()=>{
+ const {useEffect}=await import('react');
+ return {PedidosLideranca:({abertura,nomeacao,onDisponivel}:{
+  abertura:boolean; nomeacao:boolean; onDisponivel:(valor:boolean)=>void;
+ })=>{
+  useEffect(()=>onDisponivel(abertura || nomeacao),[abertura,nomeacao,onDisponivel]);
+  return <>{abertura && <p>Formulário de abertura isolado</p>}{nomeacao && <p>Formulário de nomeação isolado</p>}</>;
+ }};
+});
 vi.mock('../minha-celula/MyRequestsList',()=>({MyRequestsList:()=><p>Meus pedidos isolados</p>}));
 vi.mock('@/lib/hidden-features',()=>({isHidden:(parte:string)=>mocks.escondidas.has(parte)}));
 globalThis.IS_REACT_ACT_ENVIRONMENT=true;
@@ -136,7 +143,8 @@ it('líder de célula não vê a seção de Aptidão e não dispara lookup',asyn
  mocks.people.mockResolvedValue(unavailable);
  const el=await render();
  expect(aptidao(el)).toBeNull();
- expect(el.textContent).toContain('Leitura de pessoas do Enviar indisponível nesta versão do servidor.');
+ expect(mocks.people).not.toHaveBeenCalled();
+ expect(el.textContent).toContain('Meus pedidos isolados');
  expectNoAction(el);
 });
 

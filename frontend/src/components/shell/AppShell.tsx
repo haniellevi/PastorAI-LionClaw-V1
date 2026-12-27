@@ -7,6 +7,7 @@
  */
 import { useCallback, useEffect, useState } from "react";
 
+import { MountedDataRequests } from "@/components/pedidos-dados/MountedDataRequests";
 import { useAuth } from "@/lib/auth-context";
 import { clearAuthedResponseCache } from "@/lib/dashboard-api";
 import { SCREEN_META } from "@/lib/navigation";
@@ -17,6 +18,8 @@ import { preloadRouteData } from "@/lib/route-data-preload";
 import { adminSurfaceHref } from "@/lib/surface";
 import { useHashRoute } from "@/lib/use-hash-route";
 
+import { ChurchAiUsage } from "../assistant/ChurchAiUsage";
+import { PanelHelp } from "../assistant/PanelHelp";
 import { BottomNav } from "./BottomNav";
 import { JourneyStepper } from "./JourneyStepper";
 import { preloadScreenModule } from "./screen-loaders";
@@ -180,7 +183,12 @@ export function AppShell() {
           menuOpen={mobileOpen}
           onMenuToggle={() => setMobileOpen((v) => !v)}
         />
+        {token && <PanelHelp key={JSON.stringify([user.appUserId, user.churchId, user.roles, token])} token={token} churchId={user.churchId} />}
+        {token && isAdmin(user.roles) && (
+          <ChurchAiUsage key={JSON.stringify([user.appUserId, user.churchId, user.roles, token])} token={token} churchId={user.churchId} />
+        )}
         <JourneyStepper />
+        <MountedDataRequests />
         <ScreenView route={resolvedBase} param={resolvedParam} />
       </main>
       <BottomNav

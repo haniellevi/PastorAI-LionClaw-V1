@@ -21,6 +21,7 @@ import { DsToast, DsToastRegion } from "@/components/ds/Toast";
 import { Icon } from "@/lib/icons";
 import { SessionExpiredError } from "@/lib/api";
 import { useAuth } from "@/lib/auth-context";
+import { PedidosLideranca } from "../enviar/PedidosLideranca";
 import { ApiError } from "@/lib/dashboard-api";
 import { getDashboard, type CentralDashboard } from "@/lib/cell-central-api";
 import { isHidden } from "@/lib/hidden-features";
@@ -136,7 +137,13 @@ export function CentralCelulaScreen() {
           ) : null}
 
           {tab === "requests" && token ? (
-            <RequestsPanel initialRequestId={requestToOpen} token={token} onToast={flashToast} onChanged={refreshDashboard} />
+            <>
+              {!isHidden("pedidoAbrirCelula") || !isHidden("pedidoNomearLider") ? (
+                <PedidosLideranca token={token} onExpired={expireSession} central
+                  abertura={!isHidden("pedidoAbrirCelula")} nomeacao={!isHidden("pedidoNomearLider")} />
+              ) : null}
+              <RequestsPanel initialRequestId={requestToOpen} token={token} onToast={flashToast} onChanged={refreshDashboard} />
+            </>
           ) : null}
 
           {tab === "notices" && token ? (

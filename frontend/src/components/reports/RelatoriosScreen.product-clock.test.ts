@@ -37,6 +37,9 @@ vi.mock("@/lib/reports-api", async (importOriginal) => {
   return { ...actual, fetchReports: apiMock.fetchReports };
 });
 
+const coverageMock = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/weekly-coverage-api", () => ({ fetchWeeklyCoverage: coverageMock }));
+
 const { RelatoriosScreen } = await import("./RelatoriosScreen");
 
 declare global {
@@ -75,12 +78,22 @@ function page(items: ReportItem[]): Page<ReportItem> {
 
 let pending: Array<{ semana: string | undefined; resolve: (p: Page<ReportItem>) => void }>;
 
-async function resolveRequest(index: number, p: Page<ReportItem>) {
+type FixtureStatus = "pendente" | "atrasado";
+let coverageRequests: Array<{ week: string; resolve: (value: {
+  missing: []; meetings: Map<string, FixtureStatus>;
+}) => void }>;
+
+async function resolveRequest(index: number, p: Page<ReportItem>, status?: FixtureStatus) {
   const alvo = pending[index];
   if (!alvo) throw new Error(`não há requisição em voo na posição ${index}`);
   pending.splice(index, 1);
   await act(async () => {
     alvo.resolve(p);
+    const report = p.items[0];
+    const coverage = coverageRequests.at(-1);
+    if (report && status && coverage?.week === report.semana) {
+      coverage.resolve({ missing: [], meetings: new Map([[report.id, status]]) });
+    }
   });
 }
 
@@ -98,6 +111,10 @@ beforeEach(() => {
   vi.useFakeTimers();
   vi.setSystemTime(DOMINGO_23_59_30);
   pending = [];
+  coverageRequests = [];
+  coverageMock.mockImplementation((_token: string, week: string) =>
+    new Promise((resolve) => { coverageRequests.push({ week, resolve }); }),
+  );
   apiMock.fetchReports.mockReset();
   apiMock.fetchReports.mockImplementation(
     (_token: string, semana?: string) =>
@@ -167,39 +184,39 @@ describe("relógio do produto — Histórico atravessa a virada de semana", () =
     // domingo 23:00 — o backend ainda a classifica como pendente (SLA às 01:00).
     await advance(60_000);
     expect(pending[0]?.semana).toBe("2026-W31");
-    await resolveRequest(0, page([reuniaoDomingo("pendente")]));
+    await resolveRequest(0, page([reuniaoDomingo("pendente")]), "pendente");
     expect(pillText()).toBe("Pendente");
 
     // Ticks seguintes: passada 01:00, o backend devolve atrasado e a tela
     // acompanha — sem recarregar e sem sair da aba Histórico.
     await advance(60_000);
     expect(pending).toHaveLength(1);
-    await resolveRequest(0, page([reuniaoDomingo("atrasado")]));
+    await resolveRequest(0, page([reuniaoDomingo("atrasado")]), "atrasado");
     expect(pillText()).toBe("Atrasado");
   });
 
   it("Semana atual continua sem parâmetro e refaz a busca no tick", async () => {
     render();
     expect(pending[0]?.semana).toBeUndefined();
-    await resolveRequest(0, page([reuniaoDomingo("pendente")]));
+    await resolveRequest(0, page([reuniaoDomingo("pendente")]), "pendente");
     expect(apiMock.fetchReports).toHaveBeenCalledTimes(1);
 
     await advance(60_000);
     expect(apiMock.fetchReports).toHaveBeenCalledTimes(2);
     expect(pending[0]?.semana).toBeUndefined();
-    await resolveRequest(0, page([reuniaoDomingo("atrasado")]));
-    expect(pillText()).toBe("Atrasado");
+    await resolveRequest(0, page([reuniaoDomingo("atrasado")]), "atrasado");
+    expect(pillText()).toBe("Situação indisponível");
   });
 
   it("o refresh do tick é silencioso: sem skeleton e sem apagar a tela", async () => {
     render();
-    await resolveRequest(0, page([reuniaoDomingo("pendente")]));
+    await resolveRequest(0, page([reuniaoDomingo("pendente")]), "pendente");
 
     await advance(60_000);
     // Requisição em voo: os dados anteriores continuam visíveis.
     expect(container.querySelector(".skeleton")).toBeNull();
     expect(container.textContent).toContain("Célula Zoe");
-    await resolveRequest(0, page([reuniaoDomingo("atrasado")]));
+    await resolveRequest(0, page([reuniaoDomingo("atrasado")]), "atrasado");
     expect(container.querySelector(".skeleton")).toBeNull();
   });
 
