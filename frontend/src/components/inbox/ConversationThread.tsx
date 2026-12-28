@@ -793,7 +793,7 @@ export function ConversationThread({
                   : !isMine
                     ? "Assuma primeiro"
                     : manualReplyAvailable === false
-                      ? "Envio pelo painel desativado"
+                      ? "Envio fechado"
                       : pendingFile
                       ? "Adicione uma legenda (opcional)…"
                       : "Escreva uma resposta…"

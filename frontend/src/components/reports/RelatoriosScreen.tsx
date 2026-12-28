@@ -119,8 +119,9 @@ function ReportsForSession({ token, expireSession }: {
 
   const coverageWeek = semana ?? currentIsoWeekInSaoPaulo(new Date(now));
 
+  // Durante a nova consulta vale a última resposta: a etiqueta não pisca a cada minuto.
   const meetingStatus = (report: ReportItem) =>
-    coverage?.week === coverageWeek && report.semana === coverageWeek && coverage.tick === now
+    coverage?.week === coverageWeek && report.semana === coverageWeek
       ? coverage.meetings.get(report.id)
       : undefined;
 
@@ -218,8 +219,7 @@ function ReportsForSession({ token, expireSession }: {
 
   const meetingKey = (report: ReportItem) => JSON.stringify([report.semana, report.id]);
   const mismatches = reports.filter((report) => {
-    const status = coverage?.week === coverageWeek && report.semana === coverageWeek
-      ? coverage.meetings.get(report.id) : undefined;
+    const status = meetingStatus(report);
     return status !== undefined && (status === "cancelada" || (status === "enviado") !== (report.status === "recebido"));
   });
   // Uma omissão posterior não desfaz a divergência registrada para esta sessão e semana.
@@ -231,7 +231,8 @@ function ReportsForSession({ token, expireSession }: {
   const divergentes = reports.filter((report) =>
     mismatchedIds.has(report.id)
     || (protectedMeetings.has(meetingKey(report))
-      && !(reportsTick === now && report.status === "recebido" && meetingStatus(report) === "enviado")),
+      && !(reportsTick === now && coverage?.tick === now
+        && report.status === "recebido" && meetingStatus(report) === "enviado")),
   );
   const divergentIds = new Set(divergentes.map((report) => report.id));
   const { recebidos, pendentes } = splitReports(reports.filter((report) => !divergentIds.has(report.id)));
@@ -325,21 +326,20 @@ function ReportsForSession({ token, expireSession }: {
         </div>
       ) : null}
 
+      <div className="reports-workspace">
       {showSkeleton ? (
-        <div className="reports-workspace">
-          {Array.from({ length: 2 }).map((_, i) => (
-            <div className="card card-pad" key={i}>
-              {Array.from({ length: 3 }).map((__, j) => (
-                <div className="list-row skeleton" key={j}>
-                  <div style={{ flex: 1 }}>
-                    <div className="sk-line sk-md" />
-                    <div className="sk-line sk-sm" />
-                  </div>
+        Array.from({ length: 2 }).map((_, i) => (
+          <div className="card card-pad" key={i}>
+            {Array.from({ length: 3 }).map((__, j) => (
+              <div className="list-row skeleton" key={j}>
+                <div style={{ flex: 1 }}>
+                  <div className="sk-line sk-md" />
+                  <div className="sk-line sk-sm" />
                 </div>
-              ))}
-            </div>
-          ))}
-        </div>
+              </div>
+            ))}
+          </div>
+        ))
       ) : error && !loaded ? null : reunioesTotal === 0 ? (
         <div className="card">
           <div className="empty-state" style={{ padding: "var(--s6)" }}>
@@ -352,7 +352,7 @@ function ReportsForSession({ token, expireSession }: {
           </div>
         </div>
       ) : (
-        <div className="reports-workspace">
+        <>
           {divergentes.length > 0 && (
             <section className="card card-pad" aria-label="Relatórios com situação divergente">
               <h3>Relatórios com situação divergente <span className="count">· {divergentes.length}</span></h3>
@@ -369,14 +369,16 @@ function ReportsForSession({ token, expireSession }: {
           )}
           <div className="card reports-pending">
             <div className="panel-title">
-              <Icon name="alert" /> Relatórios ainda não recebidos
-              <span className="count">· {pendentes.length} reunião(ões)</span>
+              <Icon name="alert" /> Ainda não recebidos
+              <span className="count">· {pendentes.length} {pendentes.length === 1 ? "reunião" : "reuniões"}</span>
             </div>
             {pendentes.length === 0 ? (
               <div className="empty-state" style={{ padding: "var(--s5)" }}>
                 <Icon name="check" />
                 <p>
-                  <strong>Nenhum relatório a exibir nesta lista.</strong>
+                  <strong>
+                    {divergentes.length ? "Nenhum relatório a exibir nesta lista." : "Nenhum relatório pendente."}
+                  </strong>
                 </p>
               </div>
             ) : (
@@ -385,7 +387,7 @@ function ReportsForSession({ token, expireSession }: {
                   const status = meetingStatus(r);
                   return (
                     <div className={`list-row${status === "atrasado" ? " overdue" : ""}`} key={r.id}>
-                      <div style={{ flex: 1 }}>
+                      <div style={{ flex: "1 1 auto" }}>
                         <div className="nm">{r.celulaNome ?? "—"}</div>
                         <div className="sub">Reunião de {formatMeetingDate(r.dataReuniao)}</div>
                       </div>
@@ -403,7 +405,7 @@ function ReportsForSession({ token, expireSession }: {
           <div className="card reports-received">
             <div className="panel-title">
               <Icon name="check" /> Recebidos
-              <span className="count">· {recebidos.length} de {reunioesTotal} reuniões</span>
+              <span className="count">· {recebidos.length} de {reunioesTotal} {reunioesTotal === 1 ? "reunião" : "reuniões"}</span>
             </div>
             <DataTable
               columns={recebidosColumns}
@@ -417,8 +419,7 @@ function ReportsForSession({ token, expireSession }: {
               onRowClick={(r) => setDetailId(r.id)}
             />
           </div>
-
-        </div>
+        </>
       )}
 
       {token && (
@@ -431,6 +432,7 @@ function ReportsForSession({ token, expireSession }: {
           onCoverage={setCoverage}
         />
       )}
+      </div>
 
       {detail ? <ReportDetailModal report={detail} coverageStatus={meetingStatus(detail)} divergent={divergentIds.has(detail.id)} onClose={() => setDetailId(null)} /> : null}
     </div>

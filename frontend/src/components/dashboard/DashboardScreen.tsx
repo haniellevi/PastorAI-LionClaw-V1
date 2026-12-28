@@ -738,11 +738,15 @@ export function DashboardScreen() {
   }, [reportKey, token, expireSession, reportRefresh]);
   const reportResult = reportRead?.key === reportKey ? reportRead?.data : null;
   const reports = reportResult === "legacy" ? null : reportResult;
-  const pendingReports = reports?.pendentes ?? overview?.relatoriosPendentes ?? 0;
-  const showPendingReportsLink = reportKey !== null && (
-    reports ? reports.pendentes > 0 || reports.sem_horario > 0
-      : reportResult === "legacy" && operationsReady && supplementsReady && overview?.scope === "celula" && pendingReports > 0
-  );
+  const legacyReportsReady = reportResult === "legacy" && operationsReady && supplementsReady;
+  // O servidor separa as reuniões sem horário; para o líder é a mesma tarefa: enviar o relatório.
+  const cellReports = reports
+    ? reports.pendentes + reports.sem_horario
+    : legacyReportsReady && overview?.scope === "celula" ? overview.relatoriosPendentes ?? 0 : 0;
+  const lateReports = reports?.atrasados ?? 0;
+  // Sem a resposta dos relatórios, a tela não pode dizer que está tudo em dia.
+  const reportsConfirmed = reportKey === null || reports != null || legacyReportsReady;
+  const reportsFailed = reportKey !== null && reportRead?.key === reportKey && reportRead.data === null;
   const membros = overview?.porTipo?.membro;
   const summaryRows: SummaryRow[] = [
     {
@@ -1096,7 +1100,7 @@ export function DashboardScreen() {
       <header
         data-mineral-surface
         className={`dh-hero mineral-surface${
-          hasWorkQueue && acoesAbertas > 0 ? " has-actions" : " is-calm"
+          hasWorkQueue && (acoesAbertas > 0 || cellReports > 0) ? " has-actions" : " is-calm"
         }`}
       >
         <MineralBackdrop compact />
@@ -1115,13 +1119,26 @@ export function DashboardScreen() {
             <div className="sk-line sk-md" aria-hidden="true" />
           ) : hasWorkQueue && operationError?.key === operationsKey ? (
             <p className="dh-lead">Não foi possível confirmar suas ações agora.</p>
-          ) : hasWorkQueue && acoesAbertas > 0 ? (
+          ) : hasWorkQueue && (acoesAbertas > 0 || cellReports > 0) ? (
             <p className="dh-lead">
               Cuidados que precisam de você:{" "}
-              <strong>
-                {acoesAbertas} {acoesAbertas === 1 ? "pendência" : "pendências"}
-              </strong>.
+              {acoesAbertas > 0 ? (
+                <strong>
+                  {acoesAbertas} {acoesAbertas === 1 ? "pendência" : "pendências"}
+                </strong>
+              ) : null}
+              {acoesAbertas > 0 && cellReports > 0 ? " e " : null}
+              {cellReports > 0 ? (
+                <strong>
+                  {cellReports} {cellReports === 1 ? "relatório" : "relatórios"} da célula
+                </strong>
+              ) : null}
+              {lateReports > 0 ? `, ${lateReports} em atraso` : null}.
             </p>
+          ) : hasWorkQueue && reportsFailed ? (
+            <p className="dh-lead">Não foi possível conferir os relatórios da célula agora.</p>
+          ) : hasWorkQueue && !reportsConfirmed ? (
+            <div className="sk-line sk-md" aria-hidden="true" />
           ) : hasWorkQueue ? (
             <p className="dh-lead">{responsibilities.emptyQueueText}</p>
           ) : (
@@ -1131,7 +1148,7 @@ export function DashboardScreen() {
           )}
         </div>
         <div className="dh-hero-actions">
-          {showPendingReportsLink ? (
+          {cellReports > 0 ? (
             <a
               href="#minha-celula"
               className="ds-btn ds-btn--secondary"
@@ -1139,11 +1156,7 @@ export function DashboardScreen() {
             >
               <Icon name="document" />
               <span>
-                {pendingReports > 0
-                  ? `${pendingReports} ${pendingReports === 1 ? "relatório pendente" : "relatórios pendentes"}`
-                  : "Horário de reunião a definir"} em Minha Célula
-                {reports && reports.atrasados > 0 ? ` · ${reports.atrasados} em atraso` : ""}
-                {reports && pendingReports > 0 && reports.sem_horario > 0 ? " · Há reunião sem horário definido" : ""}
+                {cellReports} {cellReports === 1 ? "relatório pendente" : "relatórios pendentes"}
               </span>
             </a>
           ) : null}
@@ -1326,8 +1339,14 @@ export function DashboardScreen() {
             />
           ) : isEmpty ? (
             <DsEmptyState
-              title="Fila zerada."
-              hint={responsibilities.emptyQueueText}
+              title={cellReports > 0 ? "Nenhuma outra ação pendente." : "Fila zerada."}
+              hint={
+                cellReports > 0
+                  ? "Os relatórios da célula são enviados em Minha Célula."
+                  : reportsConfirmed
+                    ? responsibilities.emptyQueueText
+                    : undefined
+              }
             />
           ) : (
             <>
@@ -1406,7 +1425,7 @@ export function DashboardScreen() {
             <details className="dh-summary">
               <summary className="dh-summary-toggle">Visão geral do seu cuidado</summary>
               <div className="dh-summary-body">
-                {summaryRows.filter((row) => !showPendingReportsLink || row.key !== "relatorios").map((row) => (
+                {summaryRows.filter((row) => cellReports === 0 || row.key !== "relatorios").map((row) => (
                   <SummaryLine
                     key={row.key}
                     row={row}

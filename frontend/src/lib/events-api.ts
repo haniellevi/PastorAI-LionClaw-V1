@@ -217,6 +217,15 @@ export async function fetchUpcomingEvents(
 // ---------------------------------------------------------------------------
 // Escrita
 // ---------------------------------------------------------------------------
+/** Recusa do servidor quando o aviso guardado cairia depois do novo início (routers/events.py). */
+const REMINDER_AFTER_START = "notificarEm deve ser até o início do evento";
+
+/** Motivo do servidor para a tela, sem o nome interno do campo do lembrete. */
+async function readEventDetail(res: Response): Promise<string | null> {
+  const detail = await readDetail(res);
+  return detail === REMINDER_AFTER_START ? "O lembrete precisa ser antes do início do evento." : detail;
+}
+
 export async function createEvent(
   token: string,
   input: CreateEventInput,
@@ -237,7 +246,7 @@ export async function createEvent(
     throw new ApiError(403, "Acesso restrito à agenda da igreja.");
   }
   if (!res.ok) {
-    const detail = await readDetail(res);
+    const detail = await readEventDetail(res);
     throw new ApiError(res.status, detail ?? "Não foi possível salvar o evento.");
   }
   return (await res.json()) as EventItem;
@@ -266,13 +275,16 @@ export async function updateEvent(
     throw new ApiError(404, "Evento não encontrado.");
   }
   if (!res.ok) {
-    if (res.status === 409) {
-      const body = await res.clone().json().catch(() => null);
-      if (body?.detail?.code === "reminder_choice_required") {
-        throw new ReminderChoiceRequiredError();
-      }
+    const body = await res.clone().json().catch(() => null);
+    if (res.status === 409 && body?.detail?.code === "reminder_choice_required") {
+      throw new ReminderChoiceRequiredError();
     }
-    const detail = await readDetail(res);
+    // O servidor confere o aviso guardado antes de fazer a pergunta: quem adianta o
+    // evento para antes do aviso recebe este 422, e só quando não escolheu o lembrete.
+    if (res.status === 422 && body?.detail === REMINDER_AFTER_START && input.antecedenciaHoras === undefined) {
+      throw new ReminderChoiceRequiredError();
+    }
+    const detail = await readEventDetail(res);
     throw new ApiError(res.status, detail ?? "Não foi possível salvar as alterações.");
   }
   return (await res.json()) as EventItem;
@@ -319,7 +331,7 @@ export async function confirmEvent(
     throw new ApiError(409, "Este evento não está aguardando confirmação.");
   }
   if (!res.ok) {
-    const detail = await readDetail(res);
+    const detail = await readEventDetail(res);
     throw new ApiError(res.status, detail ?? "Não foi possível confirmar o evento.");
   }
   return (await res.json()) as EventItem;

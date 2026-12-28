@@ -25,7 +25,7 @@ for (const width of [390, 1280]) {
     });
     await loginThroughUi(page);
     await page.goto("/gestao/#whatsapp");
-    await expect(page.getByText("As alterações na conexão do WhatsApp estão desativadas.")).toBeVisible();
+    await expect(page.getByText("Por enquanto, não dá para trocar o aparelho nem desconectar o número por aqui. Se precisar, fale com o suporte.")).toBeVisible();
     await expect(page.getByRole("button", { name: "Conectar (ler QR code)", exact: true })).toBeDisabled();
     await page.screenshot({ path: testInfo.outputPath(`conexao-${width}.png`), fullPage: true });
   });

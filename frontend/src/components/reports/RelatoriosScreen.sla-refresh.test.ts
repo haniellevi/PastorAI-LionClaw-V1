@@ -192,11 +192,37 @@ describe("RelatoriosScreen — refetch na fronteira do SLA (P2 #221)", () => {
     expect(pending).toHaveLength(1);
     expect(container.querySelector(".skeleton")).toBeNull();
     expect(text()).toContain("Célula Zoe");
-    expect(pillText()).toBe("Situação indisponível | pill muted");
+    expect(pillText()).toBe("Pendente | pill warn");
 
     await resolveRequest(0, page("atrasado"), "atrasado");
     expect(container.querySelector(".skeleton")).toBeNull();
     expect(text()).toContain("Célula Zoe");
+  });
+
+  it("não pisca: o atraso continua vermelho até a nova resposta chegar", async () => {
+    render();
+    await resolveRequest(0, page("atrasado"), "atrasado");
+    const semReuniao = () => container.querySelector(".reports-coverage")?.textContent;
+    const antes = semReuniao();
+    expect(antes).toContain("Nenhuma célula sem reunião registrada.");
+
+    await advance(60_000);
+    expect(pillText()).toBe("Atrasado | pill danger");
+    expect(container.querySelector(".list-row")?.className).toContain("overdue");
+    expect(semReuniao()).toBe(antes);
+
+    // Chegou a resposta: aí sim a tela muda.
+    await resolveRequest(0, page("pendente"), "pendente");
+    expect(pillText()).toBe("Pendente | pill warn");
+  });
+
+  it("se a nova consulta falha, a situação volta a ser desconhecida", async () => {
+    render();
+    await resolveRequest(0, page("atrasado"), "atrasado");
+
+    coverageMock.mockRejectedValueOnce(new Error("sem conexão"));
+    await advance(60_000);
+    expect(pillText()).toBe("Situação indisponível | pill muted");
   });
 
   it("não dispara polls concorrentes: ciclo com requisição em voo é pulado", async () => {

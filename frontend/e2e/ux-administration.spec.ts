@@ -317,6 +317,7 @@ for (const width of [390, 1440]) {
     await page.goto("/gestao/#equipe");
     await expect(page.getByRole("heading", { name: "Pessoas com acesso", exact: true })).toBeVisible();
     await expect(page.getByText("Líder Laboratório", { exact: true })).toBeVisible();
+    await page.screenshot({ path: testInfo.outputPath(`equipe-${width}.png`), fullPage: true });
     await page.getByRole("button", { name: "Dar acesso ao painel", exact: true }).click();
     await expect(page.getByRole("heading", { name: "Convidar pessoa cadastrada", exact: true })).toBeVisible();
     await page.goto("/gestao/#comunicados");
@@ -648,5 +649,27 @@ for (const width of [390, 1440]) {
     expect(fixture.calls.filter(({ path, method }) => method !== "GET" && path !== "/admin/login"))
       .toEqual([{ path: "/admin/igrejas", method: "POST" }]);
     expectCleanBrowser(safety);
+  });
+}
+
+for (const width of [390, 1280]) {
+  test(`convite sem confirmação permanece visível em ${width}px`, async ({ page }, testInfo) => {
+    await armBrowserSafety(page);
+    await page.setViewportSize({ width, height: 900 });
+    await readOnly(page, "/team", { items: [], total: 0, page: 1, pageSize: 50 });
+    await readOnly(page, "/contacts", { items: [], total: 0, page: 1, pageSize: 50 });
+    await endpoint(page, "/team/invite", route => json(route, { usuarioId: "ficticio", status: "convidado", emailEnviado: false }));
+    await loginThroughUi(page);
+    await page.goto("/gestao/#equipe");
+    await page.getByRole("button", { name: "Dar acesso ao painel" }).click();
+    await page.getByRole("button", { name: "Não está na lista? Cadastrar pessoa nova" }).click();
+    await page.getByLabel("Nome", { exact: true }).fill("Pessoa fictícia");
+    await page.getByLabel("E-mail do convidado").fill("ficticio@example.invalid");
+    await page.getByRole("button", { name: "Enviar convite" }).click();
+    const alert = page.getByRole("alert").filter({ hasText: "Acesso criado, mas o e-mail do convite pode não ter saído." });
+    await expect(alert).toBeVisible();
+    await page.waitForTimeout(4000);
+    await expect(alert).toBeVisible();
+    await page.screenshot({ path: testInfo.outputPath(`convite-${width}.png`) });
   });
 }

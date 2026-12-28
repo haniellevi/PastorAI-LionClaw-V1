@@ -13,7 +13,7 @@ import "../cells/operations-ux-v2.css";
  * Com `request`, refaz a solicitação que a Central devolveu: abre com o que foi
  * pedido e com a observação dela, e reenvia em vez de criar outra.
  */
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import { DsBanner } from "@/components/ds/Banner";
 import { DsButton } from "@/components/ds/Button";
@@ -96,6 +96,11 @@ export function MultiplicationRequestModal({
   const [descendencia, setDescendencia] = useState(String(asked.descendencia ?? ""));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // O erro entra logo acima dos botões e os empurra para baixo: a janela acompanha.
+  const footRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (error) footRef.current?.scrollIntoView?.({ block: "nearest" });
+  }, [error]);
   const horaError =
     horario.trim() && !HORA_RE.test(horario.trim())
       ? "Use o formato 24h HH:MM (ex.: 20:00)."
@@ -242,8 +247,6 @@ export function MultiplicationRequestModal({
         />
       ) : null}
 
-      {error ? <DsBanner kind="error">{error}</DsBanner> : null}
-
         <form
           className="modal-form ops-dialog"
           onSubmit={(e) => {
@@ -258,7 +261,8 @@ export function MultiplicationRequestModal({
             onChange={(e) => setNome(e.target.value)}
             disabled={busy}
             maxLength={120}
-            data-autofocus=""
+            // Com observação da Central, a janela começa no alto, onde ela está.
+            data-autofocus={request?.observacao_central ? undefined : ""}
           />
 
           <div className="field">
@@ -337,13 +341,11 @@ export function MultiplicationRequestModal({
 
             <Field
               label="Horário (opcional)"
-              placeholder="Ex.: 20:00"
+              type="time"
               value={horario}
               onChange={(e) => setHorario(e.target.value)}
               error={horaError}
               disabled={busy}
-              maxLength={5}
-              inputMode="numeric"
             />
           </div>
 
@@ -432,7 +434,9 @@ export function MultiplicationRequestModal({
             </div>
           </div>
 
-          <div className="modal-foot">
+          {error ? <DsBanner kind="error">{error}</DsBanner> : null}
+
+          <div ref={footRef} className="modal-foot">
             <DsButton variant="tertiary" onClick={onClose} disabled={busy}>
               Cancelar
             </DsButton>

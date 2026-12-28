@@ -33,10 +33,12 @@ for (const width of [390, 1280]) {
     const gestao = page.getByRole("region", { name: "Gerenciar Jornada" });
     await gestao.getByRole("button", { name: "Buscar", exact: true }).click();
     await gestao.getByRole("combobox", { name: "Pessoa", exact: true }).selectOption("pessoa-exemplo");
+    await expect(gestao.getByRole("combobox", { name: "Etapa" })).toHaveValue("consolidar");
+    await expect(gestao.getByRole("button", { name: "Salvar etapa" })).toBeDisabled();
     await gestao.getByRole("button", { name: "Buscar líderes" }).click();
     await gestao.getByRole("combobox", { name: "Líder ministerial" }).selectOption("lider-exemplo");
     await gestao.getByRole("button", { name: "Salvar líder" }).click();
-    await expect(gestao.getByRole("status")).toContainText("O líder precisa ter o Reencontro marcado");
+    await expect(gestao.getByRole("alert")).toContainText("O líder precisa ter o Reencontro marcado");
     await expect(gestao.getByRole("combobox", { name: "Pessoa", exact: true })).toHaveValue("pessoa-exemplo");
     expect(tentativas).toBe(1);
     await page.screenshot({ path: testInfo.outputPath(`jornada-${width}.png`), fullPage: true });

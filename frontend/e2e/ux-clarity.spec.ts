@@ -2,6 +2,8 @@ import { expect, test } from "@playwright/test";
 
 import {
   API_URL,
+  APP_URL,
+  LOCAL_TOKEN,
   armBrowserSafety,
   attachJson,
   expectCleanBrowser,
@@ -215,3 +217,70 @@ test("contraste renderizado e composição não perdem controles nas quatro larg
   await attachJson(testInfo, "rendered-contrast", measurements);
   expectCleanBrowser(safety);
 });
+
+/** Hoje do líder com relatório atrasado: o atalho cabe no cartão e não espreme a saudação. */
+for (const width of [360, 390, 768, 900, 1024, 1101, 1160, 1200, 1280, 1440]) {
+  test(`Hoje do líder com relatório pendente cabe inteiro em ${width}px`, async ({ page }, testInfo) => {
+    await page.setViewportSize({ width, height: 900 });
+    const safety = await armBrowserSafety(page);
+    const responder = (corpo: unknown) => (route: import("@playwright/test").Route) => {
+      const preflight = route.request().method() === "OPTIONS";
+      return route.fulfill({
+        status: preflight ? 204 : 200,
+        headers: { "Access-Control-Allow-Origin": APP_URL, "Access-Control-Allow-Headers": "Authorization, Content-Type" },
+        contentType: "application/json",
+        body: preflight ? undefined : JSON.stringify(corpo),
+      });
+    };
+    const lider = {
+      appUserId: "lider-ficticio", churchId: "igreja-ficticia", nome: "Maximiliano Líder Fictício", chatNome: null,
+      email: "lider@example.invalid", roles: ["lider_celula"], isOwner: false, igrejaNome: "Igreja Modelo", igrejaLogoUrl: null,
+    };
+    await page.route(`${API_URL}/auth/me`, responder(lider));
+    await page.route(`${API_URL}/auth/bootstrap`, responder({
+      user: lider, permissions: { matriz: { lider_celula: ["dashboard", "minha-celula", "inbox"] } },
+    }));
+    await page.route(`${API_URL}/dashboard/today-reports*`, responder({
+      items: [], total: 15, pendentes: 12, atrasados: 12, sem_horario: 3,
+    }));
+    await page.addInitScript((token) => { localStorage.setItem("pastorai:token", token); }, LOCAL_TOKEN);
+    await page.goto("/#dashboard");
+
+    const atalho = page.locator(".dh-hero-actions a[href='#minha-celula']");
+    await expect(atalho).toHaveText("15 relatórios pendentes");
+    await expect(page.locator(".dh-lead")).toContainText("15 relatórios da célula, 12 em atraso.");
+    await expect(page.locator(".dh-hero .sk-line")).toHaveCount(0);
+    await page.screenshot({ path: testInfo.outputPath(`hoje-lider-${width}.png`) });
+    const medidas = await atalho.evaluate((botao) => {
+      const caixa = (alvo: Element | Range) => {
+        const { left, right, top, bottom } = alvo.getBoundingClientRect();
+        return { left, right, top, bottom };
+      };
+      const texto = (alvo: Element) => {
+        const trecho = document.createRange();
+        trecho.selectNodeContents(alvo);
+        return trecho;
+      };
+      const cartao = botao.closest(".dh-hero")!;
+      const saudacao = texto(cartao.querySelector(".dh-title")!);
+      return {
+        rotulo: caixa(texto(botao.querySelector("span")!)), botao: caixa(botao), cartao: caixa(cartao),
+        saudacao: caixa(saudacao), acoes: caixa(cartao.querySelector(".dh-hero-actions")!),
+        linhasDaSaudacao: new Set([...saudacao.getClientRects()].map((linha) => Math.round(linha.top))).size,
+        rolagem: document.documentElement.scrollWidth - window.innerWidth,
+      };
+    });
+    const { rotulo, botao, cartao, saudacao, acoes } = medidas;
+    // O rótulo respira dentro do botão, e o botão fica dentro do cartão.
+    expect(rotulo.left - botao.left).toBeGreaterThanOrEqual(8);
+    expect(botao.right - rotulo.right).toBeGreaterThanOrEqual(8);
+    expect(botao.left).toBeGreaterThanOrEqual(cartao.left);
+    expect(botao.right).toBeLessThanOrEqual(cartao.right);
+    expect(medidas.rolagem).toBeLessThanOrEqual(0);
+    // A saudação não vira uma coluna de palavras nem entra embaixo dos botões.
+    expect(medidas.linhasDaSaudacao).toBeLessThanOrEqual(2);
+    expect(saudacao.right <= acoes.left || saudacao.bottom <= acoes.top).toBeTruthy();
+    expect(safety.externalRequests).toEqual([]);
+    expect(safety.pageErrors).toEqual([]);
+  });
+}

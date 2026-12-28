@@ -343,9 +343,6 @@ export function WhatsappScreen() {
 
   return (
     <div className="screen admin-screen whatsapp-screen administration-ux" key="whatsapp">
-      {managementBlocked && (
-        <p role="status">As alterações na conexão do WhatsApp estão desativadas.</p>
-      )}
       <div className="screen-head">
         <div className="titles">
           <h2>Número oficial do WhatsApp</h2>
@@ -363,6 +360,8 @@ export function WhatsappScreen() {
           </button>
         </div>
       </div>
+
+      {managementBlocked ? <div className="info-banner" role="status">Por enquanto, não dá para trocar o aparelho nem desconectar o número por aqui. Se precisar, fale com o suporte.</div> : null}
 
       <p className="admin-context">Esta tela conecta o canal da igreja. A ativação do assistente é uma configuração separada.</p>
 
@@ -509,7 +508,7 @@ export function WhatsappScreen() {
               {isOnline ? "Conexão ativa" : "Parear número"}
             </div>
             <p className="sub" style={{ color: "var(--muted)", marginBottom: "var(--s4)" }}>
-              {isOnline
+              {managementBlocked ? "A conexão é acompanhada pelo suporte." : isOnline
                 ? "O número já está pareado. Para trocar de aparelho, reconecte e leia um novo QR code."
                 : "Abra o WhatsApp do número oficial → Aparelhos conectados → Conectar um aparelho e leia o código."}
             </p>

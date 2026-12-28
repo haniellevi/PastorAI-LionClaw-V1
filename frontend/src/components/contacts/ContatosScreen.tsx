@@ -627,7 +627,7 @@ export function ContatosScreen({ selectedId }: { selectedId?: string | null }) {
       });
       flashToast({
         kind: "ok",
-        text: alreadyActive ? `${unarchiveTarget.nome} já estava ativa.` : `${unarchiveTarget.nome} foi reativada.`,
+        text: alreadyActive ? `O cadastro de ${unarchiveTarget.nome} já estava ativo.` : `${unarchiveTarget.nome} foi reativada.`,
       });
       setUnarchiveTarget(null);
       if (targetPage !== currentPage) setCurrentPage(targetPage);

@@ -20,3 +20,11 @@ export async function fetchTodayReports(token: string, signal: AbortSignal): Pro
   }
   return { pendentes, atrasados, sem_horario };
 }
+
+/** Reuniões do líder que ainda devem relatório: as mesmas que o botão de Hoje conta. */
+export async function fetchPendingReportMeetingIds(token: string): Promise<ReadonlySet<string>> {
+  const response = await authedFetch(token, "/dashboard/today-reports?page_size=100", { cache: "no-store" });
+  if (!response.ok) return new Set();
+  const { items } = await response.json() as { items?: Array<{ reuniao_id: string }> };
+  return new Set(items?.map((item) => item.reuniao_id));
+}

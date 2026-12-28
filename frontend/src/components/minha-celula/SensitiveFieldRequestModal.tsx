@@ -190,13 +190,11 @@ export function SensitiveFieldRequestModal({
           {tipo === "alterar_horario" ? (
             <Field
               label="Novo horário"
-              placeholder="Ex.: 20:00"
+              type="time"
               value={value}
               onChange={(e) => setValue(e.target.value)}
               error={horaError}
               disabled={busy}
-              maxLength={5}
-              inputMode="numeric"
               data-autofocus=""
             />
           ) : null}

@@ -67,7 +67,7 @@ it.each([["pendente", "enviado"], ["recebido", "pendente"]])(
       ? { ...base, reunioes: [snapshot(coverage)] }
       : page([{ ...row, status: legacy, observacoes: "Observação fictícia" }])));
     await act(() => root.render(<RelatoriosScreen />));
-    expect(host.querySelector(".reports-pending")?.textContent).toContain("0 reunião");
+    expect(host.querySelector(".reports-pending")?.textContent).toContain("0 reuniões");
     expect(host.querySelector(".reports-received")?.textContent).toContain("0 de 1");
     expect(host.querySelector(".reports-received")?.textContent).not.toContain("Nenhum relatório recebido ainda");
     const button = [...host.querySelectorAll("button")].find((item) => item.textContent?.includes("Alfa"));
@@ -198,10 +198,13 @@ it("distingue a lacuna da semana dos demais estados e descarta a sessão anterio
   });
   const render = () => act(() => root.render(<RelatoriosScreen />));
   const tick = () => act(() => { vi.advanceTimersByTime(60_000); });
+  const linhas = () => [...host.querySelectorAll(".reports-coverage .list-row")].map((linha) => linha.textContent);
   await render();
-  expect(host.textContent).toContain("Não foi possível verificar a agenda da semana 2026-W53");
-  expect(host.textContent).toContain(gap.celula_nome);
-  expect(host.textContent).not.toMatch(/Nenhuma célula sem reunião|Falta definir o horário|Atrasado/);
+  // O servidor responde assim para toda célula sem reunião: é a lista, não um defeito.
+  expect(linhas()).toEqual([gap.celula_nome]);
+  expect(host.querySelector(".reports-coverage .count")?.textContent).toBe("· 1 célula");
+  expect(host.textContent).not.toMatch(/Histórico de agenda|Não foi possível|W53/);
+  expect(host.textContent).not.toMatch(/Nenhuma célula sem reunião|Sem horário|Atrasado/);
   expect([...host.querySelectorAll("button")].map((button) => button.textContent)).not.toContain("Declarar ausência");
 
   coverage = {
@@ -215,8 +218,8 @@ it("distingue a lacuna da semana dos demais estados e descarta a sessão anterio
   };
   legacy = page([row]);
   await tick();
-  expect(host.textContent).toContain(gap.celula_nome);
-  expect(host.textContent).toContain("Célula sem horário · Falta definir o horário");
+  expect(linhas()).toEqual(["Célula sem horárioSem horário", gap.celula_nome]);
+  expect(host.querySelector(".reports-coverage .count")?.textContent).toBe("· 2 células");
   expect(host.textContent).toContain("Ausência fictícia");
   expect(host.textContent).toContain("Conflito fictício");
   expect(host.querySelector(".reports-pending .pill")?.textContent).toBe("Pendente");
@@ -230,7 +233,7 @@ it("distingue a lacuna da semana dos demais estados e descarta a sessão anterio
     await render();
     await act(() => finish(Response.json(unknown)));
     expect(host.textContent).not.toContain(gap.celula_nome);
-    expect(host.textContent).toContain("Nenhuma célula sem reunião registrada na cobertura consultada.");
+    expect(host.textContent).toContain("Nenhuma célula sem reunião registrada.");
   } finally {
     mock.auth.token = "ficticio";
   }
@@ -250,7 +253,32 @@ it("mantém a lista do servidor publicado quando a cobertura semanal não existe
 
   expect(host.textContent).toContain("Alfa");
   expect(host.textContent).toContain("A lista de células sem reunião registrada ainda não está disponível.");
-  expect(host.textContent).not.toContain("Nenhuma célula sem reunião registrada na cobertura");
+  expect(host.textContent).not.toContain("Nenhuma célula sem reunião registrada");
   expect(host.querySelector('[role="alert"]')).toBeNull();
   expect(host.querySelector('button[aria-label*="Alfa"]')).not.toBeNull();
+});
+
+it.each([
+  [[], "Ainda não recebidos· 0 reuniõesNenhum relatório pendente.", "· 1 de 1 reunião"],
+  [["a"], "Ainda não recebidos· 1 reunião", "· 1 de 2 reuniões"],
+  [["a", "b"], "Ainda não recebidos· 2 reuniões", "· 1 de 3 reuniões"],
+])("conta as reuniões com o plural certo: %j", async (faltam, pendentes, recebidos) => {
+  mock.fetch.mockImplementation((_token, path: string) => Response.json(path.includes("weekly-coverage")
+    ? base
+    : page([{ ...row, id: "chegou", status: "recebido" }, ...faltam.map((id) => ({ ...row, id }))])));
+
+  await act(() => root.render(<RelatoriosScreen />));
+
+  expect(host.querySelector(".reports-pending")?.textContent?.trim().startsWith(pendentes)).toBe(true);
+  expect(host.querySelector(".reports-received .count")?.textContent).toBe(recebidos);
+});
+
+it("com relatório divergente, não diz que nada está pendente", async () => {
+  mock.fetch.mockImplementation((_token, path: string) => Response.json(path.includes("weekly-coverage")
+    ? { ...base, reunioes: [snapshot("enviado")] }
+    : page([row])));
+
+  await act(() => root.render(<RelatoriosScreen />));
+
+  expect(host.querySelector(".reports-pending")?.textContent).toContain("Nenhum relatório a exibir nesta lista.");
 });

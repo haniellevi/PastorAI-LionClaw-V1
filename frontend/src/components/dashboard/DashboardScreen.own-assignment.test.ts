@@ -244,8 +244,25 @@ it("preserva o rótulo de responsável desconhecido quando falta a identidade da
   expect(apiMock.fetchTeamLookup).not.toHaveBeenCalled();
 });
 
+const lead = () => container.querySelector(".dh-lead")?.textContent;
+const filaVazia = () => container.querySelector(".dh-workboard .ds-empty")?.textContent;
+const atalhoDosRelatorios = () => container.querySelector('.dh-hero-actions a[href="#minha-celula"]');
+const SEM_NADA = "Nenhuma ação da sua célula pendente agora.";
+
+function comRelatorios(data: unknown, status = 200) {
+  apiMock.authedFetch.mockImplementation((_token, path) => Promise.resolve(
+    path.startsWith("/dashboard/today-reports") ? Response.json(data, { status }) : Response.json({}, { status: 404 }),
+  ));
+}
+
+function comFilaVazia() {
+  apiMock.fetchWorkQueuePage.mockResolvedValue({ items: [], page: 1, pageSize: 25, total: 0 });
+  apiMock.fetchRemainingWorkQueuePages.mockResolvedValue({ items: [], total: 0 });
+}
+
 it.each([
-  ["celula", 2, "2 relatórios pendentes em Minha Célula"],
+  ["celula", 2, "2 relatórios pendentes"],
+  ["celula", 1, "1 relatório pendente"],
   ["celula", 0, undefined],
   ["celula", undefined, undefined],
   ["igreja", 2, undefined],
@@ -255,25 +272,74 @@ it.each([
 
   await renderScreen();
 
-  const link = container.querySelector('.dh-hero-actions a[href="#minha-celula"]');
-  expect(link?.textContent ?? undefined).toBe(label);
+  expect(atalhoDosRelatorios()?.textContent ?? undefined).toBe(label);
 });
 
+// O servidor separa "sem horário" de "pendente"; para o líder é a mesma tarefa: enviar o relatório.
 it.each([
-  [200, { pendentes: 2, atrasados: 1, sem_horario: 1 }, /2 relatórios pendentes.*1 em atraso.*sem horário/],
-  [200, { pendentes: 0, atrasados: 0, sem_horario: 1 }, /Horário de reunião a definir/],
-  [200, { pendentes: 0, atrasados: 0, sem_horario: 0 }, null],
-  [403, {}, null],
-] as const)("usa a leitura autorizada de Hoje (%s, %j)", async (status, data, label) => {
-  apiMock.authedFetch.mockImplementation((_token, path) => Promise.resolve(
-    path.startsWith("/dashboard/today-reports") ? Response.json(data, { status }) : Response.json({}, { status: 404 }),
-  ));
+  [{ pendentes: 2, atrasados: 1, sem_horario: 1 }, "3 relatórios pendentes", "3 relatórios da célula, 1 em atraso."],
+  [{ pendentes: 1, atrasados: 0, sem_horario: 0 }, "1 relatório pendente", "1 relatório da célula."],
+  [{ pendentes: 0, atrasados: 0, sem_horario: 1 }, "1 relatório pendente", "1 relatório da célula."],
+  [{ pendentes: 12, atrasados: 12, sem_horario: 3 }, "15 relatórios pendentes", "15 relatórios da célula, 12 em atraso."],
+] as const)("com relatório pendente e fila vazia, a tela inteira diz a mesma coisa: %j", async (data, botao, frase) => {
+  comFilaVazia();
+  comRelatorios(data);
+
+  await renderScreen();
+
+  expect(atalhoDosRelatorios()?.textContent).toBe(botao);
+  expect(lead()).toBe(`Cuidados que precisam de você: ${frase}`);
+  expect(filaVazia()).toBe("Nenhuma outra ação pendente.Os relatórios da célula são enviados em Minha Célula.");
+  expect(container.textContent).not.toContain(SEM_NADA);
+  expect(container.textContent).not.toContain("Fila zerada.");
+  // O número já está no botão: a linha do resumo não o repete com outra conta.
+  expect(container.querySelector(".dh-summary")?.textContent).not.toContain("Relatórios pendentes");
+});
+
+it("soma as pendências da fila e os relatórios na mesma frase", async () => {
+  comRelatorios({ pendentes: 2, atrasados: 1, sem_horario: 1 });
+
+  await renderScreen();
+
+  expect(lead()).toBe("Cuidados que precisam de você: 1 pendência e 3 relatórios da célula, 1 em atraso.");
+});
+
+it("sem relatório e sem fila, continua dizendo que não há nada pendente", async () => {
+  comFilaVazia();
+  comRelatorios({ pendentes: 0, atrasados: 0, sem_horario: 0 });
+
+  await renderScreen();
+
+  expect(atalhoDosRelatorios()).toBeNull();
+  expect(lead()).toBe(SEM_NADA);
+  expect(filaVazia()).toBe(`Fila zerada.${SEM_NADA}`);
+});
+
+it("não afirma que está tudo em dia antes de conferir os relatórios", async () => {
+  comFilaVazia();
+  let responder = (_: Response) => {};
+  const espera = new Promise<Response>((resolve) => { responder = resolve; });
+  apiMock.authedFetch.mockImplementation((_token, path) =>
+    path.startsWith("/dashboard/today-reports") ? espera : Promise.resolve(Response.json({}, { status: 404 })));
+
+  await renderScreen();
+  expect(container.textContent).not.toContain(SEM_NADA);
+  expect(filaVazia()).toBe("Fila zerada.");
+
+  responder(Response.json({ pendentes: 1, atrasados: 1, sem_horario: 0 }));
+  await flush();
+  expect(lead()).toBe("Cuidados que precisam de você: 1 relatório da célula, 1 em atraso.");
+});
+
+it("se a leitura dos relatórios falha, diz que não conferiu em vez de dizer que não há nada", async () => {
+  comFilaVazia();
+  comRelatorios({}, 403);
   const overview = await apiMock.fetchOverview();
   apiMock.fetchOverview.mockResolvedValue({ ...overview, scope: "celula", relatoriosPendentes: 9 });
 
   await renderScreen();
 
-  const link = container.querySelector(".dh-hero-actions a[href=\"#minha-celula\"]");
-  if (label) expect(link?.textContent).toMatch(label);
-  else expect(link).toBeNull();
+  expect(atalhoDosRelatorios()).toBeNull();
+  expect(lead()).toBe("Não foi possível conferir os relatórios da célula agora.");
+  expect(filaVazia()).toBe("Fila zerada.");
 });

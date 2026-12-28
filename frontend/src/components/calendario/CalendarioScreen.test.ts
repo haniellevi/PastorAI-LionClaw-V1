@@ -604,3 +604,86 @@ describe("CalendarioScreen — grade mensal mobile: seletor de dia + lista (VIS-
     );
   });
 });
+
+/**
+ * O servidor confere o aviso guardado antes de fazer a pergunta do lembrete. Adiar o
+ * evento volta 409 com a pergunta; adiantar para antes do aviso volta 422. Quem mexe na
+ * Agenda precisa ver a mesma pergunta nos dois casos, nunca o nome interno do campo.
+ */
+describe("CalendarioScreen — mudar o dia de um evento com lembrete", () => {
+  const evento = {
+    id: "ev-lembrete", titulo: "Evento com lembrete", data: "", hora: "19:00", descricao: null,
+    googleEventId: null, sincronizado: false, status: "confirmado", origem: "manual",
+    antecedenciaHoras: 24, publicoAlvo: ["pastores"], notificarEm: "",
+  };
+  const ADIANTAR = { status: 422, detail: "notificarEm deve ser até o início do evento" };
+  const ADIAR = { status: 409, detail: { code: "reminder_choice_required", message: "Escolha a antecedência." } };
+  let enviados: Record<string, unknown>[];
+  let recusa: { status: number; detail: unknown };
+
+  beforeEach(() => {
+    enviados = [];
+    const hoje = new Date();
+    const iso = `${hoje.getFullYear()}-${String(hoje.getMonth() + 1).padStart(2, "0")}-${String(hoje.getDate()).padStart(2, "0")}`;
+    const item = { ...evento, data: iso, notificarEm: `${iso}T17:00:00-03:00` };
+    apiMock.fetchEvents.mockResolvedValue({ items: [item], page: 1, pageSize: 200, total: 1 });
+    vi.stubGlobal("fetch", vi.fn(async (_url: string, init?: RequestInit) => {
+      if (init?.method !== "PUT") return Response.json({}, { status: 404 });
+      const corpo = JSON.parse(String(init.body)) as Record<string, unknown>;
+      enviados.push(corpo);
+      return "antecedenciaHoras" in corpo
+        ? Response.json({ ...item, ...corpo })
+        : Response.json({ detail: recusa.detail }, { status: recusa.status });
+    }));
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  const janela = () => container.querySelector<HTMLElement>('[role="dialog"]');
+  const botao = (nome: string) => [...janela()!.querySelectorAll("button")].find((b) => b.textContent === nome)!;
+  const pergunta = () => [...janela()!.querySelectorAll("label")].find((l) => l.textContent === "Lembrete após reagendar");
+  const preencher = (campo: HTMLInputElement | HTMLSelectElement, valor: string) => act(() => {
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(campo), "value")!.set!.call(campo, valor);
+    campo.dispatchEvent(new Event(campo instanceof HTMLSelectElement ? "change" : "input", { bubbles: true }));
+  });
+  const salvar = () => act(async () => {
+    janela()!.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+  });
+  async function mudarHora(hora: string) {
+    await act(async () => root.render(h(CalendarioScreen, {})));
+    act(() => container.querySelector<HTMLElement>(".cal-ev")!.click());
+    act(() => botao("Editar").click());
+    preencher(janela()!.querySelector<HTMLInputElement>('input[type="time"]')!, hora);
+    await salvar();
+  }
+
+  it.each([
+    ["adiantar", "08:00", ADIANTAR, "2", 2],
+    ["adiantar", "08:00", ADIANTAR, "none", null],
+    ["adiar", "21:00", ADIAR, "24", 24],
+    ["adiar", "21:00", ADIAR, "none", null],
+  ] as const)("%s para %s: pergunta pelo lembrete e salva a escolha", async (_nome, hora, resposta, opcao, gravado) => {
+    recusa = resposta;
+    await mudarHora(hora);
+
+    expect(janela()!.textContent).toContain("Para reagendar, confirme a antecedência, escolha outra ou retire o lembrete.");
+    expect(janela()!.textContent).not.toContain("notificarEm");
+    expect(botao("Salvar alterações").disabled).toBe(true);
+    expect(enviados).toHaveLength(1);
+
+    preencher(document.getElementById(pergunta()!.htmlFor) as HTMLSelectElement, opcao);
+    await salvar();
+
+    expect(enviados).toHaveLength(2);
+    expect(enviados[1]).toMatchObject({ hora, antecedenciaHoras: gravado });
+    expect(janela()).toBeNull();
+    expect(container.textContent).toContain('Evento "Evento com lembrete" atualizado.');
+  });
+
+  it("outro motivo de recusa continua com a mensagem dele, sem pergunta", async () => {
+    recusa = { status: 422, detail: "Data ou aviso fora do intervalo suportado" };
+    await mudarHora("08:00");
+
+    expect(janela()!.querySelector('[role="alert"]')?.textContent).toBe("Data ou aviso fora do intervalo suportado");
+    expect(pergunta()).toBeUndefined();
+  });
+});

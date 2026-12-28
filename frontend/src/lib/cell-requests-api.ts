@@ -117,13 +117,21 @@ function inPlainWords(detail: string): string {
   if (detail.includes("em ajuste_solicitado")) {
     return "Esta solicitação não está mais devolvida para ajuste. Feche e veja a situação dela na lista.";
   }
-  const text = detail.replace(/^[a-z]+(_[a-z]+)+: /, "").replace(/ \(segregação [\d.]+\)$/, "");
+  const text = detail.replace(/^[a-z]+((_[a-z]+)+|([A-Z][a-z]+)+): /, "").replace(/ \(segregação [\d.]+\)$/, "");
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
 async function detailOrFallback(res: Response, fallback: string): Promise<string> {
   const detail = await readDetail(res);
   return detail ? inPlainWords(detail) : fallback;
+}
+
+/**
+ * Versão do pedido que está na tela de quem decide, com o texto que o servidor mandou
+ * (uma data do navegador perderia os microssegundos). Se o pedido mudou, ele responde 409.
+ */
+function onScreenVersion(updatedAt?: string | null): { expected_updated_at?: string } {
+  return updatedAt ? { expected_updated_at: updatedAt } : {};
 }
 
 /**
@@ -233,10 +241,11 @@ export async function approveRequest(
   requestId: string,
   idempotencyKey?: string,
   nomeacao?: { confirmar_execucao: boolean; versao_proposta: number },
+  updatedAt?: string | null,
 ): Promise<CellRequest> {
   const res = await authedFetch(token, `/cell-requests/${requestId}/approve`, {
     method: "POST",
-    body: JSON.stringify({ idempotency_key: idempotencyKey ?? null, ...nomeacao }),
+    body: JSON.stringify({ idempotency_key: idempotencyKey ?? null, ...nomeacao, ...onScreenVersion(updatedAt) }),
   });
   if (!res.ok) {
     throw new ApiError(res.status, await detailOrFallback(res, "Não foi possível aprovar a solicitação."));
@@ -249,10 +258,11 @@ export async function rejectRequest(
   token: string,
   requestId: string,
   observacaoCentral: string,
+  updatedAt?: string | null,
 ): Promise<CellRequest> {
   const res = await authedFetch(token, `/cell-requests/${requestId}/reject`, {
     method: "POST",
-    body: JSON.stringify({ observacao_central: observacaoCentral }),
+    body: JSON.stringify({ observacao_central: observacaoCentral, ...onScreenVersion(updatedAt) }),
   });
   if (!res.ok) {
     throw new ApiError(res.status, await detailOrFallback(res, "Não foi possível rejeitar a solicitação."));
@@ -265,13 +275,14 @@ export async function requestAdjustment(
   token: string,
   requestId: string,
   observacaoCentral: string,
+  updatedAt?: string | null,
 ): Promise<CellRequest> {
   const res = await authedFetch(
     token,
     `/cell-requests/${requestId}/request-adjustment`,
     {
       method: "POST",
-      body: JSON.stringify({ observacao_central: observacaoCentral }),
+      body: JSON.stringify({ observacao_central: observacaoCentral, ...onScreenVersion(updatedAt) }),
     },
   );
   if (!res.ok) {

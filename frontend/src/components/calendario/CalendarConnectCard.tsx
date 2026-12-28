@@ -571,8 +571,8 @@ export function CalendarConnectCard({ onImported }: CalendarConnectCardProps) {
   if (unavailable) {
     return (
       <div className="card card-pad">
-        <div className="panel-title">Conexão com o Google Agenda</div>
-        <p role="status">A importação do Google Agenda está indisponível.</p>
+        <div className="panel-title"><Icon name="calendar" /> <span style={{ flex: "1 1 0%", minWidth: 0 }}>Conexão com o Google Agenda</span></div>
+        <p className="sub" role="status" style={{ color: "var(--muted)", margin: "var(--s2) 0" }}>Por enquanto, a importação do Google Agenda está indisponível. A Agenda do painel continua funcionando.</p>
       </div>
     );
   }

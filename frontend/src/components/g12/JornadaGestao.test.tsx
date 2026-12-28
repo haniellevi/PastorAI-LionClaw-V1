@@ -80,6 +80,9 @@ it.each([
     select.dispatchEvent(new Event("change", { bubbles: true }));
   });
   const salvar = () => act(async () => {
+    const etapa = el.querySelectorAll("select")[1]!;
+    etapa.value = "discipular";
+    etapa.dispatchEvent(new Event("change", { bubbles: true }));
     [...el.querySelectorAll("button")].find(button => button.textContent === "Salvar etapa")!.click();
   });
   try {
@@ -130,4 +133,60 @@ it("troca leitura ampla por restrita sem reter árvore ou aceitar resposta atras
   } finally {
     await act(async () => root.unmount());
   }
+});
+
+it("carrega etapa da pessoa e informa busca vazia de líder", async () => {
+  mocks.token = "sessao-a";
+  mocks.user = { appUserId: "conta-a", churchId: "igreja-a", roles: ["pastor"] };
+  mocks.arvore.mockResolvedValue([]);
+  mocks.buscar.mockReset().mockResolvedValueOnce([{ id: "a", nome: "Pessoa", etapa: "enviar", lider_id: null }])
+    .mockResolvedValueOnce([{ id: "a", nome: "Pessoa", etapa: "enviar", lider_id: null }]);
+  const el = document.createElement("div");
+  const root = createRoot(el);
+  try {
+    await act(async () => root.render(<G12Screen />));
+    await act(async () => el.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
+    const pessoa = el.querySelector("select")!;
+    await act(async () => { pessoa.value = "a"; pessoa.dispatchEvent(new Event("change", { bubbles: true })); });
+    const etapa = el.querySelectorAll("select")[1]!;
+    const salvar = [...el.querySelectorAll("button")].find(b => b.textContent === "Salvar etapa")!;
+    expect(etapa.value).toBe("enviar");
+    expect(pessoa.textContent).toContain("Pessoa · Enviar");
+    expect(salvar.disabled).toBe(true);
+    await act(async () => { etapa.value = "discipular"; etapa.dispatchEvent(new Event("change", { bubbles: true })); });
+    expect(salvar.disabled).toBe(false);
+    await act(async () => el.querySelectorAll("form")[1]!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
+    expect(el.querySelector('[role="status"]')?.textContent).toContain("Nenhum líder disponível nesta busca");
+  } finally { await act(async () => root.unmount()); }
+});
+
+it("recusa e confirma etapa junto à ação, limpando o aviso ao trocar de pessoa", async () => {
+  mocks.token = "sessao-a";
+  mocks.user = { appUserId: "conta-a", churchId: "igreja-a", roles: ["pastor"] };
+  mocks.arvore.mockResolvedValue([]);
+  mocks.buscar.mockReset().mockResolvedValue([
+    { id: "a", nome: "Pessoa A", etapa: "discipular", lider_id: null },
+    { id: "b", nome: "Pessoa B", etapa: "enviar", lider_id: null },
+  ]);
+  mocks.mover.mockReset().mockRejectedValueOnce(new Error("Recusa fictícia")).mockResolvedValueOnce({ etapa: "enviar" });
+  const el = document.createElement("div");
+  const root = createRoot(el);
+  const escolher = async (select: HTMLSelectElement, value: string) => act(async () => {
+    select.value = value;
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  try {
+    await act(async () => root.render(<G12Screen />));
+    await act(async () => el.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
+    await escolher(el.querySelector("select")!, "a");
+    await escolher(el.querySelectorAll("select")[1]!, "enviar");
+    const botao = [...el.querySelectorAll("button")].find(b => b.textContent === "Salvar etapa")!;
+    await act(async () => botao.click());
+    expect(botao.parentElement?.querySelector('[role="alert"]')?.textContent).toBe("Recusa fictícia");
+    await act(async () => botao.click());
+    expect(botao.parentElement?.querySelector('[role="status"]')?.textContent).toBe("Etapa atualizada.");
+    expect(botao.disabled).toBe(true);
+    await escolher(el.querySelector("select")!, "b");
+    expect(el.textContent).not.toContain("Etapa atualizada.");
+  } finally { await act(async () => root.unmount()); }
 });

@@ -14,6 +14,7 @@ vi.mock("@/lib/cells-api", () => ({
   listReunioes: async () => [],
   fetchCellDetail: async () => ({ nome: "Célula sintética", diaReuniao: null, horario: null, coberturaEspiritual: null }),
 }));
+vi.mock("@/lib/today-reports-api", () => ({ fetchPendingReportMeetingIds: async () => new Set() }));
 vi.mock("../enviar/NomeacaoForm", () => ({ NomeacaoForm: () => <p>Formulário de nomeação</p> }));
 vi.mock("./MyRequestsList", () => ({ MyRequestsList: () => <p>Lista dos meus pedidos</p> }));
 

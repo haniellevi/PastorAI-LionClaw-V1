@@ -6746,9 +6746,16 @@ table.data-table {
   gap: var(--s4);
   align-items: start;
 }
+/* Aviso e botões da decisão: ao rolar até eles, param acima da barra de baixo do celular. */
+.req-decide {
+  scroll-margin-bottom: var(--s4);
+}
 @media (max-width: 860px) {
   .central-md {
     grid-template-columns: 1fr;
+  }
+  .req-decide {
+    scroll-margin-bottom: calc(56px + var(--s4) + env(safe-area-inset-bottom));
   }
 }
 
@@ -7738,7 +7745,8 @@ table.data-table {
 .dh-hero {
   position: relative;
   display: grid;
-  grid-template-columns: 44px minmax(0, 1fr) auto;
+  /* A saudação guarda o seu lugar: com três botões, são eles que descem de linha. */
+  grid-template-columns: 44px minmax(260px, 1fr) auto;
   align-items: center;
   gap: var(--s4);
   min-height: 104px;

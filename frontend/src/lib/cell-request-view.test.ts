@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { CellRequest } from "./cell-requests-api";
-import { citedPeople, proposalRows, requestTypeLabel } from "./cell-request-view";
+import { citedPeople, proposalRows, refusalText, requestTypeLabel } from "./cell-request-view";
 
 const PAULA = "33333333-0000-4000-8000-000000000003";
 const MARTA = "33333333-0000-4000-8000-000000000004";
@@ -178,4 +178,83 @@ it("tipo que o painel não conhece vira palavra comum, não código", () => {
   expect(requestTypeLabel("alterar_anfitriao")).toBe("Alterar anfitrião");
   expect(requestTypeLabel("abrir_celula")).toBe("Abertura de célula");
   expect(requestTypeLabel("tipo_futuro")).toBe("Solicitação");
+});
+
+describe("refusalText — por que a decisão não passou e o que fazer", () => {
+  const PEDIR_AJUSTE = "Toque em Pedir ajuste para o líder escolher outra pessoa.";
+  const REJEITAR = "Rejeite este pedido.";
+
+  it.each([
+    [
+      "A célula de destino está inativa",
+      "A célula de destino está desativada. Rejeite este pedido. Se a mudança ainda valer, transfira a pessoa em Gerenciar células.",
+    ],
+    [
+      "A membresia atual não corresponde mais à célula de origem",
+      "A pessoa não está mais na célula de origem deste pedido. Rejeite este pedido.",
+    ],
+    [
+      "A liderança exige exatamente um acesso ativo da pessoa nesta igreja",
+      "Quem vai liderar precisa ter um acesso ativo ao painel, e só um. O administrador confere em Membros da Igreja. Depois, aprove de novo.",
+    ],
+    ["Outra alteração estava em andamento. Tente de novo.", "Outra alteração estava em andamento. Tente de novo."],
+    // Motivo que o painel ainda não conhece: aparece como o servidor escreveu.
+    ["Célula sem líder não pode receber membros.", "Célula sem líder não pode receber membros."],
+  ])("não depende do tipo do pedido: %s", (doServidor, naTela) => {
+    expect(refusalText("multiplicacao", doServidor)).toBe(naTela);
+    expect(refusalText("transferir_membro", doServidor)).toBe(naTela);
+  });
+
+  it("célula de origem mudou: só promete pedido novo do líder quando ele pode fazer um", () => {
+    const doServidor = "A liderança ou a célula de origem mudou desde a solicitação";
+    const mudou = "A célula trocou de líder ou foi desativada depois deste pedido.";
+    for (const tipo of ["multiplicacao", "alterar_horario"])
+      expect(refusalText(tipo, doServidor)).toBe(`${mudou} Rejeite para liberar um pedido novo do líder atual.`);
+    for (const tipo of ["transferir_membro", "remover_membro"])
+      expect(refusalText(tipo, doServidor)).toBe(`${mudou} ${REJEITAR}`);
+  });
+
+  it.each([
+    [
+      "Pessoa arquivada não pode receber novos vínculos ministeriais.",
+      "Uma pessoa deste pedido está com a ficha arquivada.",
+    ],
+    [
+      "Pessoa que lidera uma célula ativa não pode ser adicionada como membro.",
+      "Uma pessoa deste pedido já lidera uma célula e não pode entrar em outra como membro.",
+    ],
+    ["Pastor não pode ser membro de célula.", "Pastor não pode ser membro de célula."],
+    [
+      "O líder da célula não pode ser membro da própria célula.",
+      "O líder da célula não pode ser membro da própria célula.",
+    ],
+    [
+      "O número conectado ao WhatsApp da igreja não pode participar de célula.",
+      "O número conectado ao WhatsApp da igreja não pode participar de célula.",
+    ],
+    ["Pessoa já lidera uma célula ativa", "Quem vai liderar a célula nova já lidera outra."],
+    ["Pessoa arquivada não pode liderar célula", "Quem vai liderar a célula nova está com a ficha arquivada."],
+  ])("diz a saída conforme o tipo do pedido: %s", (doServidor, naTela) => {
+    const comFormulario = [
+      "multiplicacao",
+      "alterar_dia",
+      "alterar_horario",
+      "alterar_endereco",
+      "alterar_anfitriao",
+      "alterar_auxiliar",
+    ];
+    for (const tipo of comFormulario) expect(refusalText(tipo, doServidor)).toBe(`${naTela} ${PEDIR_AJUSTE}`);
+    for (const tipo of ["transferir_membro", "remover_membro"]) {
+      expect(refusalText(tipo, doServidor)).toBe(`${naTela} ${REJEITAR}`);
+    }
+  });
+
+  it.each(["<b>Detalhe interno simulado</b>", "Valor inválido em membros_transferidos_ids", '{"code": 7}'])(
+    "texto escrito para o sistema não chega à tela: %s",
+    (doServidor) => {
+      expect(refusalText("multiplicacao", doServidor)).toBe(
+        "A decisão não foi aceita, e nada mudou. Se acontecer de novo, fale com o suporte.",
+      );
+    },
+  );
 });
