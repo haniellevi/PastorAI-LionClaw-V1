@@ -17,7 +17,7 @@ for (const scenario of [
   { current: 24, option: "none", expected: null },
   { current: 1, option: undefined, expected: undefined },
 ]) {
-  test(`reagendamento com janela ${scenario.current} e decisão ${scenario.option ?? "cancelar"}`, async ({ page }) => {
+  test(`reagendamento com janela ${scenario.current} e decisão ${scenario.option ?? "cancelar"}`, async ({ page }, testInfo) => {
     const today = new Intl.DateTimeFormat("sv-SE", { timeZone: "America/Sao_Paulo" }).format(new Date());
     const event: EventItem = {
       id: "agenda-268", titulo: "Evento sintético", data: today, hora: "19:00",
@@ -80,6 +80,13 @@ for (const scenario of [
     detail = { code: "reminder_choice_required" };
     await save.click();
     await expect(choice).toBeVisible();
+    if (scenario.current === 24 && scenario.option === "2") {
+      for (const width of [390, 1280]) {
+        await page.setViewportSize({ width, height: 900 });
+        await choice.scrollIntoViewIfNeeded();
+        await page.screenshot({ path: testInfo.outputPath(`agenda-${width}.png`) });
+      }
+    }
     await expect(save).toBeDisabled();
     const catalog = ["2", "24", "72", "168"];
     const extra = [0, 1, 8760].includes(scenario.current) ? [String(scenario.current)] : [];

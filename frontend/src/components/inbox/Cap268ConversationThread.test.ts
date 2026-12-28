@@ -96,6 +96,7 @@ it.each([
     manualReplyAvailable: available,
   });
   expect(container.querySelector<HTMLInputElement>('input[aria-label="Resposta ao contato"]')?.disabled).toBe(disabled);
+  if (available === false && holder === "me") expect(container.querySelector<HTMLInputElement>('input[aria-label="Resposta ao contato"]')?.placeholder).toBe("Envio fechado");
   expect(container.textContent?.includes("O envio pelo painel está fechado.")).toBe(
     holder === "me" && available !== true,
   );

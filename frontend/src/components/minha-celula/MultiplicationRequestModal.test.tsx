@@ -116,7 +116,7 @@ describe("MultiplicationRequestModal — campos completos aceitos pelo servidor"
     });
   });
 
-  it("bloqueia horário fora do formato HH:MM antes de enviar", async () => {
+  it("sem o que é obrigatório, o erro sai junto de Enviar e o rascunho continua", async () => {
     await act(async () => {
       root.render(
         <MultiplicationRequestModal
@@ -130,13 +130,19 @@ describe("MultiplicationRequestModal — campos completos aceitos pelo servidor"
       );
     });
 
-    await preencher("Nome da nova célula", "Célula Esperança");
-    await preencher("Novo líder", "marta");
-    await preencher("Horário (opcional)", "25:99");
+    await preencher("Endereço (opcional)", "Rua das Acácias, 120, Centro");
     await clicar("Enviar solicitação");
 
+    expect(container.querySelector('[role="alert"]')!.textContent).toBe("Informe o nome da nova célula.");
+    // O botão fica no fim de uma janela comprida: o aviso no alto não seria visto.
+    expect(container.querySelector(".modal-foot")!.previousElementSibling!.textContent).toBe("Informe o nome da nova célula.");
     expect(mocks.create).not.toHaveBeenCalled();
-    expect(container.textContent).toContain("Use o formato 24h HH:MM");
+    expect(campo("Endereço (opcional)")!.value).toBe("Rua das Acácias, 120, Centro");
+
+    await preencher("Nome da nova célula", "Célula Esperança");
+    await preencher("Novo líder", "marta");
+    await clicar("Enviar solicitação");
+    expect(mocks.create).toHaveBeenCalledOnce();
   });
 
   it("no reenvio, pré-preenche e permite alterar ou limpar os seis campos opcionais, inclusive anfitrião de fora", async () => {
@@ -208,5 +214,36 @@ describe("MultiplicationRequestModal — campos completos aceitos pelo servidor"
       data_prevista: "2027-04-01",
       descendencia: "G12 Norte",
     });
+  });
+
+  it.each([
+    ["pedido novo", undefined, "Nome da nova célula"],
+    ["devolvido sem observação", null, "Nome da nova célula"],
+    ["devolvido com observação", "Ajuste o endereço e a data.", null],
+  ])("%s: por onde a janela começa", async (_caso, observacao_central, rotulo) => {
+    const request =
+      observacao_central === undefined
+        ? undefined
+        : ({ id: "req-mult-1", tipo: "multiplicacao", payload_proposto: {}, observacao_central } as unknown as CellRequest);
+    await act(async () => {
+      root.render(
+        <MultiplicationRequestModal
+          token="tok"
+          cellId="celula-origem"
+          members={members}
+          request={request}
+          onClose={mocks.close}
+          onToast={mocks.toast}
+          onCreated={mocks.created}
+        />,
+      );
+    });
+
+    // Com observação, o foco no Nome rolaria a janela e esconderia o que a Central escreveu.
+    if (rotulo) expect(document.activeElement).toBe(campo(rotulo));
+    else {
+      expect(document.activeElement?.closest('[role="dialog"]')).not.toBeNull();
+      expect(document.activeElement?.closest("form")).toBeNull();
+    }
   });
 });

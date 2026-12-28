@@ -33,6 +33,7 @@ import {
   type Reuniao,
 } from "@/lib/cells-api";
 import { listMaterials, type Material } from "@/lib/cell-materials-api";
+import { fetchPendingReportMeetingIds } from "@/lib/today-reports-api";
 import type { LeaderMeetingOut } from "@/lib/cell-meetings-api";
 
 import { PlanMeetingModal } from "./PlanMeetingModal";
@@ -134,15 +135,21 @@ export function MinhaCelulaLider() {
 
         // Detalhe (dia/horário/cobertura) é opcional para o hero: se a leitura
         // falhar, o painel segue com nome + contadores (não quebra a tela).
-        const [membersRes, reunioesRes] = await Promise.all([
+        const [membersRes, reunioesRes, pendentes] = await Promise.all([
           getCellMembers(token, resolved.id),
           listReunioes(token, resolved.id),
+          fetchPendingReportMeetingIds(token).catch((err: unknown) => {
+            if (err instanceof SessionExpiredError) throw err;
+            return new Set<string>();
+          }),
         ]);
         setMembers(membersRes.members);
         setReunioes(reunioesRes);
         setCellCtx({nome: resolved.nome ?? "Sua célula",diaReuniao:null,horario:null,coberturaEspiritual:null});
         void fetchCellDetail(token, resolved.id).then(detail => setCellCtx({nome: detail.nome,diaReuniao:detail.diaReuniao,horario:detail.horario,coberturaEspiritual:detail.coberturaEspiritual})).catch(handleSessionError);
-        setSelectedReuniaoId((prev) => prev || reunioesRes[0]?.id || "");
+        // A lista vem da mais nova para a mais antiga: a primeira pode ainda nem ter acontecido.
+        const deveRelatorio = reunioesRes.find((reuniao) => pendentes.has(reuniao.id));
+        setSelectedReuniaoId((prev) => prev || (deveRelatorio ?? reunioesRes[0])?.id || "");
 
         setLoaded(true);
       } catch (err) {

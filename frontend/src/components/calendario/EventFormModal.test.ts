@@ -203,7 +203,7 @@ describe("EventFormModal — o que o servidor ainda não faz", () => {
       container.querySelector("#" + el?.getAttribute("aria-describedby"))?.textContent;
 
     expect(ajuda(janela)).toBe(
-      "A antecedência é relativa ao início do evento. Esta tela não dispara lembretes.",
+      "A antecedência conta a partir do início do evento. A escolha fica salva; salvar o evento não envia o lembrete.",
     );
     expect(ajuda(grupo)).toBe("Vale para o lembrete acima, que ainda não é enviado.");
     expect(grupo?.querySelectorAll('input[type="checkbox"]')).toHaveLength(4);

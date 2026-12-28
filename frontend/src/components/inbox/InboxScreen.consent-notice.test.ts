@@ -176,6 +176,23 @@ describe("InboxScreen — CAP-13 envioBloqueado e recusa 409", () => {
   });
 
   it.each([
+    ["aberto", { respostaManualDisponivel: true }, "Selecione uma pessoa. Assuma o atendimento para responder."],
+    ["fechado", { respostaManualDisponivel: false }, "Selecione uma pessoa. A resposta sai pelo celular da igreja."],
+    ["ainda sem resposta", null, "Selecione uma pessoa. A resposta sai pelo celular da igreja."],
+  ])("a frase do topo segue o envio pelo painel: %s", async (_caso, status, texto) => {
+    apiMock.fetchConversations.mockResolvedValue({ items: [], page: 1, pageSize: 100, total: 0 });
+    if (status) apiMock.fetchInboxAgentStatus.mockResolvedValue({ configured: true, ativo: true, pausedByChurch: false, ...status });
+    else apiMock.fetchInboxAgentStatus.mockReturnValue(new Promise(() => {}));
+
+    await act(async () => {
+      root.render(h(InboxScreen));
+    });
+    await flush();
+
+    expect(container.querySelector(".ib-head .titles p")?.textContent).toBe(texto);
+  });
+
+  it.each([
     "Consentimento para envio não confirmado.",
     "Este contato pediu para não receber mensagens. Envio bloqueado.",
   ])("409 no envio de texto (%s) preserva rascunho, não atualiza snippet e mostra toast claro", async (detail) => {

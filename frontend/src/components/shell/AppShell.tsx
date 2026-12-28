@@ -10,6 +10,7 @@ import { useCallback, useEffect, useState } from "react";
 import { MountedDataRequests } from "@/components/pedidos-dados/MountedDataRequests";
 import { useAuth } from "@/lib/auth-context";
 import { clearAuthedResponseCache } from "@/lib/dashboard-api";
+import { isHidden } from "@/lib/hidden-features";
 import { SCREEN_META } from "@/lib/navigation";
 import { ADMIN_ONLY, canSee } from "@/lib/permissions";
 import { usePermissions } from "@/lib/permissions-context";
@@ -183,8 +184,8 @@ export function AppShell() {
           menuOpen={mobileOpen}
           onMenuToggle={() => setMobileOpen((v) => !v)}
         />
-        {token && <PanelHelp key={JSON.stringify([user.appUserId, user.churchId, user.roles, token])} token={token} churchId={user.churchId} />}
-        {token && isAdmin(user.roles) && (
+        {token && !isHidden("ajudaPainel") && <PanelHelp key={JSON.stringify([user.appUserId, user.churchId, user.roles, token])} token={token} churchId={user.churchId} />}
+        {token && isAdmin(user.roles) && !isHidden("usoIaIgreja") && (
           <ChurchAiUsage key={JSON.stringify([user.appUserId, user.churchId, user.roles, token])} token={token} churchId={user.churchId} />
         )}
         <JourneyStepper />

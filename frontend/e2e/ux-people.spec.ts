@@ -460,7 +460,9 @@ test("Cadastro da igreja e aceite da fonovisita mantêm o conteúdo dentro da te
   }
 });
 
-test("Reativar distingue a ficha reativada em outra sessão de um telefone em uso", async ({ page, browser }) => {
+for (const width of [390, 1280]) {
+test(`Reativar distingue a ficha reativada em outra sessão de um telefone em uso em ${width}px`, async ({ page, browser }, testInfo) => {
+  await page.setViewportSize({ width, height: 900 });
   const secondContext = await browser.newContext({ baseURL: APP_URL });
   const secondPage = await secondContext.newPage();
   const archived = { ...person(99), nome: "Pessoa Arquivada Laboratório", arquivada: true };
@@ -500,10 +502,13 @@ test("Reativar distingue a ficha reativada em outra sessão de um telefone em us
     await expect(secondDialog).toBeHidden();
     await firstDialog.getByRole("button", { name: "Reativar", exact: true }).click();
     await expect(firstDialog).toBeHidden();
-    await expect(page.getByText("Pessoa Arquivada Laboratório já estava ativa.")).toBeVisible();
+    await expect(page.getByText("O cadastro de Pessoa Arquivada Laboratório já estava ativo.")).toBeVisible();
+    await page.screenshot({ path: testInfo.outputPath(`contatos-${width}.png`) });
     await expect(page.getByRole("button", { name: "Reativar", exact: true })).toHaveCount(0);
     expect(posts).toBe(3);
   } finally {
     await secondContext.close();
   }
 });
+
+}

@@ -19,6 +19,7 @@ import "@/components/config/administration-ux-v2.css";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { StatusPill, type PillTone } from "@/components/dashboard/StatusPill";
+import { DsToast, DsToastRegion } from "@/components/ds/Toast";
 import { Dialog as DsDialog } from "@/components/ds/Dialog";
 import { DataTable, type Column } from "@/components/ui/DataTable";
 import { SessionExpiredError } from "@/lib/api";
@@ -117,18 +118,7 @@ export function EquipeScreen() {
   const [busyId, setBusyId] = useState<string | null>(null);
 
   const [toast, setToast] = useState<Toast | null>(null);
-  const toastTimer = useRef<number | null>(null);
-  const flashToast = useCallback((t: Toast) => {
-    setToast(t);
-    if (toastTimer.current) window.clearTimeout(toastTimer.current);
-    toastTimer.current = window.setTimeout(() => setToast(null), 3600);
-  }, []);
-  useEffect(
-    () => () => {
-      if (toastTimer.current) window.clearTimeout(toastTimer.current);
-    },
-    [],
-  );
+  const flashToast = useCallback((t: Toast) => setToast(t), []);
 
   const handleSessionError = useCallback(
     (err: unknown): boolean => {
@@ -237,7 +227,7 @@ export function EquipeScreen() {
           ? { kind: "ok", text: `Convite enviado para ${dest}.` }
           : {
               kind: "err",
-              text: "Acesso criado, mas o envio do e-mail não foi confirmado. Por enquanto, o envio é restrito a endereços liberados. Confira se a pessoa recebeu o convite e, se precisar, reenvie por aqui.",
+              text: "Acesso criado, mas o e-mail do convite pode não ter saído. Se não chegar, toque em \"Reenviar convite\".",
             },
       );
       resetInvite();
@@ -332,7 +322,7 @@ export function EquipeScreen() {
             ? { kind: "ok", text: `Convite reenviado para ${m.email}.` }
             : {
                 kind: "err",
-                text: "O acesso continua criado, mas o envio do e-mail não foi confirmado. Por enquanto, o envio é restrito a endereços liberados. Confira se a pessoa recebeu o convite e, se precisar, reenvie por aqui.",
+                text: "O e-mail do convite pode não ter saído de novo. Se continuar sem chegar, fale com o suporte.",
               },
         );
       } catch (err) {
@@ -798,12 +788,10 @@ export function EquipeScreen() {
         </DsDialog>
       ) : null}
 
-      {toast ? (
-        <div className={`toast ${toast.kind}`} role="status">
-          <Icon name={toast.kind === "ok" ? "check" : "alert"} />
-          <span>{toast.text}</span>
-        </div>
-      ) : null}
+      <DsToastRegion>
+        {toast?.kind === "ok" ? <DsToast kind="ok" text={toast.text} duration={3600} onDismiss={() => setToast(null)} />
+          : toast ? <DsToast kind="err" text={toast.text} onDismiss={() => setToast(null)} /> : null}
+      </DsToastRegion>
     </div>
   );
 }

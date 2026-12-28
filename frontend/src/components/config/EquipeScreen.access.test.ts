@@ -417,8 +417,8 @@ it("convite com envio inconclusivo confirma acesso e orienta conferir o recebime
     await Promise.resolve();
   });
   await flushEffects();
-  const status = container.querySelector('.toast[role="status"]')?.textContent ?? "";
-  expect(status).toBe("Acesso criado, mas o envio do e-mail não foi confirmado. Por enquanto, o envio é restrito a endereços liberados. Confira se a pessoa recebeu o convite e, se precisar, reenvie por aqui.");
+  const status = container.querySelector('.ds-toast[role="alert"]')?.textContent ?? "";
+  expect(status).toBe("Acesso criado, mas o e-mail do convite pode não ter saído. Se não chegar, toque em \"Reenviar convite\".");
   expect(status).not.toMatch(/configurad|servidor|—/i);
 });
 
@@ -434,7 +434,7 @@ it("reenvio inconclusivo informa que o acesso continua criado e orienta conferir
     await Promise.resolve();
   });
   await flushEffects();
-  const status = container.querySelector('.toast[role="status"]')?.textContent ?? "";
-  expect(status).toBe("O acesso continua criado, mas o envio do e-mail não foi confirmado. Por enquanto, o envio é restrito a endereços liberados. Confira se a pessoa recebeu o convite e, se precisar, reenvie por aqui.");
+  const status = container.querySelector('.ds-toast[role="alert"]')?.textContent ?? "";
+  expect(status).toBe("O e-mail do convite pode não ter saído de novo. Se continuar sem chegar, fale com o suporte.");
   expect(status).not.toMatch(/configura|servidor|—/i);
 });

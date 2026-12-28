@@ -93,3 +93,59 @@ export function citedPeople(request: CellRequest): string[] {
     .filter(([id]) => id !== request.payload_proposto?.celula_destino_id)
     .map(([, name]) => name);
 }
+
+/** Pedidos que o líder não refaz (`hasForm`, em MyRequestsList): devolver para ajuste não resolve. */
+const NOT_ADJUSTABLE = new Set(["transferir_membro", "remover_membro"]);
+
+const ORIGIN_CHANGED = "A liderança ou a célula de origem mudou desde a solicitação";
+const OTHER_PERSON = "Toque em Pedir ajuste para o líder escolher outra pessoa.";
+
+/**
+ * Motivos de recusa que mudam de texto ou pedem uma saída, na frase de quem decide. Chegam
+ * de `cell-requests-api` já sem o nome do campo; os que não estão aqui aparecem como vieram.
+ */
+const REFUSALS: Record<string, { text?: string; wayOut?: string }> = {
+  [ORIGIN_CHANGED]: {
+    text: "A célula trocou de líder ou foi desativada depois deste pedido.",
+    // Devolver não resolve: o reenvio passa pela mesma conferência e também é recusado.
+    wayOut: "Rejeite para liberar um pedido novo do líder atual.",
+  },
+  "A célula de destino está inativa": {
+    text: "A célula de destino está desativada. Rejeite este pedido. Se a mudança ainda valer, transfira a pessoa em Gerenciar células.",
+  },
+  "A membresia atual não corresponde mais à célula de origem": {
+    text: "A pessoa não está mais na célula de origem deste pedido. Rejeite este pedido.",
+  },
+  "Pessoa arquivada não pode receber novos vínculos ministeriais.": {
+    text: "Uma pessoa deste pedido está com a ficha arquivada.",
+    wayOut: OTHER_PERSON,
+  },
+  "Pessoa que lidera uma célula ativa não pode ser adicionada como membro.": {
+    text: "Uma pessoa deste pedido já lidera uma célula e não pode entrar em outra como membro.",
+    wayOut: OTHER_PERSON,
+  },
+  "Pastor não pode ser membro de célula.": { wayOut: OTHER_PERSON },
+  "O líder da célula não pode ser membro da própria célula.": { wayOut: OTHER_PERSON },
+  "O número conectado ao WhatsApp da igreja não pode participar de célula.": { wayOut: OTHER_PERSON },
+  "Pessoa já lidera uma célula ativa": { text: "Quem vai liderar a célula nova já lidera outra.", wayOut: OTHER_PERSON },
+  "Pessoa arquivada não pode liderar célula": {
+    text: "Quem vai liderar a célula nova está com a ficha arquivada.",
+    wayOut: OTHER_PERSON,
+  },
+  "A liderança exige exatamente um acesso ativo da pessoa nesta igreja": {
+    text: "Quem vai liderar precisa ter um acesso ativo ao painel, e só um. O administrador confere em Membros da Igreja. Depois, aprove de novo.",
+  },
+};
+
+/** O líder consegue corrigir e reenviar? Se não, a tela não oferece "Pedir ajuste". */
+export function canBeAdjusted(tipo: string, refusal: string | null): boolean {
+  return !NOT_ADJUSTABLE.has(tipo) && refusal !== ORIGIN_CHANGED;
+}
+
+/** Por que o servidor recusou a decisão e o que a Central faz agora. */
+export function refusalText(tipo: string, message: string): string {
+  const { text = message, wayOut } = REFUSALS[message] ?? {};
+  // Marca de código no texto: ele foi escrito para o sistema, não para quem decide.
+  if (/[<>{}_]/.test(text)) return "A decisão não foi aceita, e nada mudou. Se acontecer de novo, fale com o suporte.";
+  return wayOut ? `${text} ${NOT_ADJUSTABLE.has(tipo) ? "Rejeite este pedido." : wayOut}` : text;
+}

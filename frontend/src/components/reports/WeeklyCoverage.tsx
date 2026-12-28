@@ -5,16 +5,16 @@ import { useEffect, useId, useState } from "react";
 import { StatusPill, type PillTone } from "@/components/dashboard/StatusPill";
 import { SessionExpiredError } from "@/lib/api";
 import { ApiError } from "@/lib/dashboard-api";
+import { Icon } from "@/lib/icons";
 import { fetchWeeklyCoverage, type MeetingStatus } from "@/lib/weekly-coverage-api";
 import { formatMeetingDate } from "@/lib/reports-api";
 
-type CoverageState =
-  | { status: "error" | "unavailable"; tick: number }
-  | { status: "ready"; tick: number; rows: Awaited<ReturnType<typeof fetchWeeklyCoverage>> };
+type Rows = Awaited<ReturnType<typeof fetchWeeklyCoverage>>;
+type CoverageState = { status: "error" | "unavailable" } | { status: "ready"; rows: Rows };
 
 const pills: Record<MeetingStatus, { label: string; tone: PillTone }> = {
   agendada: { label: "Agendada", tone: "muted" },
-  horario_indefinido: { label: "Falta definir o horário", tone: "muted" },
+  horario_indefinido: { label: "Sem horário", tone: "muted" },
   pendente: { label: "Pendente", tone: "warn" },
   atrasado: { label: "Atrasado", tone: "danger" },
   enviado: { label: "Recebido", tone: "ok" },
@@ -26,14 +26,30 @@ export function CoveragePill({ status }: { status?: MeetingStatus }) {
   return <StatusPill tone={pill ? pill.tone : "muted"}>{pill ? pill.label : "Situação indisponível"}</StatusPill>;
 }
 
+/** Uma lista só: o servidor devolve em separado as células cuja agenda antiga ele não guardou. */
+function cellsWithoutMeeting({ missing, unknownSchedule }: Rows) {
+  return [
+    ...missing.map(({ celula_id, celula_nome, agenda }) => ({
+      id: celula_id,
+      nome: celula_nome,
+      nota: [
+        agenda.data_prevista && `Data prevista: ${formatMeetingDate(agenda.data_prevista)}`,
+        agenda.horario_indefinido && "Sem horário",
+      ].filter(Boolean).join(" · "),
+    })),
+    ...(unknownSchedule ?? []).map(({ celula_id, celula_nome }) => ({ id: celula_id, nome: celula_nome, nota: "" })),
+  ];
+}
+
 export function WeeklyCoverage({ token, week, tick, onSessionExpired, onCoverage }: {
   token: string;
   week: string;
   tick: number;
   onSessionExpired: () => void;
-  onCoverage?: (coverage: { week: string; tick: number; meetings: ReadonlyMap<string, MeetingStatus> }) => void;
+  onCoverage?: (coverage: { week: string; tick: number; meetings: ReadonlyMap<string, MeetingStatus> } | null) => void;
 }) {
   const heading = useId();
+  // Guarda a última resposta até a próxima chegar: a lista não some a cada minuto.
   const [state, setState] = useState<CoverageState | null>(null);
 
   useEffect(() => {
@@ -41,12 +57,13 @@ export function WeeklyCoverage({ token, week, tick, onSessionExpired, onCoverage
     void fetchWeeklyCoverage(token, week, request.signal).then(
       (rows) => {
         if (request.signal.aborted) return;
-        setState({ status: "ready", tick, rows });
+        setState({ status: "ready", rows });
         onCoverage?.({ week, tick, meetings: rows.meetings });
       },
       (error: unknown) => {
         if (request.signal.aborted) return;
-        setState({ status: error instanceof ApiError && error.status === 404 ? "unavailable" : "error", tick });
+        setState({ status: error instanceof ApiError && error.status === 404 ? "unavailable" : "error" });
+        onCoverage?.(null);
         if (error instanceof SessionExpiredError) onSessionExpired();
       },
     );
@@ -54,61 +71,68 @@ export function WeeklyCoverage({ token, week, tick, onSessionExpired, onCoverage
     return () => request.abort();
   }, [token, week, tick, onSessionExpired, onCoverage]);
 
-  const current = state?.tick === tick ? state : null;
-
-  const unknownSchedule = current?.status === "ready" ? current.rows.unknownSchedule ?? [] : [];
+  const rows = state?.status === "ready" ? state.rows : null;
+  const cells = rows ? cellsWithoutMeeting(rows) : [];
+  const declared = rows?.declared ?? [];
+  const conflicts = rows?.conflicts ?? [];
+  const cancelled = rows?.cancelledWithSubmission ?? [];
 
   return (
-    <section className="card card-pad" aria-labelledby={heading} style={{ overflowWrap: "anywhere" }}>
-      <h3 id={heading} className="panel-title">Células sem reunião registrada</h3>
-      {!current && <p role="status">Consultando registros da semana…</p>}
-      {current?.status === "unavailable" && <p role="status">A lista de células sem reunião registrada ainda não está disponível.</p>}
-      {current?.status === "error" && <p role="status">Não foi possível consultar as células sem reunião registrada.</p>}
-      {current?.status === "ready" && (current.rows.missing.length === 0 ? (
-        unknownSchedule.length === 0 && (
-          <p role="status">Nenhuma célula sem reunião registrada na cobertura consultada.</p>
-        )
+    <section className="card reports-coverage" aria-labelledby={heading}>
+      <h3 id={heading} className="panel-title">
+        <Icon name="calendar" /> Células sem reunião registrada
+        {rows ? <span className="count">· {cells.length} {cells.length === 1 ? "célula" : "células"}</span> : null}
+      </h3>
+      {!rows ? (
+        <p className="section-body" role="status">
+          {!state
+            ? "Consultando as reuniões da semana…"
+            : state.status === "unavailable"
+              ? "A lista de células sem reunião registrada ainda não está disponível."
+              : "Não foi possível consultar as células sem reunião registrada."}
+        </p>
+      ) : cells.length === 0 ? (
+        <div className="empty-state" style={{ padding: "var(--s5)" }}>
+          <Icon name="check" />
+          <p role="status">
+            <strong>Nenhuma célula sem reunião registrada.</strong>
+          </p>
+        </div>
       ) : (
-        <ul>
-          {current.rows.missing.map(({ celula_id, celula_nome, agenda }) => (
-            <li key={celula_id}>
-              <strong>{celula_nome}</strong>
-              {agenda.data_prevista && <span> · Data prevista: {formatMeetingDate(agenda.data_prevista)}</span>}
-              {agenda.horario_indefinido && <span> · Falta definir o horário</span>}
-            </li>
+        <div>
+          {cells.map(({ id, nome, nota }) => (
+            <div className="list-row" key={id}>
+              <div style={{ flex: "1 1 auto" }}>
+                <div className="nm">{nome}</div>
+                {nota ? <div className="sub">{nota}</div> : null}
+              </div>
+            </div>
           ))}
-        </ul>
-      ))}
-      {unknownSchedule.length > 0 && (
-        <>
-          <h4>Histórico de agenda indisponível</h4>
-          <p role="status">Não foi possível verificar a agenda da semana {week} para estas células.</p>
-          <ul>{unknownSchedule.map((row) => <li key={row.celula_id}>{row.celula_nome}</li>)}</ul>
-        </>
+        </div>
       )}
-      {current?.status === "ready" && (
-        <>
-          {!!current.rows.declared?.length && (
+      {declared.length + conflicts.length + cancelled.length > 0 ? (
+        <div className="section-body">
+          {declared.length > 0 ? (
             <>
               <h4>Ausências declaradas</h4>
-              <ul>{current.rows.declared.map((row) => <li key={row.celula_id}>{row.celula_nome}</li>)}</ul>
+              <ul>{declared.map((row) => <li key={row.celula_id}>{row.celula_nome}</li>)}</ul>
             </>
-          )}
-          {!!(current.rows.conflicts?.length || current.rows.cancelledWithSubmission?.length) && (
+          ) : null}
+          {conflicts.length + cancelled.length > 0 ? (
             <>
               <h4>Conflitos na cobertura</h4>
               <ul>
-                {current.rows.conflicts?.map((row) => (
+                {conflicts.map((row) => (
                   <li key={row.celula_id}>{row.celula_nome} · {row.labels.join("; ")}</li>
                 ))}
-                {current.rows.cancelledWithSubmission?.map((row) => (
+                {cancelled.map((row) => (
                   <li key={row.id}>{row.celula_nome} · {formatMeetingDate(row.date)} · Reunião cancelada com envio registrado</li>
                 ))}
               </ul>
             </>
-          )}
-        </>
-      )}
+          ) : null}
+        </div>
+      ) : null}
     </section>
   );
 }

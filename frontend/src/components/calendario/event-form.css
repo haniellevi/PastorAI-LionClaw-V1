@@ -1,0 +1,3 @@
+.ops-dialog .reminder-audience { border: 1px solid var(--border); border-radius: var(--r-md); padding: var(--s3) var(--s4); }
+.ops-dialog .reminder-audience legend { padding: 0 var(--s1); font-weight: 600; }
+.ops-dialog .reminder-audience label.check-row { display: flex; align-items: center; gap: var(--s2); }

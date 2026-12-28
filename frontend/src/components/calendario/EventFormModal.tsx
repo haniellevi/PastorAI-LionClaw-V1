@@ -13,6 +13,8 @@ import "../cells/operations-ux-v2.css";
  * de foco do primitive; fechar bloqueado em busy) — mesmos campos, callbacks e
  * textos de antes.
  */
+import "./event-form.css";
+
 import { useId, useState } from "react";
 
 import { Dialog as DsDialog } from "@/components/ds/Dialog";
@@ -205,7 +207,7 @@ export function EventFormModal({
 
         {reminderChoiceRequired ? (
           <div className="field">
-            <p role="alert" id={`${id}-reminder-conflict`}>
+            <p role="alert" className="info-banner" id={`${id}-reminder-conflict`}>
               Para reagendar, confirme a antecedência, escolha outra ou retire o lembrete.
             </p>
             <label htmlFor={`${id}-reminder-choice`}>Lembrete após reagendar</label>
@@ -283,14 +285,14 @@ export function EventFormModal({
               ))}
             </select>
             <p className="helper" id={`${id}-reminder-window-help`}>
-              A antecedência é relativa ao início do evento. Esta tela não dispara lembretes.
+              A antecedência conta a partir do início do evento. A escolha fica salva; salvar o evento não envia o lembrete.
             </p>
           </div>
 
         )}
 
         <fieldset
-          className="field"
+          className="field reminder-audience"
           aria-describedby={
             publicoError ? `${id}-reminder-audience-error` : `${id}-reminder-audience-help`
           }

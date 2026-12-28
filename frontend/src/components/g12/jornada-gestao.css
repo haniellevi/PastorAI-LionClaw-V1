@@ -1,0 +1,5 @@
+.jornada-gestao { display: grid; gap: var(--s4); margin-bottom: var(--s4); }
+.jornada-gestao .actions, .jornada-gestao label { display: grid; gap: var(--s2); width: 100%; max-width: 480px; }
+.jornada-gestao label { font: 600 14px/1.5 var(--font); }
+.jornada-gestao .btn { justify-self: start; }
+.jornada-gestao .error-banner, .jornada-gestao .info-banner { margin: 0; scroll-margin-bottom: calc(72px + env(safe-area-inset-bottom)); }

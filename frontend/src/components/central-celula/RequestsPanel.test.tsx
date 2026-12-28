@@ -240,7 +240,7 @@ describe("devolvidos para ajuste", () => {
     mocks.fila = {};
     await act(async () => botao("Confirmar rejeição").click());
 
-    expect(mocks.reject).toHaveBeenCalledWith("fake", "s2", "A célula trocou de líder.");
+    expect(mocks.reject).toHaveBeenCalledWith("fake", "s2", "A célula trocou de líder.", null);
     expect(container.querySelectorAll(".req-row")).toHaveLength(0);
     expect(grupos()).toEqual([expect.stringMatching(/Aguardando$/)]);
   });

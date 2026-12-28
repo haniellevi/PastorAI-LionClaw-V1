@@ -21,6 +21,10 @@ export const HIDDEN_FEATURES = {
   pedidoNomearLider: true,
   /** Quadro "Pessoas e histórico" e busca de avaliação em Enviar. */
   panoramaEnviar: true,
+  /** "Ajuda do painel", no alto de todas as telas. Volta com o visual do painel e o nome certo de cada tela. */
+  ajudaPainel: true,
+  /** "Uso de IA da igreja", no alto de todas as telas do administrador. Volta com o visual do painel. */
+  usoIaIgreja: true,
 };
 
 export type HiddenFeature = keyof typeof HIDDEN_FEATURES;

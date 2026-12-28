@@ -35,7 +35,7 @@ for (const width of [390, 1280]) {
     });
     await loginThroughUi(page);
     await page.goto("/gestao/#integracoes");
-    await expect(page.getByText("A importação do Google Agenda está indisponível.")).toBeVisible();
+    await expect(page.getByText("Por enquanto, a importação do Google Agenda está indisponível. A Agenda do painel continua funcionando.")).toBeVisible();
     await expect(page.getByRole("button", { name: "Conectar Google Agenda" })).toHaveCount(0);
     await page.screenshot({ path: info.outputPath(`fechada-${width}.png`) });
     enabled = true;

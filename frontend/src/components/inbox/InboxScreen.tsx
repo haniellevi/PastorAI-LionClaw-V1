@@ -1028,7 +1028,11 @@ function InboxSession() {
       <div className="screen-head ib-head">
         <div className="titles">
           <h2>Conversas</h2>
-          <p>Selecione uma pessoa. Assuma o atendimento para responder.</p>
+          <p>
+            {manualReplyAvailable === true
+              ? "Selecione uma pessoa. Assuma o atendimento para responder."
+              : "Selecione uma pessoa. A resposta sai pelo celular da igreja."}
+          </p>
         </div>
         <div className="actions">
           <DsButton

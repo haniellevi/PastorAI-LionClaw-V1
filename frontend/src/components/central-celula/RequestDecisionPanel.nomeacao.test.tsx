@@ -20,7 +20,7 @@ it.each(['nomear_lider','abrir_celula'])('%s exige confirmação explícita e en
   expect(checkbox).not.toBeNull();
   await act(async()=>checkbox.click());
   await act(async()=>approve.click());
-  expect(mocks.approve).toHaveBeenCalledWith('fake','req',undefined,{confirmar_execucao:true,versao_proposta:3});
+  expect(mocks.approve).toHaveBeenCalledWith('fake','req',undefined,{confirmar_execucao:true,versao_proposta:3},undefined);
  } finally {await act(async()=>root.unmount());el.remove()}
 });
 

@@ -109,13 +109,11 @@ export function PlanMeetingModal({
             />
             <Field
               label="Horário (opcional)"
-              placeholder="Ex.: 20:00"
+              type="time"
               value={hora}
               onChange={(e) => setHora(e.target.value)}
               error={horaError}
               disabled={busy}
-              maxLength={5}
-              inputMode="numeric"
             />
           </div>
 

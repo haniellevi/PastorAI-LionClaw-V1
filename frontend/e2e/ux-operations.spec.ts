@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 
 import type { CellSummary, Reuniao, NextMeetingBody, CellMember } from "../src/lib/cells-api";
 import type { ReportOut } from "../src/lib/cell-meetings-api";
@@ -23,6 +23,18 @@ const meeting: NextMeetingBody = { id: meetings[0]!.id, celula_id: cell.id, data
 const tree: TreeNode[] = [{ id: "ops-root", nome: "Liderança de exemplo", tipo: "pastor", children: [{ id: "ops-branch", nome: "Responsável de exemplo com nome longo", tipo: "membro", children: [{ id: "ops-leaf", nome: "Pessoa da descendência", tipo: "membro", children: [] }] }] }];
 const dashboard: CentralDashboard = { relatorios_pendentes: 0, solicitacoes_aguardando: 0, celulas_com_alerta: 0, multiplicacoes_pendentes: 1, avisos_recentes: 0, materiais_recentes: 0 };
 const initialEvent: Omit<EventItem, "data"> = { id: "ops-event", titulo: "Evento de exemplo aguardando confirmação", hora: "19:00", descricao: "Detalhes fictícios para a revisão", googleEventId: "ops-google", sincronizado: true, status: "a_confirmar", origem: "google", tipo: "reuniao" };
+
+/** Inteiro na tela, sem o teste rolar, e sem nada por cima (a barra de baixo do celular, por exemplo). */
+async function expectInSight(target: Locator) {
+  await expect(target).toBeInViewport({ ratio: 0.99 });
+  await expect.poll(() => target.evaluate((element) => {
+    const box = element.getBoundingClientRect();
+    return [box.top + 2, box.bottom - 2].every((y) => {
+      const top = document.elementFromPoint(box.left + box.width / 2, y);
+      return top !== null && (element.contains(top) || top.contains(element));
+    });
+  })).toBe(true);
+}
 
 function pageOf<T>(items: T[]): ApiPage<T> { return { items, page: 1, pageSize: 200, total: items.length }; }
 
@@ -574,9 +586,51 @@ test("Líder pode informar os dados da próxima célula em uma solicitação", a
     await page.setViewportSize({ width, height: 1000 });
     await dialog.screenshot({ path: testInfo.outputPath(`multiplicacao-${width}.png`) });
   }
+  // Sem o nome, o aviso sai junto do botão, no fim da janela, e nada é enviado.
+  for (const width of [390, 1280]) {
+    await page.setViewportSize({ width, height: 844 });
+    await dialog.getByRole("button", { name: "Enviar solicitação" }).click();
+    await expect(dialog.getByRole("alert")).toHaveText("Informe o nome da nova célula.");
+    await expectInSight(dialog.getByRole("alert"));
+    await expectInSight(dialog.getByRole("button", { name: "Enviar solicitação" }));
+    await page.screenshot({ path: testInfo.outputPath(`multiplicacao-erro-${width}.png`) });
+  }
+  // Hora pela metade não é enviada como se fosse vazia.
+  const time = dialog.getByLabel("Horário", { exact: false });
+  await dialog.getByLabel("Nome da nova célula").fill("Célula Exemplo Filha");
+  await time.focus();
+  await page.keyboard.type("19");
+  expect(await time.evaluate((input: HTMLInputElement) => [input.value, input.validity.badInput])).toEqual(["", true]);
+  await dialog.getByRole("button", { name: "Enviar solicitação" }).click();
+  await expect(dialog.getByRole("alert")).toHaveText("Informe o nome da nova célula.");
+  expect(fixture.writes).toEqual([]);
 });
 
-test("Decidir abre o pedido exato entre 51 solicitações aguardando", async ({ page }) => {
+test("Multiplicação devolvida abre pela observação da Central", async ({ page }, testInfo) => {
+  await loginThroughUi(page);
+  const fixture = await fixtures(page);
+  fixture.controls.leader = true;
+  await page.route(`${API_URL}/cell-requests**`, (route) => route.request().method() === "GET"
+    ? route.fulfill({ headers: { "Access-Control-Allow-Origin": APP_URL }, json: pageOf([{
+      id: "devolvida", tipo: "multiplicacao", status: "ajuste_solicitado", celula_id: cell.id, nomes_citados: {},
+      payload_proposto: { nome_nova_celula: "Célula Exemplo Filha", membros_transferidos_ids: [] },
+      observacao_central: "Confirme com a casa nova antes de marcar o dia da primeira reunião. ".repeat(12).trim(),
+    }]) })
+    : route.fallback());
+  await page.goto("/#minha-celula");
+  await page.reload();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByRole("tab", { name: "Solicitações" }).click();
+  await page.getByRole("button", { name: "Reenviar" }).click();
+  const dialog = page.getByRole("dialog", { name: "Ajustar multiplicação" });
+  await expect(dialog.getByRole("button", { name: "Fechar" })).toBeFocused();
+  await expectInSight(dialog.getByRole("heading", { name: "Ajustar multiplicação" }));
+  await expectInSight(dialog.getByText("Observação da Central:"));
+  await expect(dialog.getByLabel("Nome da nova célula")).toHaveValue("Célula Exemplo Filha");
+  await page.screenshot({ path: testInfo.outputPath("devolvida-390.png") });
+});
+
+test("Decidir abre o pedido exato entre 51 solicitações aguardando", async ({ page }, testInfo) => {
   await loginThroughUi(page);
   await fixtures(page);
   const requests = Array.from({ length: 51 }, (_, index) => ({
@@ -621,6 +675,15 @@ test("Decidir abre o pedido exato entre 51 solicitações aguardando", async ({ 
   await expect(detail.getByText(oldest.celula_nome, { exact: true })).toBeVisible();
   await expect(detail).toBeFocused();
   expect(new Set(readIds)).toEqual(new Set([oldest.id]));
+  for (const width of [390, 1280]) {
+    await page.setViewportSize({ width, height: 844 });
+    await page.getByRole("tab", { name: "Hoje", exact: true }).click();
+    await decide(oldest.celula_nome).click();
+    await expect(detail).toBeFocused();
+    await expectInSight(detail.locator(".panel-title"));
+    await expectInSight(detail.getByRole("button", { name: "Fechar detalhe" }));
+    await page.screenshot({ path: testInfo.outputPath(`decidir-${width}.png`) });
+  }
   await page.getByRole("tab", { name: "Hoje", exact: true }).click();
   await decide(newest.celula_nome).click();
   await expect(detail.getByText(newest.celula_nome, { exact: true })).toBeVisible();
@@ -687,7 +750,7 @@ for (const titular of [false, true]) {
   });
 }
 
-for (const scenario of ["publicado", "com versão", "resposta perdida", "regra de negócio", "regra desconhecida"] as const) {
+for (const scenario of ["publicado", "resposta perdida", "regra de negócio", "regra desconhecida"] as const) {
   test(`Decisão exige nova leitura após conflito ou resposta perdida: ${scenario}`, async ({ page }) => {
     await loginThroughUi(page);
     await fixtures(page);
@@ -697,6 +760,7 @@ for (const scenario of ["publicado", "com versão", "resposta perdida", "regra d
       updated_at: "2026-10-10T12:00:00Z",
     };
     const other = { ...request, id: "outro-pedido-sintetico", celula_nome: "Outra célula" };
+    const firstAttempt = { idempotency_key: null, expected_updated_at: request.updated_at };
     const headers = { "Access-Control-Allow-Origin": APP_URL };
     const attempts: unknown[] = [];
     const reads: string[] = [];
@@ -714,17 +778,14 @@ for (const scenario of ["publicado", "com versão", "resposta perdida", "regra d
       if (call.method() !== "POST" || url.pathname !== `/cell-requests/${request.id}/approve`) return route.fallback();
       attempts.push(call.postDataJSON());
       if (attempts.length === 1) {
-        if (scenario === "com versão") {
-          request.payload_proposto.dia_reuniao = "Quarta-feira";
-          request.updated_at = "2026-10-10T12:01:00Z";
-        } else if (scenario === "publicado" || scenario === "resposta perdida") {
+        if (scenario === "publicado" || scenario === "resposta perdida") {
           request.status = "aprovada";
         }
         if (scenario === "resposta perdida") return route.abort();
         return route.fulfill({ status: 409, headers, json: {
           detail: scenario === "regra de negócio" ? "A liderança exige exatamente um acesso ativo da pessoa nesta igreja"
             : scenario === "regra desconhecida" ? "<b>Detalhe interno simulado</b>"
-            : scenario === "com versão" ? "A solicitação mudou. Recarregue antes de decidir." : "A solicitação já foi decidida.",
+            : "A solicitação já foi decidida.",
         } });
       }
       request.status = "aprovada";
@@ -743,29 +804,135 @@ for (const scenario of ["publicado", "com versão", "resposta perdida", "regra d
     });
     if (scenario === "regra de negócio" || scenario === "regra desconhecida") {
       await expect(detail.getByText(scenario === "regra de negócio"
-        ? "Confira se a pessoa tem exatamente um acesso ativo nesta igreja."
-        : "Situação atualizada. Revise a solicitação antes de decidir novamente.", { exact: true })).toBeVisible();
+        ? "Quem vai liderar precisa ter um acesso ativo ao painel, e só um. O administrador confere em Membros da Igreja. Depois, aprove de novo."
+        : "A decisão não foi aceita, e nada mudou. Se acontecer de novo, fale com o suporte.", { exact: true })).toBeVisible();
       await expect(detail.getByText("Detalhe interno simulado", { exact: false })).toHaveCount(0);
-      expect(attempts).toEqual([{ idempotency_key: null }]);
+      expect(attempts).toEqual([firstAttempt]);
       expect(reads).toHaveLength(1);
       if (scenario === "regra de negócio") {
         await page.getByRole("button", { name: /Alterar dia · Outra célula/ }).click();
-        await expect(detail.getByText("Confira se a pessoa tem exatamente um acesso ativo nesta igreja.")).toHaveCount(0);
+        await expect(detail.getByText("Quem vai liderar precisa ter um acesso ativo ao painel", { exact: false })).toHaveCount(0);
       }
-    } else if (scenario === "com versão") {
-      await expect(detail.getByText("Quarta-feira", { exact: true })).toBeVisible();
-      expect(attempts).toEqual([{ idempotency_key: null }]);
-      expect(reads).toEqual(["2026-10-10T12:01:00Z"]);
-      await approve.click();
-      await expect(page.getByText("Solicitação aprovada.", { exact: true })).toBeVisible();
-      expect(attempts).toHaveLength(2);
     } else {
       await expect(detail.getByText("Aprovada", { exact: true })).toBeVisible();
       await expect(approve).toHaveCount(0);
       await expect(page.getByText("Solicitação aprovada.", { exact: true })).toHaveCount(0);
       expect(reads).toHaveLength(1);
-      expect(attempts).toEqual([{ idempotency_key: null }]);
+      expect(attempts).toEqual([firstAttempt]);
     }
+  });
+}
+
+for (const decision of [
+  { path: "approve", open: null, send: "Aprovar", done: "Solicitação aprovada.", status: "aprovada" },
+  { path: "reject", open: "Rejeitar", send: "Confirmar rejeição", done: "Solicitação rejeitada.", status: "rejeitada" },
+  { path: "request-adjustment", open: "Pedir ajuste", send: "Enviar ajuste", done: "Ajuste solicitado ao líder.", status: "ajuste_solicitado" },
+]) {
+  test(`Pedido devolvido e reenviado com a tela aberta não é decidido pela versão antiga: ${decision.path}`, async ({ page }) => {
+    await loginThroughUi(page);
+    await fixtures(page);
+    // Como o servidor escreve: com microssegundos, que uma data do navegador perderia.
+    const read = "2026-10-10T12:00:00.123456Z";
+    const resubmitted = "2026-10-10T12:07:00.654321Z";
+    const request = {
+      id: "pedido-reenviado", tipo: "alterar_dia", status: "aguardando",
+      celula_nome: "Célula Exemplo", payload_proposto: { dia_reuniao: "Terça-feira" }, updated_at: read,
+    };
+    const headers = { "Access-Control-Allow-Origin": APP_URL };
+    const versions: unknown[] = [];
+    await page.route(`${API_URL}/cell-requests**`, async (route) => {
+      const call = route.request();
+      const url = new URL(call.url());
+      if (call.method() === "GET" && url.pathname === "/cell-requests") {
+        return route.fulfill({ headers, json: pageOf(request.status === url.searchParams.get("status") ? [request] : []) });
+      }
+      if (call.method() === "GET" && url.pathname === `/cell-requests/${request.id}`) {
+        return route.fulfill({ headers, json: { ...request, eventos: [] } });
+      }
+      if (call.method() !== "POST" || url.pathname !== `/cell-requests/${request.id}/${decision.path}`) return route.fallback();
+      const version = call.postDataJSON().expected_updated_at;
+      versions.push(version);
+      if (version !== request.updated_at) {
+        return route.fulfill({ status: 409, headers, json: { detail: "A solicitação mudou. Recarregue os dados antes de decidir." } });
+      }
+      request.status = decision.status;
+      return route.fulfill({ headers, json: request });
+    });
+    await page.goto("/#central-celula");
+    await page.getByRole("tab", { name: /Solicitações/ }).click();
+    await page.getByRole("button", { name: /Alterar dia · Célula Exemplo/ }).click();
+    const detail = page.getByRole("region", { name: "Decisão da solicitação" });
+    await expect(detail.getByText("Terça-feira", { exact: true })).toBeVisible();
+
+    // Outra pessoa da Central devolveu, e o líder reenviou o mesmo pedido com outros dados.
+    request.payload_proposto.dia_reuniao = "Quarta-feira";
+    request.updated_at = resubmitted;
+
+    if (decision.open) {
+      await detail.getByRole("button", { name: decision.open, exact: true }).click();
+      await detail.getByRole("textbox").fill("Observação de teste.");
+    }
+    const send = detail.getByRole("button", { name: decision.send, exact: true });
+    await send.click();
+    await expect(detail.getByText("Situação atualizada. Revise a solicitação antes de decidir novamente.", { exact: true })).toBeVisible();
+    await expect(detail.getByText("Quarta-feira", { exact: true })).toBeVisible();
+    await expect(detail.getByText("Terça-feira", { exact: true })).toHaveCount(0);
+    expect(versions).toEqual([read]);
+    expect(request.status).toBe("aguardando");
+
+    await send.click();
+    await expect(page.getByText(decision.done, { exact: true })).toBeVisible();
+    expect(versions).toEqual([read, resubmitted]);
+  });
+}
+
+for (const width of [390, 1280]) {
+  test(`Recusa e botões da Central ficam à vista depois do toque em ${width}px`, async ({ page }, testInfo) => {
+    await page.setViewportSize({ width, height: 844 });
+    await loginThroughUi(page);
+    await fixtures(page);
+    const headers = { "Access-Control-Allow-Origin": APP_URL };
+    const request = {
+      id: "pedido-comprido", tipo: "multiplicacao", status: "aguardando", celula_nome: "Célula Exemplo",
+      solicitante_nome: "Pessoa Exemplo", created_at: "2026-10-10T12:00:00Z", updated_at: "2026-10-10T12:00:00.123456Z",
+      nomes_citados: { a: "Pessoa Exemplo A", b: "Pessoa Exemplo B", c: "Pessoa Exemplo C" },
+      payload_proposto: {
+        nome_nova_celula: "Célula Exemplo Filha", novo_lider_id: "a", membros_transferidos_ids: ["a", "b", "c"],
+        dia_reuniao: "Quinta-feira", horario: "19:30", endereco: "Rua Exemplo, 120, Bairro Exemplo",
+        anfitriao_id: "b", auxiliar_id: "c", data_prevista: "2026-11-10", descendencia: "Exemplo",
+      },
+    };
+    let unreachable = false;
+    await page.route(`${API_URL}/cell-requests**`, (route) => {
+      const url = new URL(route.request().url());
+      if (url.pathname === "/cell-requests") {
+        return route.fulfill({ headers, json: pageOf(url.searchParams.get("status") === "aguardando" ? [request] : []) });
+      }
+      if (route.request().method() === "POST") {
+        return route.fulfill({ status: 409, headers, json: { detail: "liderId: pessoa já lidera uma célula ativa" } });
+      }
+      return unreachable ? route.abort() : route.fulfill({ headers, json: { ...request, eventos: [] } });
+    });
+    await page.goto("/#central-celula");
+    await page.getByRole("tab", { name: /Solicitações/ }).click();
+    await page.getByRole("button", { name: /Multiplicação · Célula Exemplo/ }).click();
+    const detail = page.getByRole("region", { name: "Decisão da solicitação" });
+    const approve = detail.getByRole("button", { name: "Aprovar", exact: true });
+    const notice = detail.getByRole("status");
+
+    await approve.click();
+    await expect(notice).toHaveText("Quem vai liderar a célula nova já lidera outra. Toque em Pedir ajuste para o líder escolher outra pessoa.");
+    await expectInSight(notice);
+    for (const name of ["Aprovar", "Pedir ajuste", "Rejeitar"]) await expectInSight(detail.getByRole("button", { name, exact: true }));
+    await page.screenshot({ path: testInfo.outputPath(`recusa-${width}.png`) });
+
+    unreachable = true;
+    await approve.click();
+    await expect(notice).toHaveText("Não foi possível confirmar a situação. Confira novamente antes de decidir.");
+    await expectInSight(notice);
+    await expectInSight(detail.getByRole("button", { name: "Conferir situação" }));
+    await expect(approve).toHaveCount(0);
+    await page.screenshot({ path: testInfo.outputPath(`sem-conferir-${width}.png`) });
   });
 }
 

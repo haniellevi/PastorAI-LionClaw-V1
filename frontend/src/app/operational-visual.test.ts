@@ -127,7 +127,7 @@ describe("Agenda e Conversas — composição operacional", () => {
 
   it("explica o propósito das conversas antes da lista de atendimento", () => {
     expect(inbox).toContain("Conversas");
-    expect(inbox).toContain("Selecione uma pessoa. Assuma o atendimento para responder.");
+    expect(inbox).toContain("Selecione uma pessoa. A resposta sai pelo celular da igreja.");
     expect(bodyFor(".ib .ib-head", "align-items: flex-end")).toContain(
       "align-items: flex-end",
     );

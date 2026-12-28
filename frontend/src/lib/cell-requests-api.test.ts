@@ -15,6 +15,7 @@ describe("recusas dos pedidos de célula, em palavras", () => {
   it.each([
     ["celula_destino_id: a célula de destino está inativa", "A célula de destino está inativa"],
     ["anfitriao_id: pessoa não encontrada nesta igreja", "Pessoa não encontrada nesta igreja"],
+    ["liderId: pessoa já lidera uma célula ativa", "Pessoa já lidera uma célula ativa"],
     ["Quem originou a solicitação não pode decidi-la (segregação 3.1)", "Quem originou a solicitação não pode decidi-la"],
     ["Solicitação não está aguardando aprovação", "Solicitação não está aguardando aprovação"],
     ["Paula Teste não está mais na célula de origem. Peça um ajuste ao líder.", "Paula Teste não está mais na célula de origem. Peça um ajuste ao líder."],
