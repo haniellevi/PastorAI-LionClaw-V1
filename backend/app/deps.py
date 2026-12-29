@@ -349,7 +349,7 @@ def resolve_actor_pessoa_id(db: Session, current_user: CurrentUser) -> str | Non
 
 
 def get_current_cell_for_leader(
-    db: Session, current_user: CurrentUser, cell_id: str
+    db: Session, current_user: CurrentUser, cell_id: str, *, lock_for_share: bool = False
 ) -> Celula:
     """Resolve a célula ``cell_id`` exigindo que o usuário seja seu LÍDER.
 
@@ -361,6 +361,8 @@ def get_current_cell_for_leader(
     Um recurso de OUTRA célula/igreja, um id malformado, uma célula sem líder ou
     liderada por outra pessoa resultam TODOS no mesmo 404 — não se distingue
     "não existe" de "não é sua", para não vazar a existência do recurso.
+
+    Para a criação de solicitações, FOR SHARE mantém a origem estável até o commit.
     """
     not_found = HTTPException(
         status_code=status.HTTP_404_NOT_FOUND, detail="Célula não encontrada"
@@ -370,18 +372,25 @@ def get_current_cell_for_leader(
     except (ValueError, AttributeError) as exc:
         raise not_found from exc
 
-    cell = db.execute(
-        select(Celula).where(
-            Celula.id == cell_uuid,
-            Celula.igreja_id == uuid.UUID(current_user.igreja_id),
-        )
-    ).scalar_one_or_none()
+    query = select(Celula).where(
+        Celula.id == cell_uuid,
+        Celula.igreja_id == uuid.UUID(current_user.igreja_id),
+    )
+    if lock_for_share:
+        actor_pessoa = resolve_actor_pessoa_id(db, current_user)
+        if actor_pessoa is None:
+            raise not_found
+        query = query.where(Celula.lider_id == uuid.UUID(actor_pessoa)).with_for_update(
+            read=True
+        ).execution_options(populate_existing=True)
+    cell = db.execute(query).scalar_one_or_none()
     if cell is None or cell.lider_id is None:
         raise not_found
 
-    actor_pessoa = resolve_actor_pessoa_id(db, current_user)
-    if actor_pessoa is None or str(cell.lider_id) != actor_pessoa:
-        raise not_found
+    if not lock_for_share:
+        actor_pessoa = resolve_actor_pessoa_id(db, current_user)
+        if actor_pessoa is None or str(cell.lider_id) != actor_pessoa:
+            raise not_found
     return cell
 
 

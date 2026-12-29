@@ -64,6 +64,7 @@ class PendingReportItem(BaseModel):
     celula_nome: str
     lider_nome: str
     data: str
+    hora: str | None = None  # HH:MM da reunião
 
 
 class PendingReportsPage(BaseModel):
@@ -205,6 +206,7 @@ def get_pending_reports(
                 celula_nome=celula_nome,
                 lider_nome=lider_nome,
                 data=r.data.isoformat(),
+                hora=r.hora,
             )
         )
 

@@ -6,9 +6,8 @@ criar/ativar `celula_membro` — não só o espelho legado `pessoas.celula_id`:
 
   1. primeira vinculação por pastor/admin cria a linha canônica ativa, enquanto
      líder de célula é barrado antes de leituras ou escrita de domínio;
-  2. transferência (admin move pessoa de uma célula pra outra) desativa o
-     vínculo canônico ANTIGO antes de ativar o novo — o índice único parcial
-     (igreja_id, pessoa_id) WHERE ativo só permite 1 vínculo ativo por pessoa;
+  2. pedido de primeiro vínculo para outra célula recusa o administrador com
+     conflito, preservando o vínculo ativo e o espelho;
   3. se já existir uma linha INATIVA pra (pessoa, célula destino) — ex.: um
      retorno a uma célula anterior — reativa em vez de duplicar.
 
@@ -306,15 +305,13 @@ def test_link_cell_first_link_creates_celula_membro(app) -> None:
 
 
 # ---------------------------------------------------------------------------
-# 2) transferência — desativa o vínculo antigo, ativa o novo
+# 2) conflito e reativação no primeiro vínculo
 # ---------------------------------------------------------------------------
-def test_link_cell_transfer_deactivates_old_activates_new(app) -> None:
+def test_link_cell_admin_conflict_preserves_existing_membership(app) -> None:
     pessoa = _pessoa(_PESSOA_ID, celula_id=_OLD_CELL)
-    old_cell = _cell(_OLD_CELL)
-    new_cell = _cell(_NEW_CELL)
     old_membro = _membro(pessoa_id=_PESSOA_ID, celula_id=_OLD_CELL, ativo=True)
     session = _LinkCellSession(
-        pessoas=[pessoa], cells=[old_cell, new_cell], membros=[old_membro]
+        pessoas=[pessoa], cells=[_cell(_NEW_CELL)], membros=[old_membro]
     )
     client = _client(app, session=session, current_user=_admin())
 
@@ -322,29 +319,24 @@ def test_link_cell_transfer_deactivates_old_activates_new(app) -> None:
         f"/contacts/{_PESSOA_ID}/cell", headers=_AUTH, json={"celulaId": str(_NEW_CELL)}
     )
 
-    assert resp.status_code == 200, resp.text
-    assert pessoa.celula_id == new_cell.id
-    # Vínculo antigo desativado — nunca duas linhas ativas pra mesma pessoa.
-    assert old_membro.ativo is False
-    novos_membros = [o for o in session.added if isinstance(o, CelulaMembro)]
-    assert len(novos_membros) == 1
-    novo = novos_membros[0]
-    assert novo.celula_id == new_cell.id
-    assert novo.ativo is True
+    assert resp.status_code == 409
+    assert resp.json() == {
+        "detail": {
+            "error": "cell_link_changed",
+            "message": "O vínculo com a célula mudou. Atualize a ficha antes de continuar.",
+        },
+    }
+    assert old_membro.ativo is True
+    assert pessoa.celula_id == _OLD_CELL
+    assert session.added == []
+    assert session.committed is False
 
 
-# ---------------------------------------------------------------------------
-# 3) retorno a célula com vínculo INATIVO existente — reativa, não duplica
-# ---------------------------------------------------------------------------
 def test_link_cell_reactivates_existing_inactive_membro(app) -> None:
-    pessoa = _pessoa(_PESSOA_ID, celula_id=_OLD_CELL)
-    old_cell = _cell(_OLD_CELL)
-    new_cell = _cell(_NEW_CELL)
-    old_membro = _membro(pessoa_id=_PESSOA_ID, celula_id=_OLD_CELL, ativo=True)
-    # Vínculo antigo (inativo) com a célula de DESTINO — retorno.
-    stale_membro = _membro(pessoa_id=_PESSOA_ID, celula_id=_NEW_CELL, ativo=False)
+    pessoa = _pessoa(_PESSOA_ID, celula_id=None)
+    inactive_membro = _membro(pessoa_id=_PESSOA_ID, celula_id=_NEW_CELL, ativo=False)
     session = _LinkCellSession(
-        pessoas=[pessoa], cells=[old_cell, new_cell], membros=[old_membro, stale_membro]
+        pessoas=[pessoa], cells=[_cell(_NEW_CELL)], membros=[inactive_membro]
     )
     client = _client(app, session=session, current_user=_admin())
 
@@ -353,15 +345,14 @@ def test_link_cell_reactivates_existing_inactive_membro(app) -> None:
     )
 
     assert resp.status_code == 200, resp.text
-    assert old_membro.ativo is False
-    assert stale_membro.ativo is True  # reativado, não duplicado
+    assert pessoa.celula_id == _NEW_CELL
+    assert inactive_membro.ativo is True
     novos_membros = [o for o in session.added if isinstance(o, CelulaMembro)]
-    assert novos_membros == []  # nada novo criado
+    assert novos_membros == []
 
 
 # ---------------------------------------------------------------------------
-# 4) célula inativa/sem líder continuam rejeitadas (regressão C-03, sem tocar
-#    celula_membro nenhum)
+# 4) Célula inativa ou sem líder continua indisponível.
 # ---------------------------------------------------------------------------
 def test_link_cell_still_rejects_inactive_cell(app) -> None:
     pessoa = _pessoa(_PESSOA_ID, celula_id=None)
@@ -378,8 +369,7 @@ def test_link_cell_still_rejects_inactive_cell(app) -> None:
 
 
 # ---------------------------------------------------------------------------
-# 5) D2 — transferência é capacidade derivada do papel admin PELO ADAPTER; o
-#    domínio (ensure_active_membro) recusa antes de qualquer mutação.
+# 5) O pastor conserva a recusa de permissão ao pedir outro destino.
 # ---------------------------------------------------------------------------
 def test_link_cell_pastor_cannot_transfer(app) -> None:
     pessoa = _pessoa(_PESSOA_ID, celula_id=_OLD_CELL)
