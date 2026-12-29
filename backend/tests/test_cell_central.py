@@ -142,6 +142,27 @@ def test_pending_reports_resolves_cell_and_leader(app) -> None:
     assert item["data"] == PAST.isoformat()
 
 
+def test_pending_reports_exposes_each_meeting_time_on_same_date(app) -> None:
+    cell = make_cell(cell_id=CELL, nome="A", lider_id=LP)
+    meetings = [
+        make_reuniao(reuniao_id="reu-noite", data=PAST, hora="20:30"),
+        make_reuniao(reuniao_id="reu-meia-noite", data=PAST, hora="00:00"),
+        make_reuniao(reuniao_id="reu-sem-hora", data=PAST, hora=None),
+    ]
+    session = _central_session(cells=[cell], reunioes=meetings)
+    response = _wire(app, session=session).get(
+        "/cell-central/pending-reports", headers=_AUTH
+    )
+    assert response.status_code == 200, response.text
+    assert [
+        (item["reuniao_id"], item["data"], item["hora"])
+        for item in response.json()["items"]
+    ] == [
+        ("reu-meia-noite", PAST.isoformat(), "00:00"),
+        ("reu-noite", PAST.isoformat(), "20:30"),
+    ]
+
+
 def test_pending_reports_excludes_sent_and_future(app) -> None:
     cell = make_cell(cell_id=CELL, nome="A", lider_id=LP)
     enviado = make_reuniao(

@@ -51,7 +51,7 @@ from app.services.pessoa_dedup import (
     lock_canonical_phone,
 )
 from app.services import pessoa_offboarding_service
-from app.services.celula_membro import ensure_active_membro
+from app.services.celula_membro import TransferenciaNaoAutorizadaError, ensure_active_membro
 from app.routers._common import Page, PaginationParams
 
 logger = logging.getLogger("pastorai.contacts")
@@ -1012,8 +1012,8 @@ def link_cell(
     follow-up promotion is performed by the database trigger
     `trg_link_cell_promote` when celula_id transitions to a value.
 
-    A person belongs to a single cell (delta-049): pastor/admin may create the
-    first link, but MOVING someone from one cell to another remains admin-only.
+    Pastor and admin can create or repeat the first link. A different current
+    cell requires the explicit transfer operation with an origin and audit.
     """
 
     try:
@@ -1053,20 +1053,26 @@ def link_cell(
             detail="Célula sem líder não pode receber contatos",
         )
 
-    # D2: transferir alguém que já está numa célula para OUTRA é uma CAPACIDADE
-    # decidida pelo domínio (pode_transferir); este adapter administrativo a
-    # deriva do papel admin — a dependência da rota já restringe qualquer
-    # vinculação à Central. A recusa (403 via handler global em app.main) acontece
-    # DENTRO do ensure, antes de desativar o vínculo antigo — por isso o espelho
-    # pessoas.celula_id só é tocado depois.
     igreja_uuid = uuid.UUID(current_user.igreja_id)
-    ensure_active_membro(
-        db,
-        igreja_id=igreja_uuid,
-        celula_id=celula.id,
-        pessoa_id=pessoa.id,
-        pode_transferir=current_user.has_role("admin"),
-    )
+    try:
+        # O serviço relê o espelho e o vínculo ativo sob lock, antes de escrever.
+        ensure_active_membro(
+            db,
+            igreja_id=igreja_uuid,
+            celula_id=celula.id,
+            pessoa_id=pessoa.id,
+            pode_transferir=False,
+        )
+    except TransferenciaNaoAutorizadaError:
+        if not current_user.has_role("admin"):
+            raise
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "error": "cell_link_changed",
+                "message": "O vínculo com a célula mudou. Atualize a ficha antes de continuar.",
+            },
+        ) from None
     pessoa.celula_id = celula.id
     db.flush()  # fires trg_link_cell_promote (acompanhamento -> consolidado)
     _resolve_cell_connection_queue_items(

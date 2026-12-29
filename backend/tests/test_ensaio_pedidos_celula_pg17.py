@@ -20,8 +20,10 @@ from app.config import get_settings
 from app.routers.cell_requests import _require_requests_enabled
 from tests.conftest_rls import rls_database_url  # noqa: F401
 from tests.test_cap20_u1_pg17 import engine, template  # noqa: F401 - fixtures reutilizadas
+from tests.test_cap20_u1_pg17_concorrencia import _Call, _Holder
 from tests.test_salvar_ao_mesmo_tempo_pg17 import (  # noqa: F401 - fixtures reutilizadas
     _celula,
+    _concluir_ou_esperar,
     _conta,
     _encontros,
     _executar,
@@ -175,6 +177,147 @@ def _retrato(engine) -> list:  # noqa: F811
     """Tudo o que uma decisão poderia mudar fora do próprio pedido."""
     return [_executar(engine, f"select t::text from {tabela} t order by 1")
             for tabela in ("celulas", "celula_membro", "pessoas", "user_roles", "multiplicacoes")]
+
+
+ORIGEM_INATIVA = {"detail": "A célula de origem está inativa"}
+ORIGEM_MUDOU = {"detail": "A liderança ou a célula de origem mudou desde a solicitação"}
+
+
+def _pedidos_e_eventos(engine, cena) -> list:  # noqa: F811
+    return [_executar(engine, f"select t::text from {tabela} t where igreja_id = :i order by 1",
+                      i=cena.igreja)
+            for tabela in ("celula_solicitacao", "celula_solicitacao_evento")]
+
+
+@pytest.mark.parametrize("tipo", [*CAMPOS, "multiplicacao"])
+def test_novo_pedido_exige_origem_ativa_ainda_que_a_lideranca_permaneca(engine, painel, tipo):  # noqa: F811
+    cena = _cenario(engine)
+    lista = painel.get("/cells/me/leading", headers=cena.lia["headers"])
+    assert (lista.status_code, [c["id"] for c in lista.json()]) == (200, [str(cena.celula)])
+    _executar(engine, "update celulas set ativo = false where id = :c", c=cena.celula)
+    lista = painel.get("/cells/me/leading", headers=cena.lia["headers"])
+    assert (lista.status_code, lista.json()) == (200, [])
+    assert _executar(engine, "select lider_id from celulas where id = :c", c=cena.celula) == [
+        (cena.lia["pessoa"],)]
+    antes = _retrato(engine)
+
+    fazer = _pedir(painel, cena, tipo)
+    resposta = fazer()
+    assert (resposta.status_code, resposta.json()) == (409, ORIGEM_INATIVA)
+    assert _pedidos_e_eventos(engine, cena) == [[], []]
+    assert _pedidos(painel, cena.lia) == _pedidos(painel, cena.paulo, "aguardando") == []
+    assert _retrato(engine) == antes
+
+    _executar(engine, "update celulas set ativo = true where id = :c", c=cena.celula)
+    criou = fazer()
+    assert (criou.status_code, criou.json()["status"]) == (201, "aguardando")
+    pedido = criou.json()["id"]
+    [na_fila] = _pedidos(painel, cena.paulo, "aguardando")
+    assert na_fila["id"] == pedido
+    detalhe = painel.get(f"/cell-requests/{pedido}", headers=cena.lia["headers"]).json()
+    assert [e["acao"] for e in detalhe["eventos"]] == ["criada"]
+    gravado = _pedidos_e_eventos(engine, cena)
+    repeticao = fazer()
+    assert (repeticao.status_code, repeticao.json()["detail"]) == (409, JA_ABERTO)
+    assert _pedidos_e_eventos(engine, cena) == gravado
+
+
+@pytest.mark.parametrize("mudanca", ["desativar", "trocar_lider"])
+def test_criacao_espera_mudanca_na_origem_em_transacao(engine, painel, mudanca):  # noqa: F811
+    cena = _cenario(engine)
+    terceiro = _Holder(engine)
+    chamada = _Call(_pedir(painel, cena, "alterar_dia"))
+    try:
+        if mudanca == "desativar":
+            terceiro.run("update celulas set ativo = false where id = :c", c=cena.celula)
+        else:
+            terceiro.run("update celulas set lider_id = :p where id = :c",
+                         p=cena.otto["pessoa"], c=cena.celula)
+        chamada.start()
+        _concluir_ou_esperar(engine, chamada)
+        esperou = chamada.is_alive()
+    finally:
+        terceiro.release(commit=True)
+    resposta = chamada.outcome()
+    esperado = (409, ORIGEM_INATIVA) if mudanca == "desativar" else (404, {"detail": "Célula não encontrada"})
+    assert (resposta.status_code, resposta.json()) == esperado
+    assert esperou
+    assert _pedidos_e_eventos(engine, cena) == [[], []]
+
+
+def test_origem_inativa_nao_muda_as_recusas_de_acesso_ou_de_destino(engine, painel):  # noqa: F811
+    cena, vizinha = _cenario(engine), _cenario(engine)
+    _executar(engine, "update celulas set ativo = false where id = :c", c=cena.outra)
+    for quem, alvo in ((cena.otto, cena.celula), (cena.nina, cena.outra),
+                       (vizinha.lia, cena.outra), (cena.lia, uuid.uuid4())):
+        negado = _pedir(painel, cena, "alterar_dia", quem=quem, celula=alvo)()
+        assert (negado.status_code, negado.json()) == (404, {"detail": "Célula não encontrada"})
+    fazer = _pedir(painel, cena, "alterar_dia")
+    sem_token = painel.post("/cell-requests", json={"celula_id": str(cena.celula), "tipo": "alterar_dia",
+                                                   "payload_proposto": _proposta(cena, "alterar_dia")})
+    assert sem_token.status_code == 401
+    _executar(engine, "update app_users set status = 'revogado' where id = :u", u=cena.lia["id"])
+    assert fazer().status_code == 403
+    _executar(engine, "update app_users set status = 'ativo' where id = :u", u=cena.lia["id"])
+    _executar(engine, "update celulas set lider_id = :p where id = :c",
+              p=cena.otto["pessoa"], c=cena.celula)
+    trocou = fazer()
+    assert (trocou.status_code, trocou.json()) == (404, {"detail": "Célula não encontrada"})
+    _executar(engine, "update celulas set lider_id = :p where id = :c",
+              p=cena.lia["pessoa"], c=cena.celula)
+    for tipo in DE_MEMBRO:
+        negado = _pedir(painel, cena, tipo)()
+        assert (negado.status_code, negado.json()["detail"]) == (403, SO_A_CENTRAL)
+    assert _pedidos_e_eventos(engine, cena) == [[], []]
+
+    legado = _aberto(engine, painel, cena, "transferir_membro")
+    antes = _pedidos_e_eventos(engine, cena)
+    destino = _aprovar(painel, cena.paulo, legado)()
+    assert (destino.status_code, destino.json()) == (
+        409, {"detail": "celula_destino_id: a célula de destino está inativa"})
+    assert _pedidos_e_eventos(engine, cena) == antes
+    assert fazer().status_code == 201
+
+
+def test_origem_inativa_preserva_historico_e_permite_rejeitar_pedido_anterior(engine, painel):  # noqa: F811
+    cena = _cenario(engine)
+    fazer = _pedir(painel, cena, "alterar_dia")
+    pedido = _aberto(engine, painel, cena, "alterar_dia")
+    assert _responder(painel, cena.paulo, pedido, "request-adjustment")().status_code == 200
+    proposta = {"dia_reuniao": "Sábado"}
+    reenviar = _refazer(painel, cena, pedido, proposta)
+    _executar(engine, "update celulas set ativo = false where id = :c", c=cena.celula)
+    antes = _pedidos_e_eventos(engine, cena)
+    negado = reenviar()
+    assert (negado.status_code, negado.json()) == (409, ORIGEM_MUDOU)
+    assert _pedidos_e_eventos(engine, cena) == antes
+
+    _executar(engine, "update celulas set ativo = true where id = :c", c=cena.celula)
+    assert reenviar().status_code == 200
+    _executar(engine, "update celulas set ativo = false where id = :c", c=cena.celula)
+    antes = _pedidos_e_eventos(engine, cena)
+    negado = _aprovar(painel, cena.paulo, pedido)()
+    assert (negado.status_code, negado.json()) == (409, ORIGEM_MUDOU)
+    assert _pedidos_e_eventos(engine, cena) == antes
+    assert _responder(painel, cena.paulo, pedido, "reject")().status_code == 200
+    assert _pedidos(painel, cena.paulo, "aguardando") == []
+    [anterior] = _pedidos(painel, cena.lia)
+    assert (anterior["id"], anterior["status"], anterior["observacao_central"]) == (
+        pedido, "rejeitada", RECADO)
+    detalhe = painel.get(f"/cell-requests/{pedido}", headers=cena.lia["headers"]).json()
+    assert [e["acao"] for e in detalhe["eventos"]] == [
+        "criada", "ajuste_solicitado", "reenviada", "rejeitada"]
+    _executar(engine, "update celulas set ativo = true where id = :c", c=cena.celula)
+    repetido = fazer()
+    assert repetido.status_code == 201 and repetido.json()["id"] != pedido
+    novo = repetido.json()["id"]
+    aprovar = _aprovar(painel, cena.paulo, novo)
+    assert aprovar().status_code == 200
+    _executar(engine, "update celulas set ativo = false where id = :c", c=cena.celula)
+    aprovado = _pedidos_e_eventos(engine, cena)
+    resposta = aprovar()
+    assert (resposta.status_code, resposta.json()["id"], resposta.json()["status"]) == (200, novo, "aprovada")
+    assert _pedidos_e_eventos(engine, cena) == aprovado
 
 
 # --------------------------------------------------------------------------
@@ -427,8 +570,9 @@ def test_dois_pedidos_iguais_ao_mesmo_tempo_abrem_um(engine, painel):  # noqa: F
         return _pedir(painel, cena, "alterar_dia"), _pedir(painel, cena, "alterar_dia"), cena
 
     for um, dois, cena in _encontros(engine, preparar):
-        assert (um.status_code, dois.status_code, dois.json()["detail"]) == (201, 409, JA_ABERTO)
-        assert [p["id"] for p in _pedidos(painel, cena.paulo)] == [um.json()["id"]]
+        criado, recusado = sorted((um, dois), key=lambda resposta: resposta.status_code)
+        assert (criado.status_code, recusado.status_code, recusado.json().get("detail")) == (201, 409, JA_ABERTO)
+        assert [p["id"] for p in _pedidos(painel, cena.paulo)] == [criado.json()["id"]]
 
 
 def test_duas_pessoas_da_central_aprovam_a_mesma_multiplicacao(engine, painel):  # noqa: F811

@@ -377,6 +377,7 @@ def _reject_member_tipo(tipo: str) -> None:
     status_code=status.HTTP_201_CREATED,
     dependencies=[Depends(_require_requests_enabled)],
 )
+@choque_vira_aviso
 def create_cell_request(
     body: CreateCellRequest,
     db: Session = Depends(get_db),
@@ -390,7 +391,7 @@ def create_cell_request(
     """
 
     # Ownership: só o líder da célula de origem abre a solicitação (404 senão).
-    cell = get_current_cell_for_leader(db, current_user, body.celula_id)
+    cell = get_current_cell_for_leader(db, current_user, body.celula_id, lock_for_share=True)
     igreja_id = uuid.UUID(current_user.igreja_id)
 
     # Membro (transferir/remover) é gerido pela Central, não pela tela do líder.
@@ -402,6 +403,10 @@ def create_cell_request(
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
         ) from exc
+    if not cell.ativo:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail="A célula de origem está inativa"
+        )
 
     # W3.2A: nenhuma pessoa referenciada no payload (alvo de transferir/remover,
     # anfitrião/auxiliar propostos, novo líder/membros da multiplicação) pode
@@ -423,8 +428,7 @@ def create_cell_request(
             detail="Já existe uma solicitação aberta conflitante para esta célula",
         )
 
-    actor = resolve_actor_pessoa_id(db, current_user)
-    solicitante_id = uuid.UUID(actor) if actor else None
+    solicitante_id = cell.lider_id
     motivo = (body.motivo or "").strip() or None
 
     solicitacao = CelulaSolicitacao(
