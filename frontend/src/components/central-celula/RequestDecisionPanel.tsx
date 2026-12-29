@@ -9,7 +9,7 @@
  *     antes de enviar; 422 do servidor vira mensagem no campo).
  * Cada ação recarrega a fila via onDecided. Copy pt-BR (E17).
  */
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { DsBanner } from "@/components/ds/Banner";
 import { DsButton } from "@/components/ds/Button";
@@ -18,9 +18,10 @@ import { DsIconButton } from "@/components/ds/IconButton";
 import { StatusPill, type PillTone } from "@/components/dashboard/StatusPill";
 import { Icon } from "@/lib/icons";
 import { ApiError } from "@/lib/dashboard-api";
-import { canBeAdjusted, proposalRows, refusalText, requestTypeLabel } from "@/lib/cell-request-view";
+import { canBeAdjusted, MULTIPLICATION_LEADER_MISSING, proposalRows, refusalText, requestTypeLabel } from "@/lib/cell-request-view";
 import {
   approveRequest,
+  CellRequestLeaderMissingError,
   getRequest,
   rejectRequest,
   requestAdjustment,
@@ -44,15 +45,7 @@ export function RequestStatusPill({ status }: { status: string }) {
 
 type Mode = null | "reject" | "adjust";
 
-export function RequestDecisionPanel({
-  token,
-  request: initialRequest,
-  onDecided,
-  onReconciled,
-  onToast,
-  onClose,
-  focusOnOpen = false,
-}: {
+type RequestDecisionProps = {
   token: string;
   request: CellRequest;
   onDecided: (updated: CellRequest) => void;
@@ -61,19 +54,43 @@ export function RequestDecisionPanel({
   /** Fechar o detalhe (útil no mobile empilhado). */
   onClose?: () => void;
   focusOnOpen?: boolean;
-}) {
+};
+
+export function RequestDecisionPanel(props: RequestDecisionProps) {
+  const { token, request } = props;
+  const context = JSON.stringify([token, request.id, request.tipo, request.celula_id, request.solicitante_id]);
+  return <RequestDecision key={context} {...props} />;
+}
+
+function requestVersion(request: CellRequest): string {
+  return JSON.stringify([request.status, request.updated_at, request.versao_proposta]);
+}
+
+function RequestDecision({
+  token,
+  request: initialRequest,
+  onDecided,
+  onReconciled,
+  onToast,
+  onClose,
+  focusOnOpen = false,
+}: RequestDecisionProps) {
   const detailRef = useRef<HTMLElement>(null);
   useEffect(() => {
     if (!focusOnOpen) return;
     detailRef.current?.scrollIntoView?.({ block: "start" });
     detailRef.current?.focus({ preventScroll: true });
   }, [focusOnOpen]);
-  const inFlight = useRef(false);
+  const inFlight = useRef<symbol | null>(null);
+  const initialVersion = requestVersion(initialRequest);
+  const [seenVersion, setSeenVersion] = useState(initialVersion);
   const [snapshot, setSnapshot] = useState<CellRequest | null>(null);
   const [needsCheck, setNeedsCheck] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   /** O que o servidor respondeu na última recusa, enquanto o pedido continua o mesmo. */
   const [refusal, setRefusal] = useState<string | null>(null);
+  // A última recusa pode mudar. A origem continua impedindo o reenvio na mesma versão.
+  const [adjustmentBlocked, setAdjustmentBlocked] = useState(false);
   const actionsRef = useRef<HTMLDivElement>(null);
   const noticeRef = useRef<HTMLDivElement>(null);
   // O aviso entra onde estavam os botões. Ele fica à vista com eles e recebe o foco, que
@@ -84,6 +101,10 @@ export function RequestDecisionPanel({
     if (!detailRef.current?.contains(document.activeElement)) noticeRef.current?.focus({ preventScroll: true });
   }, [notice]);
   const request = snapshot ?? initialRequest;
+  const version = requestVersion(request);
+  useLayoutEffect(() => () => {
+    inFlight.current = null;
+  }, [version]);
   const canDecide = request.status === "aguardando" || request.status === "ajuste_solicitado";
   const [confirmed, setConfirmed] = useState(false);
   const [mode, setMode] = useState<Mode>(null);
@@ -91,46 +112,69 @@ export function RequestDecisionPanel({
   const [fieldError, setFieldError] = useState<string | null>(null);
   const [busy, setBusy] = useState<null | "approve" | "reject" | "adjust">(null);
 
+  if (seenVersion !== initialVersion) {
+    setSeenVersion(initialVersion);
+    // A fila também recebe a versão que esta tela acabou de conferir.
+    if (!snapshot || requestVersion(snapshot) !== initialVersion) {
+      setSnapshot(null);
+      setNeedsCheck(false);
+      setNotice(null);
+      setRefusal(null);
+      setAdjustmentBlocked(false);
+      setConfirmed(false);
+      setMode(null);
+      setObservacao("");
+      setFieldError(null);
+      setBusy(null);
+    }
+  }
+
   /** Está com o líder para corrigir: o servidor só deixa a Central rejeitar. */
   const isReturned = request.status === "ajuste_solicitado";
   const isAbertura = request.tipo === "abrir_celula";
   const isNomeacao = request.tipo === "nomear_lider" || isAbertura;
   const isMultiplicacao = request.tipo === "multiplicacao";
   const proposal = proposalRows(request);
+  const allowsAdjustment = request.status === "aguardando" && !adjustmentBlocked && canBeAdjusted(request.tipo, null);
 
   /** Relê o pedido depois de uma decisão que não passou. O motivo da recusa só vale se ele não mudou. */
-  async function reconcile(refused: string | null) {
+  async function reconcile(refused: string | null, operation: symbol) {
     setRefusal(refused);
     setNeedsCheck(true);
     setConfirmed(false);
     setNotice("Conferindo a situação da solicitação…");
     try {
       const current = await getRequest(token, request.id);
+      if (inFlight.current !== operation) return;
       if (current.id !== request.id) throw new Error();
       setSnapshot(current);
       onReconciled?.(current);
       setNeedsCheck(false);
-      const unchanged = request.status === current.status
-        && request.updated_at != null
-        && request.updated_at === current.updated_at;
+      const unchanged = request.updated_at != null && requestVersion(current) === version;
       const reason = unchanged ? refused : null;
+      const blocked = unchanged && (adjustmentBlocked || !canBeAdjusted(current.tipo, reason));
+      const canAdjust = current.status === "aguardando" && !blocked && canBeAdjusted(current.tipo, null);
+      setAdjustmentBlocked(blocked);
       setRefusal(reason);
-      if (mode === "adjust" && (current.status !== "aguardando" || !canBeAdjusted(current.tipo, reason))) setMode(null);
-      setNotice(reason ? refusalText(request.tipo, reason) : (current.status === "aguardando" || current.status === "ajuste_solicitado"
+      if (mode === "adjust" && !canAdjust) setMode(null);
+      setNotice(reason ? refusalText(request.tipo, reason, canAdjust) : (current.status === "aguardando" || current.status === "ajuste_solicitado"
         ? "Situação atualizada. Revise a solicitação antes de decidir novamente."
         : "A situação atual foi confirmada. Esta solicitação não aceita outra decisão."));
     } catch {
-      setNotice("Não foi possível confirmar a situação. Confira novamente antes de decidir.");
+      if (inFlight.current === operation) {
+        setNotice("Não foi possível confirmar a situação. Confira novamente antes de decidir.");
+      }
     }
   }
 
   async function retryRead() {
     if (inFlight.current) return;
-    inFlight.current = true;
+    const operation = Symbol();
+    inFlight.current = operation;
     try {
-      await reconcile(refusal);
+      await reconcile(refusal, operation);
     } finally {
-      inFlight.current = false;
+      if (inFlight.current === operation) inFlight.current = null;
     }
   }
 
@@ -142,7 +186,8 @@ export function RequestDecisionPanel({
 
   async function approve() {
     if (inFlight.current || needsCheck || request.status !== "aguardando" || (isNomeacao && !confirmed)) return;
-    inFlight.current = true;
+    const operation = Symbol();
+    inFlight.current = operation;
     setBusy("approve");
     setFieldError(null);
     try {
@@ -150,26 +195,33 @@ export function RequestDecisionPanel({
         ? (globalThis.crypto?.randomUUID?.() ?? `mult-${request.id}-${Date.now()}`)
         : undefined;
       const updated = await approveRequest(token, request.id, key, isNomeacao ? { confirmar_execucao: confirmed, versao_proposta: request.versao_proposta! } : undefined, request.updated_at);
+      if (inFlight.current !== operation) return;
       onToast({ kind: "ok", text: "Solicitação aprovada." });
       onDecided(updated);
     } catch (err) {
-      if (requiresRead(err)) await reconcile(refusedWith(err));
+      if (inFlight.current !== operation) return;
+      if (isMultiplicacao && err instanceof CellRequestLeaderMissingError) {
+        await reconcile(MULTIPLICATION_LEADER_MISSING, operation);
+      } else if (requiresRead(err)) await reconcile(refusedWith(err), operation);
       else onToast({ kind: "err", text: err instanceof ApiError ? err.message : "Não foi possível aprovar a solicitação." });
     } finally {
-      inFlight.current = false;
-      setBusy(null);
+      if (inFlight.current === operation) {
+        inFlight.current = null;
+        setBusy(null);
+      }
     }
   }
 
   async function submitObservacao() {
-    if (inFlight.current || needsCheck || !canDecide || !mode || (mode === "adjust" && request.status !== "aguardando")) return;
+    if (inFlight.current || needsCheck || !canDecide || !mode || (mode === "adjust" && !allowsAdjustment)) return;
     const text = observacao.trim();
     if (!text) {
       setFieldError("Escreva uma observação para o líder.");
       return;
     }
     const action = mode === "reject" ? "reject" : "adjust";
-    inFlight.current = true;
+    const operation = Symbol();
+    inFlight.current = operation;
     setBusy(action);
     setFieldError(null);
     try {
@@ -177,25 +229,29 @@ export function RequestDecisionPanel({
         action === "reject"
           ? await rejectRequest(token, request.id, text, request.updated_at)
           : await requestAdjustment(token, request.id, text, request.updated_at);
+      if (inFlight.current !== operation) return;
       onToast({
         kind: "ok",
         text: action === "reject" ? "Solicitação rejeitada." : "Ajuste solicitado ao líder.",
       });
       onDecided(updated);
     } catch (err) {
+      if (inFlight.current !== operation) return;
       const message =
         err instanceof ApiError ? err.message : "Não foi possível concluir a decisão.";
       // 422 (observação ausente/ inválida) vira mensagem no campo.
       if (err instanceof ApiError && err.status === 422) {
         setFieldError(message);
       } else if (requiresRead(err)) {
-        await reconcile(refusedWith(err));
+        await reconcile(refusedWith(err), operation);
       } else {
         onToast({ kind: "err", text: message });
       }
     } finally {
-      inFlight.current = false;
-      setBusy(null);
+      if (inFlight.current === operation) {
+        inFlight.current = null;
+        setBusy(null);
+      }
     }
   }
 
@@ -337,7 +393,7 @@ export function RequestDecisionPanel({
                   <Icon name="check" />
                   <span>Aprovar</span>
                 </DsButton>
-                {canBeAdjusted(request.tipo, refusal) ? (
+                {allowsAdjustment ? (
                   <DsButton variant="secondary" onClick={() => setMode("adjust")} disabled={anyBusy}>
                     <Icon name="refresh" />
                     <span>Pedir ajuste</span>

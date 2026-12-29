@@ -12,7 +12,7 @@ import "../cells/operations-ux-v2.css";
  * próxima reunião, das solicitações ou dos avisos (primeira fonte disponível).
  * Campos sensíveis NUNCA são salvos direto — abrem a Solicitação (RF-14).
  */
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { DsBanner } from "@/components/ds/Banner";
 import { DsButton } from "@/components/ds/Button";
@@ -49,8 +49,9 @@ import {
 } from "./SensitiveFieldRequestModal";
 import { MultiplicationRequestModal } from "./MultiplicationRequestModal";
 import { MaterialsFeed } from "./MaterialsFeed";
-import { formatMeetingDate } from "./format";
+import { formatMeetingDate, formatMeetingTime } from "./format";
 import type { CellToast } from "./types";
+import { useRequestFormScope } from "./useRequestFormScope";
 
 /** Contexto exibido no cabeçalho da célula (nome + dados de agenda/cobertura). Os
  *  campos sensíveis vêm de fetchCellDetail; nome tem fallback via getMyLedCells.
@@ -80,7 +81,7 @@ const CELL_SENSITIVE: { tipo: SensitiveCellRequestType; label: string }[] = [
 ];
 
 export function MinhaCelulaLider() {
-  const { token, expireSession } = useAuth();
+  const { user, token, expireSession } = useAuth();
 
   const [cellId, setCellId] = useState<string | null>(null);
   const [members, setMembers] = useState<CellMember[]>([]);
@@ -95,10 +96,28 @@ export function MinhaCelulaLider() {
   const [loading, setLoading] = useState(true);
   const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const meetingContext = JSON.stringify([Boolean(token), user?.appUserId, user?.churchId]);
+  const meetingRead = useRequestFormScope(meetingContext, token ?? undefined);
+  const [loadedContext, setLoadedContext] = useState(meetingContext);
+  const resolvedCell = useRef<string | null>(null);
+  if (loadedContext !== meetingContext) {
+    setLoadedContext(meetingContext);
+    setCellId(null);
+    setReunioes([]);
+    setSelectedReuniaoId("");
+    setLoaded(false);
+    setLoading(Boolean(token));
+    setError(null);
+  }
 
   const [showPlan, setShowPlan] = useState(false);
-  const [showMult, setShowMult] = useState(false);
-  const [sensitive, setSensitive] = useState<SensitiveCellRequestType | null>(null);
+  const requestContext = JSON.stringify([Boolean(token), user?.appUserId, user?.churchId, cellId]);
+  const [requestForm, setRequestForm] = useState<{
+    type: SensitiveCellRequestType | "multiplicacao";
+    context: string;
+  } | null>(null);
+  if (requestForm && requestForm.context !== requestContext) setRequestForm(null);
+  const requestType = requestForm?.context === requestContext ? requestForm.type : null;
   const [requestsReload, setRequestsReload] = useState(0);
   const [noticesReload, setNoticesReload] = useState(0);
 
@@ -121,17 +140,25 @@ export function MinhaCelulaLider() {
   const load = useCallback(
     async (mode: "initial" | "retry") => {
       if (!token) return;
+      const revision = ++meetingRead.current;
+      const isCurrent = () => meetingRead.current === revision;
       if (mode === "initial") setLoading(true);
       setError(null);
       try {
         // A próxima reunião pode pertencer a uma célula em que a pessoa é membro.
         const [resolved] = await getMyLedCells(token);
+        if (!isCurrent()) return;
+        const nextCellId = resolved?.id ?? null;
+        if (resolvedCell.current !== nextCellId) {
+          resolvedCell.current = nextCellId;
+          setReunioes([]);
+          setSelectedReuniaoId("");
+        }
+        setCellId(nextCellId);
         if (!resolved) {
-          setCellId(null);
           setLoaded(true);
           return;
         }
-        setCellId(resolved.id);
 
         // Detalhe (dia/horário/cobertura) é opcional para o hero: se a leitura
         // falhar, o painel segue com nome + contadores (não quebra a tela).
@@ -143,30 +170,41 @@ export function MinhaCelulaLider() {
             return new Set<string>();
           }),
         ]);
+        if (!isCurrent()) return;
         setMembers(membersRes.members);
         setReunioes(reunioesRes);
         setCellCtx({nome: resolved.nome ?? "Sua célula",diaReuniao:null,horario:null,coberturaEspiritual:null});
-        void fetchCellDetail(token, resolved.id).then(detail => setCellCtx({nome: detail.nome,diaReuniao:detail.diaReuniao,horario:detail.horario,coberturaEspiritual:detail.coberturaEspiritual})).catch(handleSessionError);
+        void fetchCellDetail(token, resolved.id).then(detail => {
+          if (isCurrent()) setCellCtx({ nome: detail.nome, diaReuniao: detail.diaReuniao, horario: detail.horario, coberturaEspiritual: detail.coberturaEspiritual });
+        }).catch((err: unknown) => {
+          if (isCurrent()) handleSessionError(err);
+        });
         // A lista vem da mais nova para a mais antiga: a primeira pode ainda nem ter acontecido.
         const deveRelatorio = reunioesRes.find((reuniao) => pendentes.has(reuniao.id));
-        setSelectedReuniaoId((prev) => prev || (deveRelatorio ?? reunioesRes[0])?.id || "");
+        setSelectedReuniaoId((prev) => reunioesRes.some((reuniao) => reuniao.id === prev)
+          ? prev : (deveRelatorio ?? reunioesRes[0])?.id ?? "");
 
         setLoaded(true);
       } catch (err) {
+        if (!isCurrent()) return;
+        if (err instanceof SessionExpiredError || (err instanceof ApiError && err.status === 403)) {
+          setReunioes([]);
+          setSelectedReuniaoId("");
+        }
         if (handleSessionError(err)) return;
         setError(
           err instanceof ApiError ? err.message : "Não foi possível carregar sua célula.",
         );
       } finally {
-        setLoading(false);
+        if (isCurrent()) setLoading(false);
       }
     },
-    [token, handleSessionError],
+    [token, meetingRead, handleSessionError],
   );
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     void load("initial");
-  }, [load]);
+  }, [load, meetingContext]);
 
   useEffect(() => {
     if (!token || activeArea !== "materiais") return;
@@ -218,8 +256,8 @@ export function MinhaCelulaLider() {
     setSelectedReuniaoId(created.id);
   }
 
-  function openSensitive(tipo: SensitiveCellRequestType) {
-    setSensitive(tipo);
+  function openRequestForm(type: SensitiveCellRequestType | "multiplicacao") {
+    setRequestForm({ type, context: requestContext });
   }
 
   const showSkeleton = loading && !loaded;
@@ -320,12 +358,16 @@ export function MinhaCelulaLider() {
                           value={selectedReuniaoId}
                           onChange={(e) => setSelectedReuniaoId(e.target.value)}
                         >
-                          {reunioes.map((r) => (
-                            <option key={r.id} value={r.id}>
-                              {formatMeetingDate(r.data)}
-                              {r.tema ? ` — ${r.tema}` : ""}
-                            </option>
-                          ))}
+                          {reunioes.map((r) => {
+                            const time = formatMeetingTime(r.hora);
+                            return (
+                              <option key={r.id} value={r.id}>
+                                {time ? `${time} · ` : ""}
+                                {formatMeetingDate(r.data)}
+                                {r.tema ? ` — ${r.tema}` : ""}
+                              </option>
+                            );
+                          })}
                         </select>
                       </div>
                     )}
@@ -375,7 +417,8 @@ export function MinhaCelulaLider() {
                 <div className="mc-area-panel">
                   {token && cellId && !isHidden("pedidoNomearLider") ? <NomeacaoForm token={token} cellId={cellId} onCreated={() => setRequestsReload(n => n + 1)} /> : null}
                   <MyRequestsList
-                    token={token!}
+                    token={token}
+                    editorContext={requestContext}
                     reloadToken={requestsReload}
                     onToast={flashToast}
                   />
@@ -398,7 +441,7 @@ export function MinhaCelulaLider() {
                             key={f.tipo}
                             variant="default"
                             size="sm"
-                            onClick={() => openSensitive(f.tipo)}
+                            onClick={() => openRequestForm(f.tipo)}
                           >
                             <Icon name="lock" />
                             <span>{f.label}</span>
@@ -407,7 +450,7 @@ export function MinhaCelulaLider() {
                         <Button
                           variant="default"
                           size="sm"
-                          onClick={() => setShowMult(true)}
+                          onClick={() => openRequestForm("multiplicacao")}
                         >
                           <Icon name="send" />
                           <span>Solicitar multiplicação</span>
@@ -432,24 +475,26 @@ export function MinhaCelulaLider() {
         />
       ) : null}
 
-      {showMult && token && cellId ? (
+      {requestType === "multiplicacao" && token && cellId ? (
         <MultiplicationRequestModal
           token={token}
+          editorContext={requestContext}
           cellId={cellId}
           members={activeMembers}
-          onClose={() => setShowMult(false)}
+          onClose={() => setRequestForm(null)}
           onToast={flashToast}
           onCreated={() => setRequestsReload((n) => n + 1)}
         />
       ) : null}
 
-      {sensitive && token && cellId ? (
+      {requestType && requestType !== "multiplicacao" && token && cellId ? (
         <SensitiveFieldRequestModal
           token={token}
+          editorContext={requestContext}
           cellId={cellId}
-          tipo={sensitive}
+          tipo={requestType}
           members={activeMembers}
-          onClose={() => setSensitive(null)}
+          onClose={() => setRequestForm(null)}
           onToast={flashToast}
           onCreated={() => setRequestsReload((n) => n + 1)}
         />

@@ -32,6 +32,7 @@ import type { CellMember } from "@/lib/cells-api";
 import { outsiderLabel } from "@/lib/cell-request-view";
 import { ReturnedRequestNote } from "./ReturnedRequestNote";
 import type { FlashToast } from "./types";
+import { useRequestFormScope } from "./useRequestFormScope";
 
 const HORA_RE = /^([01][0-9]|2[0-3]):[0-5][0-9]$/;
 
@@ -47,6 +48,7 @@ const DAYS = [
 
 export function MultiplicationRequestModal({
   token,
+  editorContext,
   cellId,
   members,
   request,
@@ -55,6 +57,7 @@ export function MultiplicationRequestModal({
   onCreated,
 }: {
   token: string;
+  editorContext?: string;
   cellId: string;
   /** Membros ativos da célula (candidatos a novo líder / transferidos). */
   members: CellMember[];
@@ -95,6 +98,8 @@ export function MultiplicationRequestModal({
   const [dataPrevista, setDataPrevista] = useState(String(asked.data_prevista ?? ""));
   const [descendencia, setDescendencia] = useState(String(asked.descendencia ?? ""));
   const [busy, setBusy] = useState(false);
+  const scopedResponse = !request || editorContext !== undefined;
+  const scope = useRequestFormScope(editorContext ?? token, cellId);
   const [error, setError] = useState<string | null>(null);
   // O erro entra logo acima dos botões e os empurra para baixo: a janela acompanha.
   const footRef = useRef<HTMLDivElement>(null);
@@ -193,11 +198,13 @@ export function MultiplicationRequestModal({
       ...optionalField("data_prevista", dataPrevista),
       descendencia: descendencia.trim() || null,
     };
+    const generation = scope.current;
     setBusy(true);
     setError(null);
     try {
       if (request) await resubmitRequest(token, request.id, payload);
       else await createRequest(token, { celula_id: cellId, tipo: "multiplicacao", payload_proposto: payload });
+      if (scopedResponse && scope.current !== generation) return;
       onToast({
         kind: "ok",
         text: request ? "Solicitação reenviada." : "Solicitação de multiplicação enviada para aprovação.",
@@ -205,6 +212,7 @@ export function MultiplicationRequestModal({
       onCreated();
       onClose();
     } catch (err) {
+      if (scopedResponse && scope.current !== generation) return;
       const text =
         err instanceof CellRequestConflictError
           ? err.message
@@ -212,9 +220,9 @@ export function MultiplicationRequestModal({
             ? err.message
             : "Não foi possível enviar a solicitação.";
       setError(text);
-      onToast({ kind: "err", text });
+      if (request || !(err instanceof CellRequestConflictError)) onToast({ kind: "err", text });
     } finally {
-      setBusy(false);
+      if (!scopedResponse || scope.current === generation) setBusy(false);
     }
   }
 

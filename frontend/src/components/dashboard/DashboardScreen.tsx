@@ -19,7 +19,7 @@
  */
 import {
   useCallback,
-  useEffect,
+  useEffect, useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -80,6 +80,8 @@ import { fetchUpcomingEvents, type EventItem } from "@/lib/events-api";
 import { isHidden } from "@/lib/hidden-features";
 import { Icon, type IconKey } from "@/lib/icons";
 import { canSee } from "@/lib/permissions";
+import { FirstCellLinkConflict } from "@/components/contacts/FirstCellLinkConflict";
+import { firstCellLinkErrorMessage, firstCellLinkReviewReason, useFirstCellLink, type FirstCellLinkReview } from "@/components/contacts/useFirstCellLink";
 import { usePermissions } from "@/lib/permissions-context";
 import { normalizeRoles, ROLE_DEFS, sortedRoles } from "@/lib/roles";
 import { useHashRoute } from "@/lib/use-hash-route";
@@ -223,6 +225,7 @@ interface SummaryRow {
 
 export function DashboardScreen() {
   const { user, token, expireSession } = useAuth();
+  const firstCellLink = useFirstCellLink(token, user?.appUserId, user?.churchId);
   const { matrix } = usePermissions();
   const [, navigate] = useHashRoute();
 
@@ -265,9 +268,13 @@ export function DashboardScreen() {
   const [queueExpanded, setQueueExpanded] = useState(false);
 
   const [busyItemId, setBusyItemId] = useState<string | null>(null);
+  const queueBusy = busyItemId !== null || firstCellLink.isPending();
   const [resolvingIds, setResolvingIds] = useState<Set<string>>(new Set());
   const [conflicts, setConflicts] = useState<Record<string, string>>({});
   const [modal, setModal] = useState<ModalState | null>(null);
+  useLayoutEffect(() => {
+    setModal(current => current?.kind === "linkCell" ? null : current);
+  }, [firstCellLink]);
   const [toast, setToast] = useState<Toast | null>(null);
   const [queueFocusRequest, setQueueFocusRequest] = useState(0);
 
@@ -967,10 +974,13 @@ export function DashboardScreen() {
 
   const handleLinkCell = useCallback(
     async (item: WorkItem, celulaId: string) => {
-      if (!canUseCellLink || !token || !item.pessoaId) return;
-      setBusyItemId(item.id);
+      const personId = item.pessoaId;
+      const open = modalRef.current;
+      if (!canUseCellLink || !token || !personId || open?.kind !== "linkCell"
+        || open.item.id !== item.id || !firstCellLink.begin(personId)) return;
       try {
-        await linkCell(token, item.pessoaId, celulaId);
+        await linkCell(token, personId, celulaId);
+        if (!firstCellLink.isCurrent()) return;
         const currentModal = modalRef.current;
         const ownsOrClosedModal =
           currentModal == null ||
@@ -984,16 +994,15 @@ export function DashboardScreen() {
         );
         if (ownsOrClosedModal) setQueueFocusRequest((request) => request + 1);
       } catch (err) {
-        if (handleSessionError(err)) return;
-        flashToast({
-          kind: "err",
-          text: err instanceof ApiError ? err.message : "Não foi possível conectar.",
-        });
+        if (!firstCellLink.isCurrent() || handleSessionError(err)) return;
+        const reason = firstCellLinkReviewReason(err);
+        if (reason) firstCellLink.block(personId, reason);
+        else flashToast({ kind: "err", text: firstCellLinkErrorMessage(err) });
       } finally {
-        setBusyItemId((current) => (current === item.id ? null : current));
+        firstCellLink.end(personId);
       }
     },
-    [canUseCellLink, token, flashToast, removeWithAnim, handleSessionError],
+    [canUseCellLink, token, flashToast, removeWithAnim, handleSessionError, firstCellLink],
   );
 
   const handleResolve = useCallback(
@@ -1384,7 +1393,7 @@ export function DashboardScreen() {
                               managesQueue ||
                               (user != null && item.responsavelId === user.appUserId)
                             }
-                            busy={busyItemId !== null}
+                            busy={queueBusy}
                             resolving={resolvingIds.has(item.id)}
                             conflict={conflicts[item.id] ?? null}
                             onAssume={handleAssume}
@@ -1534,10 +1543,11 @@ export function DashboardScreen() {
       (modal.kind !== "message" || modal.item.canMessage) ? (
         <ActionModal
           modal={modal}
+          linkReview={modal.kind === "linkCell" && modal.item.pessoaId ? firstCellLink.reviewFor(modal.item.pessoaId) : undefined}
           canReassign={managesQueue}
           members={members}
           cells={cells}
-          busy={busyItemId !== null}
+          busy={queueBusy}
           onClose={() => setModal(null)}
           onAssign={handleAssign}
           onMessage={handleMessage}
@@ -1571,6 +1581,7 @@ export function DashboardScreen() {
 // ---------------------------------------------------------------------------
 function ActionModal({
   modal,
+  linkReview,
   canReassign,
   members,
   cells,
@@ -1582,6 +1593,7 @@ function ActionModal({
   onResolve,
 }: {
   modal: ModalState;
+  linkReview: FirstCellLinkReview | undefined;
   canReassign: boolean;
   members: TeamLookupMember[];
   cells: Cell[];
@@ -1652,7 +1664,11 @@ function ActionModal({
         </div>
       ) : null}
 
-      {kind === "linkCell" ? (
+      {kind === "linkCell" && linkReview && item.pessoaId ? (
+        <FirstCellLinkConflict key={item.pessoaId} personId={item.pessoaId} reason={linkReview} />
+      ) : null}
+
+      {kind === "linkCell" && !linkReview ? (
         <div className="dh-picker">
           {activeCells.length === 0 ? (
             <p className="dh-picker-empty">Nenhuma célula ativa com líder disponível.</p>

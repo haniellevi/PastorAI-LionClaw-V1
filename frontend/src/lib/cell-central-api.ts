@@ -30,6 +30,8 @@ export interface PendingReportItem {
   lider_nome: string;
   /** ISO date (YYYY-MM-DD). */
   data: string;
+  /** Hora da própria reunião (HH:mm). Ausente nas versões anteriores da API. */
+  hora?: string | null;
 }
 
 /** Página de relatórios pendentes (PendingReportsPage). */

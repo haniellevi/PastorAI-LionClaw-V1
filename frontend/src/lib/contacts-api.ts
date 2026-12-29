@@ -21,6 +21,7 @@ import {
   ApiError,
   authedFetch,
   isRecord,
+  linkCell,
   readDetail,
   type Page,
 } from "./dashboard-api";
@@ -502,15 +503,7 @@ export async function linkContactCell(
   contactId: string,
   celulaId: string,
 ): Promise<Contact> {
-  const res = await authedFetch(token, `/contacts/${contactId}/cell`, {
-    method: "POST",
-    body: JSON.stringify({ celulaId }),
-  });
-  if (!res.ok) {
-    const detail = await readDetail(res);
-    throw new ApiError(res.status, detail ?? "Não foi possível conectar à célula.");
-  }
-  return (await res.json()) as Contact;
+  return linkCell(token, contactId, celulaId);
 }
 
 /**

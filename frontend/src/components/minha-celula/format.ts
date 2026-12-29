@@ -33,6 +33,19 @@ export function formatMeetingDate(iso: string): string {
   return wd ? `${wd}, ${long}` : long;
 }
 
+/** Hora local registrada na reunião, sem interpretar como timestamp. */
+export function formatMeetingTime(value: string | null | undefined): string | null {
+  return typeof value === "string" && value.length === 5 && /^(?:[01][0-9]|2[0-3]):[0-5][0-9]$/.test(value)
+    ? value
+    : null;
+}
+
+export function formatMeetingReportDate(iso: string, value: string | null | undefined): string {
+  const date = formatLongDate(iso);
+  const time = formatMeetingTime(value);
+  return time ? `${date} às ${time}` : date;
+}
+
 /** "8 de julho de 2026 · 20:15" — timestamp ISO-8601 de publicação. */
 export function formatPublishedAt(iso: string | null): string {
   if (!iso) return "";

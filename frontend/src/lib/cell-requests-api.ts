@@ -112,6 +112,14 @@ export class CellRequestConflictError extends ApiError {
   }
 }
 
+/** A aprovação encontrou a ficha de liderança indisponível. */
+export class CellRequestLeaderMissingError extends ApiError {
+  constructor(message: string) {
+    super(422, message);
+    this.name = "CellRequestLeaderMissingError";
+  }
+}
+
 /** Algumas recusas citam o nome interno do campo, da regra ou da situação; na tela fica só a frase. */
 function inPlainWords(detail: string): string {
   if (detail.includes("em ajuste_solicitado")) {
@@ -248,7 +256,12 @@ export async function approveRequest(
     body: JSON.stringify({ idempotency_key: idempotencyKey ?? null, ...nomeacao, ...onScreenVersion(updatedAt) }),
   });
   if (!res.ok) {
-    throw new ApiError(res.status, await detailOrFallback(res, "Não foi possível aprovar a solicitação."));
+    const detail = await readDetail(res);
+    const message = detail ? inPlainWords(detail) : "Não foi possível aprovar a solicitação.";
+    if (res.status === 422 && detail === "liderId: pessoa não encontrada nesta igreja") {
+      throw new CellRequestLeaderMissingError(message);
+    }
+    throw new ApiError(res.status, message);
   }
   return (await res.json()) as CellRequest;
 }

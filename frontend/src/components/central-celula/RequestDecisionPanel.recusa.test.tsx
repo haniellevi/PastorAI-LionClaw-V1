@@ -50,9 +50,9 @@ const botao = (nome: string) =>
   [...container.querySelectorAll("button")].find((b) => b.textContent === nome) as HTMLButtonElement;
 const aviso = () => container.querySelector(".ds-banner-body")?.textContent;
 const caixa = () => container.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
-const abrir = (request: CellRequest) =>
+const abrir = (request: CellRequest, token = "fake") =>
   act(async () =>
-    root.render(<RequestDecisionPanel token="fake" request={request} onDecided={onDecided} onToast={onToast} />),
+    root.render(<RequestDecisionPanel token={token} request={request} onDecided={onDecided} onToast={onToast} />),
   );
 
 async function escrever(texto: string) {
@@ -220,7 +220,7 @@ it("quando o pedido muda, a confirmação marcada volta desmarcada", async () =>
 describe("Pedir ajuste só aparece quando o líder consegue corrigir e reenviar", () => {
   const ORIGEM = "A liderança ou a célula de origem mudou desde a solicitação";
   const ORIGEM_NA_TELA =
-    "A célula trocou de líder ou foi desativada depois deste pedido. Rejeite para liberar um pedido novo do líder atual.";
+    "A célula trocou de líder ou foi desativada depois deste pedido. Rejeite este pedido. Um novo pedido exige uma célula ativa e deve ser feito pelo líder atual.";
   const botoes = () => [...container.querySelectorAll(".req-decide button")].map((b) => b.textContent);
 
   it.each(["transferir_membro", "remover_membro"])("%s: nunca aparece", async (tipo) => {
@@ -240,6 +240,94 @@ describe("Pedir ajuste só aparece quando o líder consegue corrigir e reenviar"
     await CAMINHOS[0][1]();
     expect(aviso()).toBe(REVISE);
     expect(botoes()).toEqual(["Aprovar", "Pedir ajuste", "Rejeitar"]);
+  });
+
+  it("uma segunda recusa na mesma versão não reabre o ajuste e a rejeição continua disponível", async () => {
+    const multiplicacao = pedido({ tipo: "multiplicacao" });
+    releitura = multiplicacao;
+    decisao = () => responder({ detail: ORIGEM }, 409);
+    await abrir(multiplicacao);
+    await CAMINHOS[0][1]();
+    expect(botao("Pedir ajuste")).toBeUndefined();
+
+    decisao = () => responder({ detail: "liderId: pessoa já lidera uma célula ativa" }, 409);
+    await CAMINHOS[0][1]();
+    expect(aviso()).toContain("Quem vai liderar a célula nova já lidera outra.");
+    expect(aviso()).not.toContain("Toque em Pedir ajuste");
+    expect(botoes()).toEqual(["Aprovar", "Rejeitar"]);
+
+    decisao = () => responder({ ...multiplicacao, status: "rejeitada", updated_at: DEPOIS });
+    await CAMINHOS[1][1]();
+    expect(decisoes.map(({ rota, corpo }) => [rota, corpo.expected_updated_at])).toEqual([
+      ["approve", NA_TELA], ["approve", NA_TELA], ["reject", NA_TELA],
+    ]);
+    expect(onDecided).toHaveBeenCalledWith(expect.objectContaining({ status: "rejeitada" }));
+  });
+
+  it.each(["pedido", "contexto", "versão"] as const)("reavalia após mudança de %s na tela", async (mudanca) => {
+    decisao = () => responder({ detail: ORIGEM }, 409);
+    await abrir(pedido());
+    await CAMINHOS[0][1]();
+    expect(botao("Pedir ajuste")).toBeUndefined();
+
+    const diferente = pedido({
+      id: mudanca === "pedido" ? "s2" : "s1",
+      updated_at: mudanca === "versão" ? DEPOIS : NA_TELA,
+    });
+    await abrir(diferente, mudanca === "contexto" ? "outro-token" : "fake");
+    expect(aviso()).toBeUndefined();
+    expect(botao("Pedir ajuste")).toBeDefined();
+    decisao = () => responder({ ...diferente, status: "rejeitada" });
+    await CAMINHOS[1][1]();
+    expect(decisoes[1]!.corpo.expected_updated_at).toBe(diferente.updated_at);
+    expect(onDecided).toHaveBeenCalledWith(expect.objectContaining({ id: diferente.id, status: "rejeitada" }));
+  });
+
+  it("ignora a releitura pendente de uma conta anterior", async () => {
+    const servidor = globalThis.fetch;
+    let continuar = () => {};
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      if (init?.method !== "POST") await new Promise<void>((resolve) => { continuar = resolve; });
+      return servidor(url, init);
+    }));
+    decisao = () => responder({ detail: ORIGEM }, 409);
+    await abrir(pedido());
+    await CAMINHOS[0][1]();
+    expect(aviso()).toBe("Conferindo a situação da solicitação…");
+
+    await abrir(pedido(), "outra-conta");
+    await act(async () => continuar());
+    expect(aviso()).toBeUndefined();
+    expect(botao("Pedir ajuste")).toBeDefined();
+  });
+
+  it.each([false, true])("explica ficha ausente sem sugerir ajuste bloqueado (%s)", async (bloqueado) => {
+    releitura = pedido({ tipo: "multiplicacao" });
+    await abrir(releitura);
+    if (bloqueado) {
+      decisao = () => responder({ detail: ORIGEM }, 409);
+      await CAMINHOS[0][1]();
+    }
+    decisao = () => responder({ detail: "liderId: pessoa não encontrada nesta igreja" }, 422);
+    await CAMINHOS[0][1]();
+
+    const texto = "Não foi possível encontrar a ficha de quem vai liderar a nova célula.";
+    expect(aviso()).toBe(bloqueado
+      ? `${texto} Rejeite este pedido.`
+      : `${texto} Toque em Pedir ajuste para o líder escolher outra pessoa.`);
+    expect(Boolean(botao("Pedir ajuste"))).toBe(!bloqueado);
+    expect(onDecided).not.toHaveBeenCalled();
+    expect(onToast).not.toHaveBeenCalled();
+  });
+
+  it("ficha ausente de anfitrião não ganha o texto de ficha de líder", async () => {
+    releitura = pedido({ tipo: "multiplicacao" });
+    await abrir(releitura);
+    decisao = () => responder({ detail: "anfitriao_id: pessoa não encontrada nesta igreja" }, 422);
+    await CAMINHOS[0][1]();
+
+    expect(aviso()).toBeUndefined();
+    expect(onToast).toHaveBeenCalledWith({ kind: "err", text: "Pessoa não encontrada nesta igreja" });
   });
 
   it("quem estava escrevendo o ajuste volta para os botões", async () => {

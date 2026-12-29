@@ -11,13 +11,14 @@
  * Auto-carrega e recarrega quando `reloadToken` muda (ex.: após criar solicitação).
  * Estados: loading (skeleton) · empty · erro (retry).
  */
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { AberturaForm } from "../enviar/AberturaForm";
 import { NomeacaoForm } from "../enviar/NomeacaoForm";
 import { Button } from "@/components/ui/Button";
 import { StatusPill, type PillTone } from "@/components/dashboard/StatusPill";
 import { Icon } from "@/lib/icons";
+import { SessionExpiredError } from "@/lib/api";
 import { useAuth } from "@/lib/auth-context";
 import { ApiError, fetchTeamLookup } from "@/lib/dashboard-api";
 import { isHidden } from "@/lib/hidden-features";
@@ -28,6 +29,7 @@ import { formatPublishedAt } from "./format";
 import { MultiplicationRequestModal } from "./MultiplicationRequestModal";
 import { SensitiveFieldRequestModal, isSensitiveType } from "./SensitiveFieldRequestModal";
 import type { FlashToast } from "./types";
+import { useRequestFormScope } from "./useRequestFormScope";
 
 const STATUS_META: Record<string, { label: string; tone: PillTone }> = {
   aguardando: { label: "Aguardando", tone: "warn" },
@@ -54,107 +56,168 @@ function statusMeta(status: string): { label: string; tone: PillTone } {
   return STATUS_META[status] ?? { label: status, tone: "muted" };
 }
 
-export function MyRequestsList({
+type MyRequestsListProps = {
+  token: string | null;
+  reloadToken: number;
+  editorContext?: string;
+  onToast: FlashToast;
+};
+
+export function MyRequestsList({ token, ...props }: MyRequestsListProps) {
+  const { user, expireSession } = useAuth();
+  if (!token || !user) return null;
+
+  const seesAll = user.roles.some((role) => role === "admin" || role === "pastor");
+  // A consulta usa a identidade e o alcance da lista, não a célula do editor.
+  const historyContext = JSON.stringify([user.appUserId, user.churchId, seesAll]);
+  return <MyRequestsHistory key={historyContext} {...props}
+    token={token} userId={user.appUserId} seesAll={seesAll} onExpired={expireSession} />;
+}
+
+function MyRequestsHistory({
   token,
   reloadToken,
+  editorContext,
   onToast,
-}: {
-  token: string;
-  reloadToken: number;
-  onToast: FlashToast;
-}) {
-  const { user } = useAuth();
-  const userId = user?.appUserId;
-  const seesAll = user?.roles.some((role) => role === "admin" || role === "pastor") ?? false;
+  userId,
+  seesAll,
+  onExpired,
+}: MyRequestsListProps & { token: string; userId: string; seesAll: boolean; onExpired: () => void }) {
   /** Pessoa ligada à conta, para achar os próprios pedidos entre os da igreja toda. */
   const [ownId, setOwnId] = useState<string | null>(null);
-  const [editing, setEditing] = useState<{ request: CellRequest; members: CellMember[] } | null>(null);
+  const [editing, setEditing] = useState<{
+    request: CellRequest;
+    members: CellMember[];
+    context?: string;
+    authorization: number;
+  } | null>(null);
   const [items, setItems] = useState<CellRequest[]>([]);
   const [loading, setLoading] = useState(true);
   const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [pendingId, setPendingId] = useState<string | null>(null);
-  const [pendingAction, setPendingAction] = useState<"cancel" | "open" | null>(null);
+  const [pending, setPending] = useState<{ id: string; action: "cancel" | "open"; context?: string } | null>(null);
+  const pendingId = pending?.id ?? null;
+  const pendingAction = pending?.action;
+  const scope = useRequestFormScope(editorContext);
+  // Uma recusa da lista invalida também o trabalho que abriu o editor.
+  const editorAuthorization = useRequestFormScope(undefined);
+  if (editing?.context !== undefined && editing.context !== editorContext) setEditing(null);
+  if (pending?.context !== undefined && pending.context !== editorContext) setPending(null);
 
+  const expire = useRef(onExpired);
+  useLayoutEffect(() => { expire.current = onExpired; }, [onExpired]);
+
+  const read = useRef({ active: false, revision: 0 });
   const load = useCallback(
     async (mode: "initial" | "reload") => {
+      if (!read.current.active) return;
+      const revision = ++read.current.revision;
+      const isCurrent = () => read.current.revision === revision;
       if (mode === "initial") setLoading(true);
       setError(null);
-      const [page, team] = await Promise.allSettled([
-        listRequests(token),
-        seesAll ? fetchTeamLookup(token) : null,
-      ]);
-      if (team.status === "fulfilled") {
-        setOwnId(team.value?.items.find((member) => member.usuarioId === userId)?.pessoaId ?? null);
-      } else {
-        setOwnId(null);
-        setError("Não foi possível conferir quais solicitações são suas.");
-      }
-      if (page.status === "fulfilled") {
-        setItems(page.value.items);
+
+      try {
+        const [page, [team]] = await Promise.all([
+          listRequests(token),
+          Promise.allSettled([seesAll ? fetchTeamLookup(token) : null]),
+        ]);
+        if (!isCurrent()) return;
+        if (team.status === "fulfilled") {
+          setOwnId(team.value?.items.find((member) => member.usuarioId === userId)?.pessoaId ?? null);
+        } else {
+          setOwnId(null);
+          setError("Não foi possível conferir quais solicitações são suas.");
+        }
+        setItems(page.items);
         setLoaded(true);
-      } else {
-        const err: unknown = page.reason;
-        setError(
-          err instanceof ApiError ? err.message : "Não foi possível carregar as solicitações.",
-        );
+      } catch (err) {
+        if (!isCurrent()) return;
+        const expired = err instanceof SessionExpiredError;
+        if (expired || (err instanceof ApiError && err.status === 403)) {
+          editorAuthorization.current += 1;
+          setItems([]);
+          setOwnId(null);
+          setLoaded(false);
+          setEditing(null);
+          setPending(null);
+        }
+        setError(expired || err instanceof ApiError
+          ? err.message : "Não foi possível carregar as solicitações.");
+        if (expired) expire.current();
+      } finally {
+        if (isCurrent()) setLoading(false);
       }
-      setLoading(false);
     },
-    [token, seesAll, userId],
+    [token, seesAll, userId, editorAuthorization],
   );
+
+  const latestLoad = useRef(load);
+  // Invalida a leitura anterior no commit da troca de token ou da recarga,
+  // antes do efeito que inicia o novo GET.
+  useLayoutEffect(() => {
+    latestLoad.current = load;
+    const lifecycle = read.current;
+    lifecycle.active = true;
+    return () => {
+      lifecycle.active = false;
+      lifecycle.revision += 1;
+    };
+  }, [load, reloadToken]);
 
   useEffect(() => {
     void load(reloadToken === 0 ? "initial" : "reload");
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [load, reloadToken]);
 
   async function cancel(req: CellRequest) {
     if (pendingId) return;
-    setPendingId(req.id);
-    setPendingAction("cancel");
+    setPending({ id: req.id, action: "cancel" });
     try {
       await cancelRequest(token, req.id);
       onToast({ kind: "ok", text: "Solicitação cancelada." });
-      await load("reload");
+      await latestLoad.current("reload");
     } catch (err) {
       const text =
         err instanceof ApiError ? err.message : "Não foi possível cancelar a solicitação.";
       onToast({ kind: "err", text });
     } finally {
-      setPendingId(null);
-      setPendingAction(null);
+      setPending(null);
     }
   }
 
   async function openForm(req: CellRequest) {
     if (pendingId) return;
-    setPendingId(req.id);
-    setPendingAction("open");
+    const context = isSensitiveType(req.tipo) || req.tipo === "multiplicacao" ? editorContext : undefined;
+    const generation = scope.current;
+    const authorization = editorAuthorization.current;
+    const canOpen = () => editorAuthorization.current === authorization
+      && (context === undefined || scope.current === generation);
+    setPending({ id: req.id, action: "open", context });
     try {
       const members =
         NEEDS_MEMBERS.has(req.tipo) && req.celula_id
           ? (await getCellMembers(token, req.celula_id)).members.filter((m) => m.ativo)
           : [];
-      setEditing({ request: req, members });
+      if (canOpen()) setEditing({ request: req, members, context, authorization });
     } catch (err) {
+      if (!canOpen()) return;
       const text = err instanceof ApiError ? err.message : "Não foi possível abrir a solicitação.";
       onToast({ kind: "err", text });
     } finally {
-      setPendingId(null);
-      setPendingAction(null);
+      if (canOpen()) setPending(null);
     }
-  }
-
-  /** Recarrega mesmo sem envio: a Central pode ter decidido o pedido com a janela aberta. */
-  function closeForm() {
-    setEditing(null);
-    void load("reload");
   }
 
   function renderForm() {
     if (!editing) return null;
-    const { request, members } = editing;
+    const { request, members, authorization } = editing;
+    const isAuthorized = () => editorAuthorization.current === authorization;
+
+    // Recarrega mesmo sem envio se a janela ainda pertence ao acesso vigente.
+    function closeForm() {
+      if (!isAuthorized()) return;
+      setEditing(null);
+      void latestLoad.current("reload");
+    }
     if (request.tipo === "abrir_celula") return <AberturaForm key={request.id} token={token} request={request} onCreated={closeForm} />;
     if (request.tipo === "nomear_lider") return <NomeacaoForm key={request.id} token={token} request={request} onCreated={closeForm} />;
     const modal = {
@@ -162,8 +225,11 @@ export function MyRequestsList({
       cellId: request.celula_id ?? "",
       members,
       request,
+      editorContext: editing.context,
       onClose: closeForm,
-      onToast,
+      onToast: (notice: Parameters<FlashToast>[0]) => {
+        if (isAuthorized()) onToast(notice);
+      },
       onCreated: () => {},
     };
     if (request.tipo === "multiplicacao") return <MultiplicationRequestModal {...modal} />;
@@ -212,7 +278,7 @@ export function MyRequestsList({
             <div className="sk-line sk-lg" key={i} style={{ marginBottom: "var(--s3)" }} />
           ))}
         </div>
-      ) : items.length === 0 ? (
+      ) : items.length === 0 ? error ? null : (
         <div className="empty-state" style={{ padding: "var(--s6)" }}>
           <Icon name="document" />
           <p>

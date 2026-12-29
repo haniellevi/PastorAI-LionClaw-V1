@@ -1,3 +1,4 @@
+import { formatMeetingReportDate } from "@/components/minha-celula/format";
 import type {
   CellHealth,
   CentralDashboard,
@@ -64,7 +65,7 @@ export function buildTodayQueue(input: {
     id: `report:${report.reuniao_id}`,
     kind: "report",
     title: `Relatório pendente · ${report.celula_nome}`,
-    meta: `${report.lider_nome} · reunião em ${report.data}`,
+    meta: `${report.lider_nome} · reunião em ${formatMeetingReportDate(report.data, report.hora)}`,
     action: "Ver relatórios",
     goTo: "cells",
     sortAt: stamp(report.data),
