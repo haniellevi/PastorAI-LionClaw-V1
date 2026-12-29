@@ -85,6 +85,65 @@ const subscription: Subscription = {
 
 test.beforeEach(async ({ request }) => { await resetHarness(request); });
 
+for (const width of [390, 1280]) {
+  for (const unlinked of [false, true]) {
+    test(`e7051: rolagem termina na lista em ${width}px ${unlinked ? "com" : "sem"} conta sem vínculo`, async ({ page }, testInfo) => {
+      const safety = await armBrowserSafety(page);
+      await page.setViewportSize({ width, height: 900 });
+      const team: TeamMember[] = Array.from({ length: 24 }, (_, index) => {
+        const withoutPerson = unlinked && index === 23;
+        return {
+          usuarioId: `conta-sintetica-${index}`,
+          pessoaId: withoutPerson ? null : `pessoa-sintetica-${index}`,
+          pessoaVinculo: withoutPerson ? "sem_vinculo" : "ativa",
+          nome: `Conta fictícia ${index + 1}`,
+          email: `conta-${index}@example.invalid`,
+          status: "ativo",
+          papeis: ["membro"],
+        };
+      });
+      await readOnly(page, "/team", { items: team, total: team.length, page: 1, pageSize: 100 });
+      await loginThroughUi(page);
+      await page.goto("/gestao/#equipe");
+
+      const screen = page.locator(".team-screen");
+      const last = screen.getByRole("row").filter({ hasText: "Conta fictícia 24" });
+      await expect(last).toBeVisible();
+      await expect(screen.locator(".pill").filter({ hasText: "Sem Pessoa vinculada" })).toHaveCount(unlinked ? 1 : 0);
+      if (unlinked) {
+        const identity = last.getByRole("cell").first();
+        await expect(identity).toHaveAccessibleName(/Vínculo com Pessoa: Sem Pessoa vinculada/);
+      }
+
+      const end = await screen.evaluate((el) => {
+        el.scrollTop = el.scrollHeight;
+        window.scrollTo(0, document.documentElement.scrollHeight);
+        const list = el.querySelector(".card")!;
+        const root = document.documentElement;
+        return {
+          scrolled: el.scrollTop,
+          remaining: Math.round(el.getBoundingClientRect().bottom - list.getBoundingClientRect().bottom),
+          padding: Number.parseFloat(getComputedStyle(el).paddingBottom),
+          pageOverflow: root.scrollHeight - root.clientHeight,
+          ancestorOverflow: [el.closest(".main")!, el.closest(".app")!].map((ancestor) =>
+            ancestor.scrollHeight - ancestor.clientHeight),
+          labelAnchor: el.querySelector<HTMLElement>(".sr-only")?.offsetParent?.className ?? null,
+        };
+      });
+      await testInfo.attach("medidas do fim da lista", { body: JSON.stringify(end), contentType: "application/json" });
+      await page.screenshot({ path: testInfo.outputPath(`e7051-${width}-${unlinked ? "com" : "sem"}-conta.png`) });
+
+      expect(end.scrolled).toBeGreaterThan(0);
+      expect(end.remaining).toBeGreaterThanOrEqual(0);
+      expect(end.remaining).toBeLessThanOrEqual(end.padding + 2);
+      expect(end.pageOverflow).toBeLessThanOrEqual(1);
+      expect(Math.max(...end.ancestorOverflow)).toBeLessThanOrEqual(1);
+      await expect(last).toBeInViewport();
+      expectCleanBrowser(safety);
+    });
+  }
+}
+
 for (const width of [390, 1440]) {
   test(`configuração e cadastro preservam tarefa, estado e valores em ${width}px`, async ({ page }, testInfo) => {
     const safety = await armBrowserSafety(page);

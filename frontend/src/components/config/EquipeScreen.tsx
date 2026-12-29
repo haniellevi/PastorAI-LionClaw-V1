@@ -375,7 +375,7 @@ export function EquipeScreen() {
       {
         header: "Pessoa",
         cell: (m) => (
-          <div style={{ display: "grid", gap: 4 }}>
+          <div style={{ display: "grid", gap: 4, position: "relative" }}>
             <span className="nm">{m.nome}</span>
             {isAdminUser && m.pessoaVinculo === "sem_vinculo" ? (
               <StatusPill tone="warn">

@@ -14,7 +14,7 @@
  * Para admin, abrir contato atravessa para a superfície administrativa e
  * preserva o deep-link do detalhe em #contatos/<id>.
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { StatusPill } from "@/components/dashboard/StatusPill";
 import { DataTable, type Column } from "@/components/ui/DataTable";
@@ -41,6 +41,8 @@ import { isAdmin } from "@/lib/roles";
 import { navigateToAdminRoute } from "@/lib/surface";
 
 import { LinkCellModal } from "./LinkCellModal";
+import { FirstCellLinkConflict } from "./FirstCellLinkConflict";
+import { firstCellLinkErrorMessage, firstCellLinkReviewReason, useFirstCellLink } from "./useFirstCellLink";
 
 import "./people-ux-v2.css";
 
@@ -63,6 +65,7 @@ function maskPhone(phone: string): string {
 
 export function GanharScreen() {
   const { token, user, expireSession } = useAuth();
+  const firstCellLink = useFirstCellLink(token, user?.appUserId, user?.churchId);
   const canOpenContact = user ? isAdmin(user.roles) : false;
   const canLinkCell =
     user?.roles.some((role) => role === "admin" || role === "pastor") ?? false;
@@ -111,9 +114,14 @@ export function GanharScreen() {
     setPageNumber(1);
   }, []);
 
-  const [busyId, setBusyId] = useState<string | null>(null);
+  const [promotingId, setPromotingId] = useState<string | null>(null);
   const [linkTarget, setLinkTarget] = useState<Contact | null>(null);
+  const linkReview = linkTarget ? firstCellLink.reviewFor(linkTarget.id) : undefined;
   const [linkError, setLinkError] = useState<string | null>(null);
+  useLayoutEffect(() => {
+    setLinkTarget(null);
+    setLinkError(null);
+  }, [firstCellLink]);
   const [toast, setToast] = useState<Toast | null>(null);
 
   useEffect(() => {
@@ -250,7 +258,7 @@ export function GanharScreen() {
   const handlePromote = useCallback(
     async (c: Contact) => {
       if (!canAdvancePipeline || !token) return;
-      setBusyId(c.id);
+      setPromotingId(c.id);
       try {
         await promoteContact(token, c.id, "consolidar");
         const remainingOnPage = contacts.filter((p) => p.id !== c.id).length;
@@ -283,7 +291,7 @@ export function GanharScreen() {
           text: err instanceof ApiError ? err.message : "Não foi possível promover.",
         });
       } finally {
-        setBusyId(null);
+        setPromotingId(null);
       }
     },
     [
@@ -300,27 +308,27 @@ export function GanharScreen() {
 
   const handleLink = useCallback(
     async (celulaId: string) => {
-      if (!canLinkCell || !token || !linkTarget) return;
-      setBusyId(linkTarget.id);
+      if (!canLinkCell || !token || !linkTarget || !firstCellLink.begin(linkTarget.id)) return;
       setLinkError(null);
       try {
         const updated = await linkContactCell(token, linkTarget.id, celulaId);
+        if (!firstCellLink.isCurrent()) return;
         setContacts((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
         const before = summarizeGanhar([linkTarget]);
         const after = summarizeGanhar([updated]);
         setSummary(current => current ? Object.fromEntries(Object.entries(current).map(([key,value]) => [key,Math.max(0,value + after[key as keyof GanharSummary] - before[key as keyof GanharSummary])])) as unknown as GanharSummary : null);
         flashToast({ kind: "ok", text: `${updated.nome} conectado à célula.` });
-        setLinkTarget(null);
+        setLinkTarget(current => current === linkTarget ? null : current);
       } catch (err) {
-        if (handleSessionError(err)) return;
-        setLinkError(
-          err instanceof ApiError ? err.message : "Não foi possível conectar à célula.",
-        );
+        if (!firstCellLink.isCurrent() || handleSessionError(err)) return;
+        const reason = firstCellLinkReviewReason(err);
+        if (reason) firstCellLink.block(linkTarget.id, reason);
+        else setLinkError(firstCellLinkErrorMessage(err));
       } finally {
-        setBusyId(null);
+        firstCellLink.end(linkTarget.id);
       }
     },
-    [canLinkCell, token, linkTarget, flashToast, handleSessionError],
+    [canLinkCell, token, linkTarget, flashToast, handleSessionError, firstCellLink],
   );
 
   const showSkeleton = !hasCurrentData && (loading || error === null);
@@ -363,7 +371,7 @@ export function GanharScreen() {
               <button
                 type="button"
                 className="btn btn-sm btn-primary"
-                disabled={busyId === c.id}
+                disabled={promotingId === c.id || firstCellLink.isPending(c.id)}
                 onClick={(e) => {
                   e.stopPropagation();
                   setLinkError(null);
@@ -389,7 +397,7 @@ export function GanharScreen() {
         ),
       },
     ],
-    [busyId, canLinkCell, canOpenContact, openContact],
+    [promotingId, canLinkCell, canOpenContact, openContact, firstCellLink],
   );
 
   const visitantesColumns: Array<Column<Contact>> = useMemo(
@@ -430,7 +438,7 @@ export function GanharScreen() {
                 <button
                   type="button"
                   className={`btn btn-sm${!canPromote || !canAdvancePipeline ? " btn-primary" : ""}`}
-                  disabled={busyId === c.id}
+                  disabled={promotingId === c.id || firstCellLink.isPending(c.id)}
                   onClick={(e) => {
                     e.stopPropagation();
                     setLinkError(null);
@@ -444,7 +452,7 @@ export function GanharScreen() {
                 <button
                   type="button"
                   className={`btn btn-sm${canPromote ? " btn-primary" : ""}`}
-                  disabled={!canPromote || busyId === c.id}
+                  disabled={!canPromote || promotingId === c.id || firstCellLink.isPending(c.id)}
                   aria-disabled={!canPromote || undefined}
                   title={
                     canPromote
@@ -478,7 +486,8 @@ export function GanharScreen() {
       },
     ],
     [
-      busyId,
+      promotingId,
+      firstCellLink,
       canAdvancePipeline,
       canLinkCell,
       canOpenContact,
@@ -688,11 +697,13 @@ export function GanharScreen() {
 
       {canLinkCell && linkTarget ? (
         <LinkCellModal
+          key={linkReview ? `${linkTarget.id}-conflict` : linkTarget.id}
+          conflict={linkReview ? <FirstCellLinkConflict personId={linkTarget.id} reason={linkReview} /> : null}
           token={token}
           onSessionExpired={expireSession}
           cells={cells}
           contactName={linkTarget.nome}
-          busy={busyId === linkTarget.id}
+          busy={promotingId === linkTarget.id || firstCellLink.isPending(linkTarget.id)}
           error={linkError}
           onClose={() => {
             setLinkTarget(null);

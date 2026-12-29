@@ -8,8 +8,8 @@ import "../cells/operations-ux-v2.css";
  * direto: viram uma Solicitação que nasce 'aguardando' e não altera o dado real
  * (RF-14). Transferir/remover membro NÃO parte desta tela (gestão de membros é da
  * Central — M7B-W1.3). O payload por tipo espelha EXATAMENTE o backend
- * (cell_requests.py). 409 (já existe solicitação aberta conflitante) vira toast
- * explicativo. Sucesso: "Solicitação enviada para aprovação.".
+ * (cell_requests.py). O 409 na criação é explicado no próprio diálogo.
+ * Sucesso: "Solicitação enviada para aprovação.".
  * Com `request`, refaz a solicitação que a Central devolveu: abre com o que foi
  * pedido e com a observação dela, e reenvia em vez de criar outra.
  */
@@ -31,6 +31,7 @@ import type { CellMember } from "@/lib/cells-api";
 import { outsiderLabel } from "@/lib/cell-request-view";
 import { ReturnedRequestNote } from "./ReturnedRequestNote";
 import type { FlashToast } from "./types";
+import { useRequestFormScope } from "./useRequestFormScope";
 
 /** Tipos de campo sensível da célula que o líder pode solicitar por esta tela. */
 export type SensitiveCellRequestType =
@@ -67,6 +68,7 @@ export function isSensitiveType(tipo: string): tipo is SensitiveCellRequestType 
 
 export function SensitiveFieldRequestModal({
   token,
+  editorContext,
   cellId,
   tipo,
   members,
@@ -76,6 +78,7 @@ export function SensitiveFieldRequestModal({
   onCreated,
 }: {
   token: string;
+  editorContext?: string;
   cellId: string;
   tipo: SensitiveCellRequestType;
   /** Membros ativos (para anfitrião/auxiliar). */
@@ -93,6 +96,8 @@ export function SensitiveFieldRequestModal({
   const [value, setValue] = useState(asked);
   const [motivo, setMotivo] = useState("");
   const [busy, setBusy] = useState(false);
+  const scopedResponse = !request || editorContext !== undefined;
+  const scope = useRequestFormScope(editorContext ?? token, cellId);
   const [error, setError] = useState<string | null>(null);
   const [touched, setTouched] = useState(false);
 
@@ -109,6 +114,7 @@ export function SensitiveFieldRequestModal({
       return;
     }
     const payload = { [key]: value.trim() };
+    const generation = scope.current;
     setBusy(true);
     setError(null);
     try {
@@ -122,10 +128,12 @@ export function SensitiveFieldRequestModal({
           motivo: motivo.trim() || null,
         });
       }
+      if (scopedResponse && scope.current !== generation) return;
       onToast({ kind: "ok", text: request ? "Solicitação reenviada." : "Solicitação enviada para aprovação." });
       onCreated();
       onClose();
     } catch (err) {
+      if (scopedResponse && scope.current !== generation) return;
       const text =
         err instanceof CellRequestConflictError
           ? err.message
@@ -133,9 +141,9 @@ export function SensitiveFieldRequestModal({
             ? err.message
             : "Não foi possível enviar a solicitação.";
       setError(text);
-      onToast({ kind: "err", text });
+      if (request || !(err instanceof CellRequestConflictError)) onToast({ kind: "err", text });
     } finally {
-      setBusy(false);
+      if (!scopedResponse || scope.current === generation) setBusy(false);
     }
   }
 

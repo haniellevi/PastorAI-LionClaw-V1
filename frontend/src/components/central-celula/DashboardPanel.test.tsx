@@ -323,3 +323,25 @@ describe("DashboardPanel", () => {
     expect(onGoTo).toHaveBeenCalledWith("cells", true);
   });
 });
+
+it("distingue relatórios da mesma célula e data pela hora da reunião no texto do botão", async () => {
+  const sameDay = { celula_id: "c1", celula_nome: "Célula Fictícia", lider_nome: "Líder Fictício", data: "2026-12-23" };
+  const items = [
+    { ...sameDay, reuniao_id: "primeira", hora: "19:30" },
+    { ...sameDay, reuniao_id: "segunda", hora: "20:30" },
+    { ...sameDay, reuniao_id: "meia-noite", hora: "00:00" },
+    { ...sameDay, reuniao_id: "api-antiga" },
+    { ...sameDay, reuniao_id: "hora-nula", hora: null },
+    { ...sameDay, reuniao_id: "hora-invalida", hora: "24:00" },
+  ];
+  mocks.getPendingReports.mockResolvedValueOnce({ items, page: 1, page_size: 100 });
+  await act(async () => root.render(<DashboardPanel {...props("token-a")} />));
+  await flush();
+
+  const date = "Líder Fictício · reunião em 23 de dezembro de 2026";
+  const buttons = [...container.querySelectorAll(".cc-today-row")];
+  expect(buttons).toHaveLength(items.length);
+  expect(buttons.map((button) => button.querySelector(".cc-today-meta")!.textContent))
+    .toEqual([`${date} às 19:30`, `${date} às 20:30`, `${date} às 00:00`, date, date, date]);
+  expect(buttons[1]!.textContent).toContain("Ver relatórios");
+});

@@ -12,7 +12,7 @@ import { SupportReveal } from "@/components/brand/SupportReveal";
 import { DsBanner } from "@/components/ds/Banner";
 import { DsButton } from "@/components/ds/Button";
 import { DsEmptyState } from "@/components/ds/EmptyState";
-import { formatLongDate, formatPublishedAt } from "@/components/minha-celula/format";
+import { formatPublishedAt } from "@/components/minha-celula/format";
 import { SessionExpiredError } from "@/lib/api";
 import { useAuth } from "@/lib/auth-context";
 import { Icon, type IconKey } from "@/lib/icons";
@@ -104,10 +104,6 @@ const KIND_VISUAL: Record<TodayKind, { icon: IconKey; cls: "r" | "h" | "v" }> = 
 };
 
 function formatItemMeta(item: TodayItem): string {
-  if (item.kind === "report") {
-    const [leader, date] = item.meta.split(" · reunião em ");
-    return date ? `${leader} · reunião em ${formatLongDate(date)}` : item.meta;
-  }
   if (item.kind === "request" || item.kind === "multiplication") {
     return formatPublishedAt(item.meta) || item.meta;
   }

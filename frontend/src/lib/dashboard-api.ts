@@ -16,6 +16,7 @@
  */
 
 import { SessionExpiredError } from "./api";
+import type { Contact } from "./contacts-api";
 import { AuthedResponseCache } from "./authed-response-cache";
 import { fetchWithDeadline, waitForRequest } from "./request-with-deadline";
 
@@ -700,19 +701,39 @@ export async function sendInternalMessage(
   return (await res.json()) as { status: string; messageId: string };
 }
 
+class CellLinkChangedError extends ApiError {
+  readonly code = "cell_link_changed";
+  constructor() {
+    super(409, "O vínculo desta pessoa mudou.");
+  }
+}
+
+export class UncertainCellLinkError extends Error {}
+
 export async function linkCell(
   token: string,
   contactId: string,
   celulaId: string,
-): Promise<void> {
+): Promise<Contact> {
   const res = await authedFetch(token, `/contacts/${contactId}/cell`, {
     method: "POST",
     body: JSON.stringify({ celulaId }),
   });
+  if (res.status === 409) {
+    const body: unknown = await res.clone().json().catch(() => null);
+    if (isRecord(body) && isRecord(body.detail) && body.detail.error === "cell_link_changed") {
+      throw new CellLinkChangedError();
+    }
+  }
   if (!res.ok) {
     const detail = await readDetail(res);
     throw new ApiError(res.status, detail ?? "Não foi possível conectar à célula.");
   }
+  const contact: unknown = await res.json().catch(() => null);
+  if (!isRecord(contact) || contact.id !== contactId || contact.celulaId !== celulaId) {
+    throw new UncertainCellLinkError("Não foi possível confirmar o resultado do vínculo.");
+  }
+  return contact as unknown as Contact;
 }
 
 export async function queueFonovisita(

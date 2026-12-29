@@ -98,6 +98,7 @@ export function citedPeople(request: CellRequest): string[] {
 const NOT_ADJUSTABLE = new Set(["transferir_membro", "remover_membro"]);
 
 const ORIGIN_CHANGED = "A liderança ou a célula de origem mudou desde a solicitação";
+export const MULTIPLICATION_LEADER_MISSING = "Não foi possível encontrar a ficha de quem vai liderar a nova célula.";
 const OTHER_PERSON = "Toque em Pedir ajuste para o líder escolher outra pessoa.";
 
 /**
@@ -107,8 +108,7 @@ const OTHER_PERSON = "Toque em Pedir ajuste para o líder escolher outra pessoa.
 const REFUSALS: Record<string, { text?: string; wayOut?: string }> = {
   [ORIGIN_CHANGED]: {
     text: "A célula trocou de líder ou foi desativada depois deste pedido.",
-    // Devolver não resolve: o reenvio passa pela mesma conferência e também é recusado.
-    wayOut: "Rejeite para liberar um pedido novo do líder atual.",
+    wayOut: "Rejeite este pedido. Um novo pedido exige uma célula ativa e deve ser feito pelo líder atual.",
   },
   "A célula de destino está inativa": {
     text: "A célula de destino está desativada. Rejeite este pedido. Se a mudança ainda valer, transfira a pessoa em Gerenciar células.",
@@ -127,6 +127,7 @@ const REFUSALS: Record<string, { text?: string; wayOut?: string }> = {
   "Pastor não pode ser membro de célula.": { wayOut: OTHER_PERSON },
   "O líder da célula não pode ser membro da própria célula.": { wayOut: OTHER_PERSON },
   "O número conectado ao WhatsApp da igreja não pode participar de célula.": { wayOut: OTHER_PERSON },
+  [MULTIPLICATION_LEADER_MISSING]: { wayOut: OTHER_PERSON },
   "Pessoa já lidera uma célula ativa": { text: "Quem vai liderar a célula nova já lidera outra.", wayOut: OTHER_PERSON },
   "Pessoa arquivada não pode liderar célula": {
     text: "Quem vai liderar a célula nova está com a ficha arquivada.",
@@ -143,9 +144,9 @@ export function canBeAdjusted(tipo: string, refusal: string | null): boolean {
 }
 
 /** Por que o servidor recusou a decisão e o que a Central faz agora. */
-export function refusalText(tipo: string, message: string): string {
+export function refusalText(tipo: string, message: string, allowsAdjustment = canBeAdjusted(tipo, message)): string {
   const { text = message, wayOut } = REFUSALS[message] ?? {};
   // Marca de código no texto: ele foi escrito para o sistema, não para quem decide.
   if (/[<>{}_]/.test(text)) return "A decisão não foi aceita, e nada mudou. Se acontecer de novo, fale com o suporte.";
-  return wayOut ? `${text} ${NOT_ADJUSTABLE.has(tipo) ? "Rejeite este pedido." : wayOut}` : text;
+  return wayOut ? `${text} ${wayOut === OTHER_PERSON && !allowsAdjustment ? "Rejeite este pedido." : wayOut}` : text;
 }

@@ -9,7 +9,7 @@
  * bloqueando célula inativa/sem líder). empty-state quando vazio; falha ao
  * salvar mantém o formulário preenchido com erro inline.
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { StatusPill } from "@/components/dashboard/StatusPill";
 import { Dialog } from "@/components/ds/Dialog";
@@ -45,6 +45,8 @@ import { ArchiveContactModal } from "./ArchiveContactModal";
 import { AvaliacaoPanel } from "../enviar/AvaliacaoPanel";
 import { EditContactModal } from "./EditContactModal";
 import { LinkCellModal } from "./LinkCellModal";
+import { FirstCellLinkConflict } from "./FirstCellLinkConflict";
+import { firstCellLinkErrorMessage, firstCellLinkReviewReason, useFirstCellLink } from "./useFirstCellLink";
 import { NewContactModal } from "./NewContactModal";
 import { ReencontroPanel } from "./ReencontroPanel";
 
@@ -115,6 +117,7 @@ function maskPhone(phone: string): string {
 
 export function ContatosScreen({ selectedId }: { selectedId?: string | null }) {
   const { token, user, expireSession } = useAuth();
+  const firstCellLink = useFirstCellLink(token, user?.appUserId, user?.churchId);
   const roles = user?.roles ?? [];
   const canEdit = roles.includes("admin");
   // FECH-06/REATIVAR-1: o backend aceita admin/pastor no unarchive.
@@ -163,11 +166,15 @@ export function ContatosScreen({ selectedId }: { selectedId?: string | null }) {
   const [formError, setFormError] = useState<string | null>(null);
 
   const [linkTarget, setLinkTarget] = useState<Contact | null>(null);
+  const linkReview = linkTarget ? firstCellLink.reviewFor(linkTarget.id) : undefined;
   const [linkError, setLinkError] = useState<string | null>(null);
+  useLayoutEffect(() => {
+    setLinkTarget(null);
+    setLinkError(null);
+  }, [firstCellLink, selectedId]);
   const [editTarget, setEditTarget] = useState<Contact | null>(null);
   const [editError, setEditError] = useState<string | null>(null);
   const [editSaving, setEditSaving] = useState(false);
-  const [busyId, setBusyId] = useState<string | null>(null);
   const [toast, setToast] = useState<Toast | null>(null);
 
   // Arquivamento de Pessoa (M7B-W3.2B, admin-only) — nunca hard delete.
@@ -309,6 +316,25 @@ export function ContatosScreen({ selectedId }: { selectedId?: string | null }) {
     selectedPageContact ?? (detachedSelected?.id === selected ? detachedSelected : null);
   const hasDetachedSelection = detachedSelected?.id === selected;
 
+  // A conferência vale para a ficha e a versão que estavam abertas ao iniciar o GET.
+  const reviewSource = useMemo(() => ({ contact: selectedContact, scope: firstCellLink }), [selectedContact, firstCellLink]);
+  const activeReviewSource = useRef<typeof reviewSource | null>(null);
+  const [reviewedCell, setReviewedCell] = useState<{
+    source: typeof reviewSource;
+    id: string | null;
+    name: string | null;
+  } | null>(null);
+  useLayoutEffect(() => {
+    activeReviewSource.current = reviewSource;
+    setReviewedCell(null);
+    return () => { activeReviewSource.current = null; };
+  }, [reviewSource]);
+
+  const checkedCell = reviewedCell?.source === reviewSource ? reviewedCell : null;
+  const detailCellId = checkedCell ? checkedCell.id : selectedContact?.celulaId ?? null;
+  const needsCellReview = !detailCellId && !!selectedContact && !!firstCellLink.reviewFor(selectedContact.id);
+
+
   const openPerson = useCallback((contact: Contact) => {
     openerRef.current = document.activeElement as HTMLElement | null;
     listScrollRef.current = screenRef.current?.scrollTop ?? 0;
@@ -434,29 +460,30 @@ export function ContatosScreen({ selectedId }: { selectedId?: string | null }) {
 
   const handleLink = useCallback(
     async (celulaId: string) => {
-      if (!token || !linkTarget) return;
-      setBusyId(linkTarget.id);
+      if (!token || !linkTarget || !firstCellLink.begin(linkTarget.id)) return;
       setLinkError(null);
       try {
         const updated = await linkContactCell(token, linkTarget.id, celulaId);
+        if (!firstCellLink.isCurrent()) return;
         setContacts((prev) => prev.map((c) => (c.id === updated.id ? updated : c)));
         setDetachedSelected((prev) =>
           prev?.id === updated.id ? { ...prev, ...updated } : prev,
         );
         if (selected === updated.id) setDetachedSelected(updated);
         await loadPage(currentPage);
+        if (!firstCellLink.isCurrent()) return;
         flashToast({ kind: "ok", text: `${updated.nome} conectado à célula.` });
-        setLinkTarget(null);
+        setLinkTarget(current => current === linkTarget ? null : current);
       } catch (err) {
-        if (handleSessionError(err)) return;
-        setLinkError(
-          err instanceof ApiError ? err.message : "Não foi possível conectar à célula.",
-        );
+        if (!firstCellLink.isCurrent() || handleSessionError(err)) return;
+        const reason = firstCellLinkReviewReason(err);
+        if (reason) firstCellLink.block(linkTarget.id, reason);
+        else setLinkError(firstCellLinkErrorMessage(err));
       } finally {
-        setBusyId(null);
+        firstCellLink.end(linkTarget.id);
       }
     },
-    [token, linkTarget, selected, currentPage, loadPage, flashToast, handleSessionError],
+    [token, linkTarget, selected, currentPage, loadPage, flashToast, handleSessionError, firstCellLink],
   );
 
   const handleUpdate = useCallback(
@@ -924,8 +951,10 @@ export function ContatosScreen({ selectedId }: { selectedId?: string | null }) {
           ) : (
             <ContactDetail
               contact={selectedContact}
-              cellName={cellName(selectedContact?.celulaId ?? null)}
-              busy={busyId === selectedContact?.id}
+              cellId={detailCellId}
+              cellName={checkedCell?.name || cellName(detailCellId)}
+              needsCellReview={needsCellReview}
+              busy={!!selectedContact && firstCellLink.isPending(selectedContact.id)}
               canEdit={canEdit}
               onVisitConfirmed={() => {
                 if (!token || !selectedContact) return;
@@ -985,11 +1014,23 @@ export function ContatosScreen({ selectedId }: { selectedId?: string | null }) {
 
       {linkTarget ? (
         <LinkCellModal
+          key={linkReview ? `${linkTarget.id}-conflict` : linkTarget.id}
+          conflict={linkReview ? (
+            <FirstCellLinkConflict
+              personId={linkTarget.id}
+              reason={linkReview}
+              onReviewed={detail => {
+                if (activeReviewSource.current !== reviewSource || detail.id !== reviewSource.contact?.id) return false;
+                setReviewedCell({ source: reviewSource, id: detail.celulaId, name: detail.celulaNome });
+                return true;
+              }}
+            />
+          ) : null}
           token={token}
           onSessionExpired={expireSession}
           cells={cells}
           contactName={linkTarget.nome}
-          busy={busyId === linkTarget.id}
+          busy={firstCellLink.isPending(linkTarget.id)}
           error={linkError}
           onClose={() => {
             setLinkTarget(null);
@@ -1092,7 +1133,9 @@ export function ContatosScreen({ selectedId }: { selectedId?: string | null }) {
 // ---------------------------------------------------------------------------
 function ContactDetail({
   contact,
+  cellId,
   cellName,
+  needsCellReview,
   busy,
   canEdit,
   archived,
@@ -1102,7 +1145,9 @@ function ContactDetail({
   onVisitConfirmed,
 }: {
   contact: Contact | null;
+  cellId: string | null;
   cellName: string;
+  needsCellReview: boolean;
   busy: boolean;
   canEdit: boolean;
   /** Metadados de um arquivamento feito NESTA sessão (o estado arquivado em
@@ -1153,15 +1198,15 @@ function ContactDetail({
       {isHidden("sugestoesPorVisita") ? null : <VisitCellSuggestions key={contact.id} personId={contact.id} onConfirmed={onVisitConfirmed} />}
       <dl className="detail-list people-context">
         <div><dt>Acompanhamento</dt><dd><StatusPill tone={status.tone}>{status.label}</StatusPill></dd></div>
-        <div><dt>Célula</dt><dd>{contact.celulaId ? cellName : "Nenhuma célula vinculada"}</dd></div>
+        <div><dt>Célula</dt><dd>{cellId ? cellName : needsCellReview ? "Vínculo a conferir" : "Nenhuma célula vinculada"}</dd></div>
         {!contact.semInteresse && contact.etapa ? (
           <div><dt>Etapa atual</dt><dd>{ETAPA_LABEL[contact.etapa] ?? contact.etapa}</dd></div>
         ) : null}
       </dl>
 
-      {!isArquivada && !contact.celulaId ? (
+      {!isArquivada && !cellId ? (
         <button type="button" className="btn btn-primary btn-block" onClick={onLink} disabled={busy}>
-          <Icon name="link" /><span>Vincular célula</span>
+          <Icon name="link" /><span>{needsCellReview ? "Rever vínculo da célula" : "Vincular célula"}</span>
         </button>
       ) : canEdit && !isArquivada ? (
         <button type="button" className="btn btn-primary btn-block" onClick={onEdit} disabled={busy}>
@@ -1210,7 +1255,7 @@ function ContactDetail({
       {canEdit && !isArquivada ? (
         <details className="people-disclosure">
           <summary>Mais ações</summary>
-          {!contact.celulaId ? (
+          {!cellId ? (
             <button type="button" className="btn btn-block" onClick={onEdit} disabled={busy}>
               Editar dados
             </button>

@@ -205,13 +205,12 @@ describe("refusalText — por que a decisão não passou e o que fazer", () => {
     expect(refusalText("transferir_membro", doServidor)).toBe(naTela);
   });
 
-  it("célula de origem mudou: só promete pedido novo do líder quando ele pode fazer um", () => {
+  it("célula de origem mudou: pede rejeição e explicita os requisitos de um novo pedido", () => {
     const doServidor = "A liderança ou a célula de origem mudou desde a solicitação";
     const mudou = "A célula trocou de líder ou foi desativada depois deste pedido.";
-    for (const tipo of ["multiplicacao", "alterar_horario"])
-      expect(refusalText(tipo, doServidor)).toBe(`${mudou} Rejeite para liberar um pedido novo do líder atual.`);
-    for (const tipo of ["transferir_membro", "remover_membro"])
-      expect(refusalText(tipo, doServidor)).toBe(`${mudou} ${REJEITAR}`);
+    const condicao = "Um novo pedido exige uma célula ativa e deve ser feito pelo líder atual.";
+    for (const tipo of ["multiplicacao", "alterar_horario", "transferir_membro", "remover_membro"])
+      expect(refusalText(tipo, doServidor)).toBe(`${mudou} ${REJEITAR} ${condicao}`);
   });
 
   it.each([

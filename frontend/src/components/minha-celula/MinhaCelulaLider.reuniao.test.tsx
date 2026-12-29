@@ -76,3 +76,30 @@ it.each([
   expect(await abrir(resposta)).toBe("quinta-que-vem");
   expect(container.querySelector('[role="alert"]')).toBeNull();
 });
+
+it("mantém data e tema, distingue os horários e seleciona o ID exato do relatório", async () => {
+  const common = { ...reuniao("exemplo", "2026-12-23"), tema: "Tema fictício" };
+  const withoutTime = { celulaId: common.celulaId, data: common.data, status: common.status, tema: common.tema };
+  estado.reunioes = [
+    { ...common, id: "primeira" },
+    { ...common, id: "segunda", hora: "20:30" },
+    { ...common, id: "meia-noite", hora: "00:00" },
+    { ...withoutTime, id: "sem-hora" },
+    { ...common, id: "hora-nula", hora: null },
+    { ...common, id: "hora-invalida", hora: "19:60" },
+  ];
+  await abrir(async () => Response.json({ items: [] }));
+
+  const select = container.querySelector<HTMLSelectElement>("#reuniao-picker")!;
+  const caption = "quarta-feira, 23 de dezembro de 2026 — Tema fictício";
+  expect([...select.options].map((option) => option.textContent)).toEqual([
+    `19:30 · ${caption}`, `20:30 · ${caption}`, `00:00 · ${caption}`, caption, caption, caption,
+  ]);
+  expect(select.value).toBe("primeira");
+  await act(async () => {
+    select.value = "segunda";
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  expect(container.textContent).toContain("Relatório de segunda");
+  expect(container.textContent).not.toContain("Relatório de primeira");
+});

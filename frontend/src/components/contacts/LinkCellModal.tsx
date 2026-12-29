@@ -5,7 +5,7 @@
  * Bloqueia células inativas ou sem líder no próprio seletor (regra do backend),
  * e exibe erro inline quando o vínculo falha (ex.: 409 célula inativa).
  */
-import { useCallback, useState } from "react";
+import { useCallback, useState, type ReactNode } from "react";
 import { PaginatedLookup } from "@/components/lookups/PaginatedLookup";
 import { fetchCellLookupPage, type CellLookup } from "@/lib/lookup-api";
 import { Dialog as DsDialog } from "@/components/ds/Dialog";
@@ -21,6 +21,7 @@ export function LinkCellModal({
   contactName,
   busy,
   error,
+  conflict,
   onClose,
   onLink,
 }: {
@@ -30,6 +31,7 @@ export function LinkCellModal({
   contactName: string;
   busy: boolean;
   error: string | null;
+  conflict?: ReactNode;
   onClose: () => void;
   onLink: (celulaId: string) => void;
 }) {
@@ -50,6 +52,7 @@ export function LinkCellModal({
     >
       <div className="modal-sub">{contactName}</div>
 
+      {conflict ?? <>
       {error ? (
         <div className="error-banner" role="alert">
           <Icon name="alert" />
@@ -88,6 +91,7 @@ export function LinkCellModal({
       </div>}
       {selected ? <div role="status"><p>Célula selecionada: {selected.nome}</p><p>Ao confirmar, o acompanhamento será marcado como consolidado.</p></div> : null}
       <button type="button" className="btn btn-primary" disabled={busy || !selected} onClick={() => { if (selected && !busy) onLink(selected.id); }}>Confirmar vínculo</button>
+      </>}
     </DsDialog>
   );
 }
