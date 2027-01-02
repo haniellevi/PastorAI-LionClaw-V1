@@ -275,11 +275,17 @@ for (const scenario of ["padrao", "fechado", "sem-rota", "anterior"] as const) {
       await expect(queue(page)).toContainText("Sem pedidos pendentes.");
       await expect.poll(() => data.reads.some(read => read.path.endsWith("/meus") && read.status === 404)).toBeTruthy();
       await expect(queue(page).getByRole("alert")).toHaveCount(0);
+    } else if (scenario === "padrao") {
+      // Servidor aberto e nenhuma chave forçada: a fila nova aparece no painel como ele vai ao ar.
+      await expect(queue(page)).toContainText("Sem pedidos pendentes.");
+      await expect.poll(() => [...new Set(data.reads.map(read => read.path))].sort())
+        .toEqual([base, `${base}/capacidade`, `${base}/meus`]);
+      expect(data.reads.filter(read => read.status !== 200)).toEqual([]);
+      await expect(oldQueue(page)).toContainText("Alterar dia");
     } else {
-      if (scenario !== "padrao") await expect.poll(() => data.reads.length).toBe(1);
+      await expect.poll(() => data.reads.length).toBe(1);
       await expect(queue(page)).toHaveCount(0);
     }
-    if (scenario === "padrao") expect(data.reads).toEqual([]);
     expect(data.writes).toEqual([]);
     expectCleanBrowser({ ...safety, consoleErrors: safety.consoleErrors.filter(
       message => !/^Failed to load resource: the server responded with a status of 404\b/.test(message)

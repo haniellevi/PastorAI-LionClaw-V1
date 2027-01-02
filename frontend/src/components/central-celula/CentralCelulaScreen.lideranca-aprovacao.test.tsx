@@ -4,7 +4,6 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
 
-import type { HiddenFeature } from "@/lib/hidden-features";
 import { CentralCelulaScreen } from "./CentralCelulaScreen";
 
 const session = vi.hoisted(() => ({
@@ -13,14 +12,6 @@ const session = vi.hoisted(() => ({
   expireSession: vi.fn(),
 }));
 vi.mock("@/lib/auth-context", () => ({ useAuth: () => session }));
-vi.mock("@/lib/hidden-features", async importOriginal => {
-  const actual = await importOriginal<typeof import("@/lib/hidden-features")>();
-  return {
-    ...actual,
-    isHidden: (feature: HiddenFeature) => feature === "pedidoAbrirCelula" || feature === "pedidoNomearLider"
-      ? false : actual.isHidden(feature),
-  };
-});
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -103,12 +94,15 @@ async function withApproval(response: Response, check: (host: HTMLElement) => vo
     expect(writes()).toEqual([]);
     await click(queue!, "Confirmar aprovação");
     check(host);
+    const post = { path: approval, method: "POST", auth: `Bearer ${session.token}`, body: undefined };
+    expect(leadership()).toEqual([...leadershipReads, post]);
 
     await act(async () => vi.advanceTimersByTimeAsync(60_000));
     check(host);
-    const post = { path: approval, method: "POST", auth: `Bearer ${session.token}`, body: undefined };
     expect(writes()).toEqual([post]);
-    expect(leadership()).toEqual([...leadershipReads, post]);
+    // A capacidade é perguntada de novo a cada 15 s: em 60 s entram 4 leituras dela, e nenhuma outra.
+    const capacity = leadershipReads[0];
+    expect(leadership()).toEqual([...leadershipReads, post, capacity, capacity, capacity, capacity]);
     expect(host.textContent).not.toContain("Pedido aprovado.");
     expect(host.querySelector(legacyQueueLabel)).not.toBeNull();
     expect(session.expireSession).not.toHaveBeenCalled();

@@ -438,10 +438,12 @@ describe("refazer o pedido", () => {
 
 const leadershipHistory = {
   items: [
-    { id: "abertura", candidato: "Ana Fictícia", celula_id: null, nome: "Célula do Lago", bairro: "Bairro Fictício",
-      cobertura: "Equipe Fictícia", situacao: "rejeitada", motivo_recusa: "Converse com a equipe.", criada_em: "2026-12-28T12:00:00Z" },
-    { id: "nomeacao", candidato: "Beto Fictício", celula_id: "celula-existente", celula_nome: "Célula do Parque",
-      situacao: "aprovada", motivo_recusa: null, criada_em: "2026-12-27T12:00:00Z" },
+    { id: "abertura", candidato: "Ana Fictícia", celula_id: null, celula_nome: null, nome: "Célula do Lago",
+      bairro: "Bairro Fictício", cobertura: "Equipe Fictícia", situacao: "rejeitada", motivo_recusa: "Converse com a equipe.",
+      criada_em: "2026-12-28T12:00:00Z", decidida_em: "2026-12-29T12:00:00Z" },
+    { id: "nomeacao", candidato: "Beto Fictício", celula_id: "celula-existente", celula_nome: "Célula do Parque", nome: null,
+      bairro: null, cobertura: null, situacao: "aprovada", motivo_recusa: null,
+      criada_em: "2026-12-27T12:00:00Z", decidida_em: "2026-12-28T12:00:00Z" },
   ],
   page: 1, pageSize: 20, total: 21,
 };
@@ -459,6 +461,7 @@ describe("histórico de liderança", () => {
     expect(history()?.textContent).toContain("Aprovada");
     expect(history()?.textContent).toContain("Rejeitada");
     expect(history()?.textContent).toContain("Converse com a equipe.");
+    expect(history()?.textContent).toContain("Decidido em");
     expect(history()?.textContent).not.toMatch(/Reenviar|Cancelar|celula-existente/);
     expect(acoes()["Alterar dia"]).toEqual(["Reenviar", "Cancelar"]);
     await clicar("Próxima página", history()!);
@@ -477,22 +480,36 @@ describe("histórico de liderança", () => {
     expect(acoes()["Alterar dia"]).toEqual(["Reenviar", "Cancelar"]);
   });
 
-  it("mantém as solicitações anteriores quando o histórico falha e deixa recarregar só o histórico", async () => {
-    mocks.leadership.mockResolvedValueOnce(new Response(null, { status: 500 }))
-      .mockResolvedValueOnce(Response.json(leadershipHistory));
-    await abrir(pedido("alterar_dia"));
-    expect(history()?.querySelector('[role="alert"]')).not.toBeNull();
-    expect(acoes()["Alterar dia"]).toEqual(["Reenviar", "Cancelar"]);
-    await clicar("Atualizar histórico", history()!);
-    expect(history()?.textContent).toContain("Célula do Lago");
-    expect(mocks.list).toHaveBeenCalledTimes(1);
+  it("com 500 o histórico some sem aviso, volta sozinho na leitura seguinte e a lista anterior continua", async () => {
+    vi.useFakeTimers();
+    try {
+      mocks.leadership.mockResolvedValueOnce(new Response(null, { status: 500 }))
+        .mockResolvedValueOnce(Response.json(leadershipHistory))
+        .mockResolvedValueOnce(Response.json(leadershipHistory));
+      await abrir(pedido("alterar_dia"));
+      expect(history()).toBeNull();
+      expect(container.querySelector('[role="alert"]')).toBeNull();
+      expect(acoes()["Alterar dia"]).toEqual(["Reenviar", "Cancelar"]);
+      await act(async () => vi.advanceTimersByTimeAsync(15_000));
+      expect(mocks.leadership).toHaveBeenCalledTimes(2);
+      expect(history()?.textContent).toContain("Célula do Lago");
+      expect(acoes()["Alterar dia"]).toEqual(["Reenviar", "Cancelar"]);
+      // Atualizar histórico recarrega só o histórico.
+      await clicar("Atualizar histórico", history()!);
+      expect(mocks.leadership).toHaveBeenCalledTimes(3);
+      expect(history()?.textContent).toContain("Célula do Lago");
+      expect(mocks.list).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
-  it("não consulta o histórico com os dois recursos escondidos", async () => {
-    mocks.escondidas.add("pedidoAbrirCelula");
-    mocks.escondidas.add("pedidoNomearLider");
+  it("com as chaves antigas escondidas, o histórico é consultado do mesmo jeito", async () => {
+    mocks.escondidas.add("pedidoAbrirCelula").add("pedidoNomearLider");
+    mocks.leadership.mockResolvedValueOnce(Response.json(leadershipHistory));
     await abrir(pedido("alterar_dia"));
-    expect(mocks.leadership).not.toHaveBeenCalled();
-    expect(history()).toBeNull();
+    expect(mocks.leadership.mock.calls.map(([, path]) => path)).toEqual(["/enviar/pedidos-lideranca/meus?page=1&pageSize=20"]);
+    expect(history()?.textContent).toContain("Célula do Lago");
+    expect(history()?.textContent).toContain("Célula do Parque");
   });
 });

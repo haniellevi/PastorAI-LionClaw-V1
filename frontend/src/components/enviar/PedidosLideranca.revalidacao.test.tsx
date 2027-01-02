@@ -16,14 +16,14 @@ const PEDIDOS = "/enviar/pedidos-lideranca";
 let host: HTMLDivElement;
 let root: Root;
 let visible: boolean;
-let onExpired: ReturnType<typeof vi.fn>;
+let onExpired: ReturnType<typeof vi.fn<() => void>>;
 
 beforeEach(() => {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   host = document.createElement("div");
   root = createRoot(host);
   visible = true;
-  onExpired = vi.fn();
+  onExpired = vi.fn<() => void>();
   vi.spyOn(document, "visibilityState", "get").mockImplementation(() => visible ? "visible" : "hidden");
 });
 afterEach(async () => {
@@ -98,18 +98,18 @@ it("reutiliza o UUID após resposta perdida e só grava uma vez na mesma sessão
   await montar("igreja-a", 1);
   expect(host.querySelector<HTMLInputElement>('[name="nome"]')?.value).toBe("");
   await pedir("Célula fictícia");
-  expect(recebidos[0].id).toBe(recebidos[1].id);
+  expect(recebidos[0]!.id).toBe(recebidos[1]!.id);
   expect(gravacoes.size).toBe(1);
 
   await pedir("Outra célula fictícia");
-  expect(recebidos[2].id).not.toBe(recebidos[1].id);
+  expect(recebidos[2]!.id).not.toBe(recebidos[1]!.id);
   expect(gravacoes.size).toBe(2);
 
   contexto = "igreja-b";
   await montar(contexto, 1);
   expect(host.querySelector<HTMLInputElement>('[name="nome"]')?.value).toBe("");
   await pedir("Outra célula fictícia");
-  expect(recebidos[3].id).not.toBe(recebidos[2].id);
+  expect(recebidos[3]!.id).not.toBe(recebidos[2]!.id);
   expect(gravacoes.size).toBe(3);
 });
 
