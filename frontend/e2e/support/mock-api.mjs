@@ -420,6 +420,11 @@ const server = createServer(async (request, response) => {
       sendJson(response, 200, { solicitar: false, aprovar: false });
       return;
     }
+    if (method === "GET" && pathname === "/enviar/pedidos-lideranca/meus") {
+      record.status = 200;
+      sendJson(response, 200, { items: [], page: 1, pageSize: Number(url.searchParams.get("pageSize")), total: 0 });
+      return;
+    }
     if (method === "GET" && pathname === "/dashboard/today-reports") {
       record.status = 200;
       sendJson(response, 200, {

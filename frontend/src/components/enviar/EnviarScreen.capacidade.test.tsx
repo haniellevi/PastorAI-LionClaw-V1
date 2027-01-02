@@ -6,7 +6,7 @@ import { detalheV1Sintetico } from '@/lib/enviar-detalhe.test-fixtures';
 import { ApiError } from '@/lib/dashboard-api';
 import { EnviarScreen } from './EnviarScreen';
 
-const mocks=vi.hoisted(()=>({roles:['pastor'] as string[],escondidas:new Set<string>(),lookup:vi.fn(),people:vi.fn(),history:vi.fn(),read:vi.fn(),save:vi.fn(),multiplicacoes:vi.fn(),expire:vi.fn()}));
+const mocks=vi.hoisted(()=>({roles:['pastor'] as string[],servidorAberto:true,escondidas:new Set<string>(),lookup:vi.fn(),people:vi.fn(),history:vi.fn(),read:vi.fn(),save:vi.fn(),multiplicacoes:vi.fn(),expire:vi.fn()}));
 vi.mock('@/lib/auth-context',()=>({useAuth:()=>({token:'fake',user:{roles:mocks.roles},expireSession:mocks.expire})}));
 vi.mock('@/lib/multiplicacoes-api',()=>({getMultiplicacoesList:mocks.multiplicacoes}));
 vi.mock('@/lib/lookup-api',()=>({fetchContactLookupPage:mocks.lookup,fetchCellLookupPage:vi.fn()}));
@@ -14,10 +14,13 @@ vi.mock('@/lib/enviar-api',()=>({getEnviarPessoas:mocks.people,getEnviarHistoric
 // Formulários CAP-33 e Meus pedidos ficam fora do recorte; isolados para que todo lookup observado venha da Aptidão.
 vi.mock('./PedidosLideranca',async()=>{
  const {useEffect}=await import('react');
- return {PedidosLideranca:({abertura,nomeacao,onDisponivel}:{
-  abertura:boolean; nomeacao:boolean; onDisponivel:(valor:boolean)=>void;
+ // Como o componente real: sem o "sim" do servidor não desenha nada e avisa que está indisponível.
+ return {PedidosLideranca:({abertura,nomeacao,onDisponivel,revisaoCapacidade}:{
+  abertura?:boolean; nomeacao?:boolean; onDisponivel:(valor:boolean)=>void; revisaoCapacidade?:number;
  })=>{
-  useEffect(()=>onDisponivel(abertura || nomeacao),[abertura,nomeacao,onDisponivel]);
+  const disponivel=mocks.servidorAberto && Boolean(abertura || nomeacao);
+  useEffect(()=>onDisponivel(disponivel),[disponivel,onDisponivel,revisaoCapacidade]);
+  if(!disponivel) return null;
   return <>{abertura && <p>Formulário de abertura isolado</p>}{nomeacao && <p>Formulário de nomeação isolado</p>}</>;
  }};
 });
@@ -33,6 +36,7 @@ function deferred<T>(){let resolve!:(value:T)=>void;const promise=new Promise<T>
 let cleanup=()=>{};
 beforeEach(()=>{
  mocks.roles=['pastor'];
+ mocks.servidorAberto=true;
  mocks.escondidas.clear();
  mocks.multiplicacoes.mockResolvedValue({pendentes:[],registradas:[]});
  mocks.lookup.mockResolvedValue({items:[{id:'synthetic',nome:'Pessoa sintética'}],page:1,pageSize:25,total:1});
@@ -148,8 +152,10 @@ it('líder de célula não vê a seção de Aptidão e não dispara lookup',asyn
  expectNoAction(el);
 });
 
-it.each(['admin','pastor','lider_celula'])('panoramaEnviar escondido (%s): não pede /enviar, não trava em Verificando e mantém atalhos e Meus pedidos',async papel=>{
+const casosSemPanorama=['admin','pastor','lider_celula'].flatMap(papel=>[false,true].map(aberto=>({papel,aberto,servidor:aberto?'aberto':'fechado'})));
+it.each(casosSemPanorama)('panoramaEnviar escondido ($papel, servidor $servidor): não pede /enviar, não trava em Verificando e mantém atalhos e Meus pedidos',async({papel,aberto})=>{
  mocks.roles=[papel];
+ mocks.servidorAberto=aberto;
  mocks.escondidas.add('panoramaEnviar').add('pedidoAbrirCelula').add('pedidoNomearLider');
  const el=await render();
  expect(el.querySelector('section[aria-label="Pessoas e histórico de Enviar"]')).toBeNull();
@@ -162,10 +168,15 @@ it.each(['admin','pastor','lider_celula'])('panoramaEnviar escondido (%s): não 
  expectNoAction(el);
  const nav=el.querySelector('nav[aria-label="Ações de Enviar"]');
  expect(nav).not.toBeNull();
- const links=[...nav!.querySelectorAll('a')].map(a=>a.textContent);
- expect(links).toEqual(papel==='lider_celula'
-  ?['Solicitar multiplicação em Minha Célula']
-  :['Solicitar multiplicação em Minha Célula','Decidir na Central de Célula']);
+ const links=()=>[...el.querySelectorAll('nav[aria-label="Ações de Enviar"] a')].map(a=>a.textContent);
+ const esperados=[...(aberto?['Iniciar nomeação ou abertura']:[]),'Solicitar multiplicação em Minha Célula',
+  ...(papel==='lider_celula'?[]:['Decidir na Central de Célula'])];
+ const conferePedidos=()=>{
+  expect(links()).toEqual(esperados);
+  expect(el.querySelector('#enviar-pedidos')?.getAttribute('aria-label')).toBe(aberto?'Nomeações':'Meus pedidos');
+  for(const form of ['Formulário de abertura isolado','Formulário de nomeação isolado'])expect(el.textContent?.includes(form)).toBe(aberto);
+ };
+ conferePedidos();
  expect(el.textContent).toContain('Meus pedidos isolados');
  if(papel==='lider_celula'){
   expect(aptidao(el)).toBeNull();
@@ -181,6 +192,7 @@ it.each(['admin','pastor','lider_celula'])('panoramaEnviar escondido (%s): não 
   expect(section.textContent).not.toContain('Verificando');
  }
  await refresh(el);
+ conferePedidos();
  expect(mocks.people).not.toHaveBeenCalled();
  expect(mocks.history).not.toHaveBeenCalled();
 });

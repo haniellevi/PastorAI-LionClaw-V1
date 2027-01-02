@@ -25,6 +25,7 @@ import { listMaterials, type Material } from "@/lib/cell-materials-api";
 import { NextMeetingCard } from "./NextMeetingCard";
 import { NoticesFeed } from "./NoticesFeed";
 import { MaterialsFeed } from "./MaterialsFeed";
+import { MyLeadershipRequests } from "./MyLeadershipRequests";
 import { MeetingHistoryList } from "./MeetingHistoryList";
 import { IndicateVisitorModal } from "./IndicateVisitorModal";
 import type { CellToast } from "./types";
@@ -189,6 +190,8 @@ export function DiscipuloScreen() {
           </SupportReveal>
         </div>
       )}
+
+      {token ? <MyLeadershipRequests token={token} hideEmpty /> : null}
 
       {showVisitor && token && meeting ? (
         <IndicateVisitorModal

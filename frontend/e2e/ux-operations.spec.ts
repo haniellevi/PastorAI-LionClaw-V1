@@ -89,6 +89,7 @@ async function fixtures(page: Page) {
     else if (method === "GET" && path === "/cell-central/health") data = { cells: [] };
     else if (method === "GET" && ["/cell-requests", "/cell-materials", "/cell-notices"].includes(path)) data = pageOf([]);
     else if (method === "GET" && path === "/enviar/pedidos-lideranca/capacidade") data = { solicitar: true, aprovar: !controls.leader };
+    else if (method === "GET" && path === "/enviar/pedidos-lideranca/meus") data = pageOf([]);
     // Contrato futuro de /enviar (200). O backend publicado responde 404: ver cap58b-enviar-indisponivel.spec.ts (opt-in).
     else if (method === "GET" && ["/enviar/pessoas", "/enviar/historico"].includes(path)) data = { items: [], total: 0, page: 1, page_size: 25 };
     else if (method === "GET" && path === "/multiplicacoes") {
@@ -447,6 +448,10 @@ test("Enviar (contrato futuro 200) consulta aptos, pendências e histórico sem 
     if (route.request().method() === 'OPTIONS') { await route.fulfill({ status: 204, headers: { 'Access-Control-Allow-Origin': APP_URL, 'Access-Control-Allow-Headers': 'Authorization, Content-Type' } }); return; }
     if (url.pathname.endsWith("/pedidos-lideranca/capacidade")) {
       await route.fulfill({ status: 200, headers: { "Access-Control-Allow-Origin": APP_URL }, json: { solicitar: true, aprovar: true } });
+      return;
+    }
+    if (url.pathname.endsWith("/pedidos-lideranca/meus")) {
+      await route.fulfill({ status: 200, headers: { "Access-Control-Allow-Origin": APP_URL }, json: pageOf([]) });
       return;
     }
     queries.push(url.search);
@@ -954,6 +959,8 @@ test("Enviar e Central mostram bairro e recusa de Reencontro", async ({ page }, 
       await route.fulfill({ status: 204, headers: cors });
     } else if (path.endsWith("/capacidade")) {
       await route.fulfill({ headers: cors, json: { solicitar: true, aprovar: true } });
+    } else if (path.endsWith("/meus")) {
+      await route.fulfill({ headers: cors, json: pageOf([]) });
     } else if (path.endsWith(`/${id}/aprovar`) && route.request().method() === "POST") {
       recusas.push(id);
       await route.fulfill({ status: 422, headers: cors, json: { detail: "A pessoa ainda não fez o Reencontro." } });
@@ -975,10 +982,11 @@ test("Enviar e Central mostram bairro e recusa de Reencontro", async ({ page }, 
     await page.goto("/#central-celula");
     await page.getByRole("tab", { name: "Solicitações" }).click();
     const fila = page.getByRole("region", { name: "Pedidos de liderança" });
-    await expect(fila.getByText("Bairro Bairro fictício")).toBeVisible();
+    await expect(fila.getByText("Bairro: Bairro fictício")).toBeVisible();
     await fila.getByRole("button", { name: "Aprovar abertura" }).click();
+    await fila.getByRole("button", { name: "Confirmar aprovação" }).click();
     await expect(fila.getByRole("alert")).toHaveText("A pessoa ainda não fez o Reencontro.");
-    await expect(fila.getByRole("button", { name: "Aprovar abertura" })).toBeVisible();
+    await expect(fila.getByRole("button", { name: "Confirmar aprovação" })).toBeVisible();
     await fila.screenshot({ path: testInfo.outputPath(`central-${largura}.png`) });
   }
   expect(recusas).toEqual([id, id]);

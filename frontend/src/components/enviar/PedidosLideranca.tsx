@@ -1,35 +1,14 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
-import { ApiError, authedFetch, readDetail } from "@/lib/dashboard-api";
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
+import { ApiError } from "@/lib/dashboard-api";
 import { SessionExpiredError } from "@/lib/api";
 import { fetchCellLookupPage, fetchContactLookupPage, type CellLookup, type ContactLookup } from "@/lib/lookup-api";
 import { PaginatedLookup } from "../lookups/PaginatedLookup";
 
-const rota = "/enviar/pedidos-lideranca";
-
-interface Capacidade {
-  solicitar: boolean;
-  aprovar: boolean;
-}
-
-interface Pendente {
-  id: string;
-  candidato: string;
-  celula_id: string | null;
-  celula_nome: string | null;
-  nome: string | null;
-  bairro: string | null;
-  cobertura: string | null;
-}
-
-async function pedido<T>(token: string, path: string, init: RequestInit = {}): Promise<T> {
-  const response = await authedFetch(token, rota + path, { ...init, cache: "no-store" });
-  if (!response.ok) {
-    throw new ApiError(response.status, await readDetail(response) ?? "Não foi possível concluir o pedido.");
-  }
-  return response.json() as Promise<T>;
-}
+import { capacidadeLideranca, PEDIDOS_INDISPONIVEIS, pedidoLideranca } from "@/lib/pedidos-lideranca-api";
+import { useLeadershipRead } from "@/lib/use-leadership-read";
+import { FilaPedidosLideranca } from "./FilaPedidosLideranca";
 
 type Props = {
   token: string;
@@ -38,19 +17,42 @@ type Props = {
   nomeacao?: boolean;
   central?: boolean;
   cellId?: string;
+  contexto?: string;
   revisaoCapacidade?: number;
   onCreated?: () => void;
   onDisponivel?: (disponivel: boolean) => void;
 };
 
 export function PedidosLideranca(props: Props) {
-  return <SessaoPedidos key={JSON.stringify([props.token, props.central, props.abertura, props.nomeacao,
-    props.cellId, props.revisaoCapacidade])} {...props} />;
+  const key = JSON.stringify([props.token, props.contexto, props.central, props.abertura,
+    props.nomeacao, props.cellId]);
+  if (!props.abertura && !props.nomeacao) return null;
+  return <AcessoPedidos key={key} {...props} />;
 }
 
-function SessaoPedidos({ token, onExpired, abertura, nomeacao, central, cellId, onCreated, onDisponivel }: Props) {
-  const [capacidade, setCapacidade] = useState<Capacidade | null>(null);
-  const [pendentes, setPendentes] = useState<Pendente[]>([]);
+function AcessoPedidos(props: Props) {
+  const { token, central, onExpired, onDisponivel, revisaoCapacidade } = props;
+  // Um POST sem resposta conclusiva mantém o UUID ao ocultar ou revisar o formulário.
+  const pendentes = useRef(new Map<string, string>());
+  const read = useCallback((signal: AbortSignal) =>
+    capacidadeLideranca(token, central ? "aprovar" : "solicitar", signal), [token, central]);
+  const disponivel = useLeadershipRead(read, onExpired, revisaoCapacidade) === true;
+  useLayoutEffect(() => {
+    onDisponivel?.(disponivel);
+    return () => onDisponivel?.(false);
+  }, [disponivel, onDisponivel]);
+  if (!disponivel) return null;
+  return central ? <FilaPedidosLideranca {...props} /> : <SessaoPedidos {...props} pendentes={pendentes.current} />;
+}
+
+function SessaoPedidos({ token, onExpired, abertura, nomeacao, cellId, onCreated, onDisponivel, pendentes }: Props & { pendentes: Map<string, string> }) {
+  const [disponivel, setDisponivel] = useState(true);
+  const sessao = useRef<AbortController | null>(null);
+  useLayoutEffect(() => {
+    const controller = new AbortController();
+    sessao.current = controller;
+    return () => controller.abort();
+  }, []);
   const [candidato, setCandidato] = useState<ContactLookup | null>(null);
   const [celula, setCelula] = useState<CellLookup | null>(null);
   const alvo = cellId ?? celula?.id;
@@ -58,11 +60,10 @@ function SessaoPedidos({ token, onExpired, abertura, nomeacao, central, cellId, 
   const [erro, setErro] = useState("");
   const [aviso, setAviso] = useState("");
   const [ocupado, setOcupado] = useState(false);
-  const operacao = useRef<{ corpo: string; id: string } | null>(null);
   const falha = useCallback((error: unknown) => {
     if (error instanceof SessionExpiredError) onExpired();
-    else if (error instanceof ApiError && (error.status === 404 || error.status === 503)) {
-      setCapacidade(null);
+    else if (error instanceof ApiError && (error.status === 403 || error.message === PEDIDOS_INDISPONIVEIS)) {
+      setDisponivel(false);
       onDisponivel?.(false);
     }
     else setErro(error instanceof ApiError ? error.message : "Não foi possível concluir o pedido.");
@@ -72,54 +73,12 @@ function SessaoPedidos({ token, onExpired, abertura, nomeacao, central, cellId, 
   const celulas = useCallback((q: string, page: number, signal: AbortSignal) =>
     fetchCellLookupPage(token, { q, page, pageSize: 25, signal }), [token]);
 
-  useEffect(() => {
-    if (!central && !abertura && !nomeacao) return;
-    const controller = new AbortController();
-    const init = { signal: controller.signal };
-    void (async () => {
-      try {
-        const acesso = await pedido<Capacidade>(token, "/capacidade", init);
-        if (central && acesso.aprovar === true) {
-          const lista = await pedido<Pendente[]>(token, "", init);
-          if (!controller.signal.aborted) setPendentes(lista);
-        }
-        if (!controller.signal.aborted) {
-          setCapacidade(acesso);
-          onDisponivel?.(acesso.solicitar === true);
-        }
-      } catch (error) {
-        if (!controller.signal.aborted && error instanceof SessionExpiredError) onExpired();
-      }
-    })();
-    return () => { controller.abort(); onDisponivel?.(false); };
-  }, [token, central, abertura, nomeacao, onExpired, onDisponivel]);
-
-  if (central ? capacidade?.aprovar !== true : capacidade?.solicitar !== true) return null;
-  if (central) return <section className="card card-pad" aria-label="Pedidos de liderança">
-    <h3>Pedidos de liderança</h3>
-    {!pendentes.some(item => item.celula_id ? nomeacao : abertura) && <p>Sem pedidos pendentes.</p>}
-    {pendentes.filter(item => item.celula_id ? nomeacao : abertura).map(item => <article key={item.id}>
-      <h4>{item.nome ?? item.celula_nome ?? "Célula indisponível"}</h4>
-      {item.bairro && <p>Bairro {item.bairro}</p>}
-      {item.cobertura && <p>Cobertura espiritual {item.cobertura}</p>}
-      <p>Candidato à liderança {item.candidato}</p>
-      <button type="button" className="btn" disabled={ocupado} onClick={async () => {
-        setOcupado(true); setErro(""); setAviso("");
-        try {
-          await pedido(token, `/${item.id}/aprovar`, { method: "POST" });
-          setPendentes(items => items.filter(pendente => pendente.id !== item.id));
-          setAviso("Pedido aprovado. A liderança foi registrada.");
-        } catch (error) { falha(error); }
-        finally { setOcupado(false); }
-      }}>Aprovar {item.nome ? "abertura" : "nomeação"}</button>
-    </article>)}
-    {erro && <p role="alert">{erro}</p>}
-    {aviso && <p role="status">{aviso}</p>}
-  </section>;
+  if (!disponivel) return null;
 
   return <form aria-label="Solicitar liderança de célula" onSubmit={async event => {
     event.preventDefault();
-    if (!candidato || ocupado || (tipo === "nomeacao" && !alvo)) return;
+    const signal = sessao.current?.signal;
+    if (!signal || signal.aborted || !candidato || ocupado || (tipo === "nomeacao" && !alvo)) return;
     const form = event.currentTarget;
     const dados = new FormData(form);
     const proposta = tipo === "abertura" ? {
@@ -128,19 +87,21 @@ function SessaoPedidos({ token, onExpired, abertura, nomeacao, central, cellId, 
       cobertura: String(dados.get("cobertura")).trim(),
     } : { celula_id: alvo };
     const corpo = JSON.stringify({ pessoa_id: candidato.id, ...proposta });
-    if (operacao.current?.corpo !== corpo) operacao.current = { corpo, id: crypto.randomUUID() };
+    const id = pendentes.get(corpo) ?? crypto.randomUUID();
+    pendentes.set(corpo, id);
     setOcupado(true); setErro(""); setAviso("");
     try {
-      await pedido(token, "", {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ pessoa_id: candidato.id, ...proposta, id: operacao.current.id }),
+      await pedidoLideranca(token, "", {
+        signal, method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ pessoa_id: candidato.id, ...proposta, id }),
       });
+      if (signal.aborted) return;
       setAviso("Pedido enviado para a Central.");
       setCandidato(null); setCelula(null); form.reset();
-      operacao.current = null;
+      pendentes.delete(corpo);
       onCreated?.();
-    } catch (error) { falha(error); }
-    finally { setOcupado(false); }
+    } catch (error) { if (!signal.aborted) falha(error); }
+    finally { if (!signal.aborted) setOcupado(false); }
   }}>
     <h3>Solicitar liderança de célula</h3>
     {abertura && nomeacao && <label>Tipo de pedido<select value={tipo} onChange={event => setTipo(event.target.value)}>
@@ -154,7 +115,7 @@ function SessaoPedidos({ token, onExpired, abertura, nomeacao, central, cellId, 
       selected={celula} onSelect={setCelula} getLabel={item => item.nome} onSessionExpired={onExpired} />}
     <PaginatedLookup label="Candidato à liderança" inputId="pedido-lideranca-pessoa" loadPage={pessoas}
       selected={candidato} onSelect={setCandidato} getLabel={item => item.nome} onSessionExpired={onExpired} />
-    <p>A Central confere a ficha e o registro de Reencontro ao aprovar.</p>
+    <p>Para aprovar, a Central confere se a pessoa tem acesso ativo ao painel e o Reencontro registrado.</p>
     {erro && <p role="alert">{erro}</p>}
     {aviso && <p role="status">{aviso}</p>}
     <button type="submit" className="btn" disabled={ocupado || !candidato || (tipo === "nomeacao" && !alvo)}>

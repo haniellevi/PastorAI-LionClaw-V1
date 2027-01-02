@@ -2,6 +2,7 @@
  * Pedido de célula em palavras, para quem pede e para quem decide: o tipo, as pessoas
  * citadas e a proposta. Nenhum código chega à tela: sem o nome, o texto diz que ele falta.
  */
+import type { PillTone } from "@/components/dashboard/StatusPill";
 import type { CellRequest } from "./cell-requests-api";
 import { formatLongDate } from "./events-api";
 
@@ -20,6 +21,18 @@ const TYPE_LABELS: Record<string, string> = {
 
 export function requestTypeLabel(tipo: string): string {
   return TYPE_LABELS[tipo] ?? "Solicitação";
+}
+
+const STATUS_META: Record<string, { label: string; tone: PillTone }> = {
+  aguardando: { label: "Aguardando", tone: "warn" },
+  ajuste_solicitado: { label: "Ajuste solicitado", tone: "accent" },
+  aprovada: { label: "Aprovada", tone: "ok" },
+  rejeitada: { label: "Rejeitada", tone: "danger" },
+  cancelada: { label: "Cancelada", tone: "muted" },
+};
+
+export function requestStatusMeta(status: string): { label: string; tone: PillTone } {
+  return STATUS_META[status] ?? { label: status, tone: "muted" };
 }
 
 const NO_NAME = "Nome não disponível";

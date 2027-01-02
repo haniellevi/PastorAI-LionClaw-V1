@@ -16,28 +16,21 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import { AberturaForm } from "../enviar/AberturaForm";
 import { NomeacaoForm } from "../enviar/NomeacaoForm";
 import { Button } from "@/components/ui/Button";
-import { StatusPill, type PillTone } from "@/components/dashboard/StatusPill";
+import { StatusPill } from "@/components/dashboard/StatusPill";
 import { Icon } from "@/lib/icons";
 import { SessionExpiredError } from "@/lib/api";
 import { useAuth } from "@/lib/auth-context";
 import { ApiError, fetchTeamLookup } from "@/lib/dashboard-api";
 import { isHidden } from "@/lib/hidden-features";
-import { proposalRows, requestTypeLabel } from "@/lib/cell-request-view";
+import { proposalRows, requestStatusMeta, requestTypeLabel } from "@/lib/cell-request-view";
 import { listRequests, cancelRequest, type CellRequest } from "@/lib/cell-requests-api";
 import { getCellMembers, type CellMember } from "@/lib/cells-api";
 import { formatPublishedAt } from "./format";
+import { MyLeadershipRequests } from "./MyLeadershipRequests";
 import { MultiplicationRequestModal } from "./MultiplicationRequestModal";
 import { SensitiveFieldRequestModal, isSensitiveType } from "./SensitiveFieldRequestModal";
 import type { FlashToast } from "./types";
 import { useRequestFormScope } from "./useRequestFormScope";
-
-const STATUS_META: Record<string, { label: string; tone: PillTone }> = {
-  aguardando: { label: "Aguardando", tone: "warn" },
-  ajuste_solicitado: { label: "Ajuste solicitado", tone: "accent" },
-  aprovada: { label: "Aprovada", tone: "ok" },
-  rejeitada: { label: "Rejeitada", tone: "danger" },
-  cancelada: { label: "Cancelada", tone: "muted" },
-};
 
 const OPEN_STATES = new Set(["aguardando", "ajuste_solicitado"]);
 
@@ -51,10 +44,6 @@ function hasForm(tipo: string): boolean {
 
 /** Pedidos que citam gente da célula: o formulário precisa da lista de membros de hoje. */
 const NEEDS_MEMBERS = new Set(["alterar_anfitriao", "alterar_auxiliar", "multiplicacao"]);
-
-function statusMeta(status: string): { label: string; tone: PillTone } {
-  return STATUS_META[status] ?? { label: status, tone: "muted" };
-}
 
 type MyRequestsListProps = {
   token: string | null;
@@ -249,7 +238,8 @@ function MyRequestsHistory({
     items.some((r) => r.solicitante_id !== null && r.solicitante_id !== ownId);
   const showOrigin = seesAll && (requesterKeys.size > 1 || cellKeys.size > 1 || hasForeignRequest);
 
-  return (
+  return (<>
+    {token ? <MyLeadershipRequests token={token} reloadToken={reloadToken} /> : null}
     <section className="card" aria-label="Minhas solicitações">
       <div className="panel-title">
         <Icon name="document" /> Minhas solicitações
@@ -288,7 +278,7 @@ function MyRequestsHistory({
       ) : (
         <div>
           {items.map((req) => {
-            const meta = statusMeta(req.status);
+            const meta = requestStatusMeta(req.status);
             const isMine = !seesAll || (ownId !== null && req.solicitante_id === ownId);
             const canCancel = isMine && OPEN_STATES.has(req.status);
             const canResubmit = isMine && req.status === "ajuste_solicitado" && hasForm(req.tipo);
@@ -359,5 +349,5 @@ function MyRequestsHistory({
         </div>
       )}
     </section>
-  );
+  </>);
 }
