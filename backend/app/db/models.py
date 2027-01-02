@@ -468,10 +468,10 @@ class CelulaMembroEvento(Base):
         ForeignKey("igrejas.id", ondelete="CASCADE"),
         nullable=False,
     )
-    pessoa_id: Mapped[uuid.UUID] = mapped_column(
+    pessoa_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True),
         ForeignKey("pessoas.id", ondelete="SET NULL"),
-        nullable=False,
+        nullable=True,
     )
     celula_origem_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True),

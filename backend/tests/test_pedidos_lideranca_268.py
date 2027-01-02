@@ -11,17 +11,20 @@ from sqlalchemy.exc import SQLAlchemyError
 
 @pytest.fixture
 def cenario(monkeypatch):
-    user = CurrentUser(str(uuid4()), "ficticio", str(uuid4()), "a@example.invalid", "Pessoa")
+    user = CurrentUser(str(uuid4()), "ficticio", str(uuid4()), "a@example.invalid", "Pessoa",
+                       roles=frozenset({"pastor"}))
     pedido_id = uuid4()
     linha = {
         "autor_id": uuid4(), "pessoa_id": uuid4(), "celula_id": None, "lider_anterior_id": None,
         "nome": "Célula fictícia", "bairro": "Bairro fictício", "cobertura": "Equipe fictícia",
-        "resultado_id": None,
+        "resultado_id": None, "motivo_recusa": None,
     }
     db = Mock()
     db.execute.return_value.mappings.return_value.first.return_value = linha
     auth = Mock(return_value=(pedidos.Capacidade(solicitar=True, aprovar=True), None))
     monkeypatch.setattr(pedidos, "_autorizar", auth)
+    # A saída de quem era membro é provada com banco, em test_pedidos_lideranca_pg17.py.
+    monkeypatch.setattr(pedidos, "retirar_quem_vai_liderar", Mock())
     return db, user, pedido_id, linha, auth
 
 

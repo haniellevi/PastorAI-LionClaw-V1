@@ -56,6 +56,7 @@ def test_chaves_independentes_em_http(monkeypatch, antiga, nova, schema, status)
         assert http.post(f"{base}/{uuid4()}/aprovar").status_code == status
         db.commit.assert_not_called()
     if not nova:
+        assert http.get(base + "/meus").status_code == 404
         db.execute.assert_not_called()
     else:
         settings.celulas_pedidos_lideranca_enabled = False
