@@ -12,6 +12,8 @@ Operações:
     necessário, grava evento ``transferido``.
   - ``remover_membro``: desativa vínculo ativo na origem, limpa espelho
     ``pessoas.celula_id``, grava evento ``removido``. NÃO deleta a pessoa.
+  - ``retirar_quem_vai_liderar``: os mesmos efeitos da remoção para quem passa a
+    liderar por um pedido aprovado, na transação da aprovação (sem commit aqui).
 
 Invariantes preservados (mesmos do fluxo de solicitação):
   - 1 pessoa → 1 vínculo ativo (índice único parcial);
@@ -40,6 +42,7 @@ from app.services.celula_membro import (
 
 ACAO_TRANSFERIDO = "transferido"
 ACAO_REMOVIDO = "removido"
+MOTIVO_PASSOU_A_LIDERAR = "Passou a liderar uma célula."
 
 
 def _now() -> dt.datetime:
@@ -130,6 +133,44 @@ def _append_event(
             payload_snapshot=snapshot,
         )
     )
+
+
+def _retirar(
+    db: Session,
+    *,
+    igreja_id: uuid.UUID,
+    celula_origem_id: uuid.UUID,
+    pessoa: Pessoa,
+    actor_id: uuid.UUID | None,
+    motivo: str | None,
+) -> CelulaMembro:
+    """Efeitos de sair da célula, sem commit. Quem chama já travou a célula e a ficha."""
+    vinculo = _lock_active_membership(
+        db,
+        igreja_id=igreja_id,
+        pessoa_id=pessoa.id,
+        expected_celula_id=celula_origem_id,
+    )
+    vinculo.ativo = False
+    vinculo.updated_at = _now()
+    pessoa.celula_id = None
+    _append_event(
+        db,
+        igreja_id=igreja_id,
+        pessoa_id=pessoa.id,
+        celula_origem_id=celula_origem_id,
+        celula_destino_id=None,
+        acao=ACAO_REMOVIDO,
+        actor_id=actor_id,
+        motivo=motivo,
+        payload_snapshot={
+            "pessoa_id": str(pessoa.id),
+            "celula_origem_id": str(celula_origem_id),
+            "motivo": motivo,
+        },
+    )
+    db.flush()
+    return vinculo
 
 
 def transferir_membro(
@@ -291,41 +332,82 @@ def remover_membro(
             detail="Pessoa não encontrada nesta igreja",
         )
 
-    source_membership = _lock_active_membership(
-        db,
-        igreja_id=igreja_id,
-        pessoa_id=pessoa_id,
-        expected_celula_id=celula_origem_id,
-    )
-
     try:
-        now = _now()
-        source_membership.ativo = False
-        source_membership.updated_at = now
-
-        pessoa.celula_id = None
-
-        _append_event(
+        desativado = _retirar(
             db,
             igreja_id=igreja_id,
-            pessoa_id=pessoa_id,
             celula_origem_id=celula_origem_id,
-            celula_destino_id=None,
-            acao=ACAO_REMOVIDO,
+            pessoa=pessoa,
             actor_id=actor_id,
             motivo=motivo,
-            payload_snapshot={
-                "pessoa_id": str(pessoa_id),
-                "celula_origem_id": str(celula_origem_id),
-                "motivo": motivo,
-            },
         )
-        db.flush()
         db.commit()
-    except HTTPException:
-        db.rollback()
-        raise
     except Exception:
         db.rollback()
         raise
-    return source_membership
+    return desativado
+
+
+def _celula_do_membro(
+    db: Session, *, igreja_id: uuid.UUID, pessoa_id: uuid.UUID
+) -> uuid.UUID | None:
+    """Célula em que a pessoa é membro ativo agora. Só lê, não trava."""
+    return db.execute(
+        select(CelulaMembro.celula_id).where(
+            CelulaMembro.igreja_id == igreja_id,
+            CelulaMembro.pessoa_id == pessoa_id,
+            CelulaMembro.ativo.is_(True),
+        )
+    ).scalar_one_or_none()
+
+
+def retirar_quem_vai_liderar(
+    db: Session,
+    *,
+    igreja_id: uuid.UUID,
+    pessoa_id: uuid.UUID,
+    celula: Celula,
+    actor_id: uuid.UUID | None,
+) -> None:
+    """Quem passa a liderar ``celula`` deixa de ser membro, onde quer que seja.
+
+    Mesma regra da multiplicação: líder ativo não é membro de célula nenhuma. Não
+    commita: a saída vale junto com a liderança, ou nenhuma das duas.
+
+    O chamador já travou ``celula``, se ela existia. A ordem segue a dos outros
+    fluxos: células, fichas por id, vínculo. A célula de onde a pessoa sai é travada
+    sem esperar, senão uma transferência entre as duas cruzaria com esta gravação.
+    """
+    origem = _celula_do_membro(db, igreja_id=igreja_id, pessoa_id=pessoa_id)
+    if origem is not None and origem != celula.id:
+        db.execute(
+            select(Celula.id)
+            .where(Celula.id == origem, Celula.igreja_id == igreja_id)
+            .with_for_update(read=True, key_share=True, nowait=True)
+        )
+    fichas = db.execute(
+        select(Pessoa)
+        .where(
+            Pessoa.igreja_id == igreja_id,
+            Pessoa.id.in_({pessoa_id, celula.lider_id} - {None}),
+        )
+        .order_by(Pessoa.id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    ).scalars().all()
+    if _celula_do_membro(db, igreja_id=igreja_id, pessoa_id=pessoa_id) != origem:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Outra alteração está em andamento. Tente novamente.",
+        )
+    pessoa = next((ficha for ficha in fichas if ficha.id == pessoa_id), None)
+    if origem is None or pessoa is None:
+        return
+    _retirar(
+        db,
+        igreja_id=igreja_id,
+        celula_origem_id=origem,
+        pessoa=pessoa,
+        actor_id=actor_id,
+        motivo=MOTIVO_PASSOU_A_LIDERAR,
+    )
