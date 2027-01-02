@@ -9,6 +9,7 @@ import "@/components/config/administration-ux-v2.css";
  */
 import { useState, type FormEvent } from "react";
 
+import { MyLeadershipRequests } from "@/components/minha-celula/MyLeadershipRequests";
 import { AgentIdentityConfirmation } from "@/components/profile/AgentIdentityConfirmation";
 import { Button } from "@/components/ui/Button";
 import { Field } from "@/components/ui/Field";
@@ -18,7 +19,7 @@ import { useAuth } from "@/lib/auth-context";
 type Status = "idle" | "loading" | "ok";
 
 export function PerfilScreen() {
-  const { token, user, updateNome, updateChatNome, expireSession } = useAuth();
+  const { token, user, status, updateNome, updateChatNome, expireSession } = useAuth();
 
   // ---- nome de exibição ---------------------------------------------------
   const [nome, setNome] = useState(user?.nome ?? "");
@@ -128,6 +129,7 @@ export function PerfilScreen() {
         </div>
       </div>
       <div className="admin-form-stack">
+        {status === "authenticated" && token && user ? <MyLeadershipRequests token={token} hideEmpty /> : null}
         <form className="card card-pad" onSubmit={saveNome}>
           <h3>Seu nome na conta</h3>
           <p className="sub" style={{ color: "var(--muted)", marginBottom: "var(--s3)" }}>

@@ -8,10 +8,10 @@ import { ApiError } from "@/lib/dashboard-api";
 
 const mocks = vi.hoisted(() => ({
   list: vi.fn(), cancel: vi.fn(), resubmit: vi.fn(), create: vi.fn(), members: vi.fn(), contacts: vi.fn(), toast: vi.fn(), team: vi.fn(),
-  escondidas: new Set<string>(), papeis: [] as string[],
+  leadership: vi.fn(), escondidas: new Set<string>(), papeis: [] as string[],
 }));
 vi.mock("@/lib/auth-context", () => ({ useAuth: () => ({ user: { appUserId: "eu", roles: mocks.papeis } }) }));
-vi.mock("@/lib/dashboard-api", async (original) => ({ ...(await original<object>()), fetchTeamLookup: mocks.team }));
+vi.mock("@/lib/dashboard-api", async (original) => ({ ...(await original<object>()), fetchTeamLookup: mocks.team, authedFetch: mocks.leadership }));
 vi.mock("@/lib/hidden-features", () => ({ isHidden: (parte: string) => mocks.escondidas.has(parte) }));
 vi.mock("@/lib/cell-requests-api", () => ({
   listRequests: mocks.list, cancelRequest: mocks.cancel, resubmitRequest: mocks.resubmit, createRequest: mocks.create,
@@ -38,7 +38,7 @@ async function abrir(...items: ReturnType<typeof pedido>[]) {
   await act(async () => root.render(<MyRequestsList token="fake" reloadToken={0} onToast={mocks.toast} />));
 }
 /** Botões de cada pedido, pelo nome do pedido. */
-const acoes = () => Object.fromEntries([...container.querySelectorAll(".req-item")].map((item) => [
+const acoes = () => Object.fromEntries([...container.querySelectorAll('[aria-label="Minhas solicitações"] .req-item')].map((item) => [
   item.querySelector(".req-type")!.textContent!,
   [...item.querySelectorAll("button")].map((botao) => botao.textContent),
 ]));
@@ -70,6 +70,7 @@ beforeEach(() => {
   mocks.escondidas.clear();
   mocks.papeis = ["lider_celula"];
   for (const mock of [mocks.list, mocks.cancel, mocks.resubmit, mocks.create, mocks.members, mocks.contacts, mocks.toast, mocks.team]) mock.mockReset();
+  mocks.leadership.mockReset().mockImplementation(async () => new Response(null, { status: 404 }));
   mocks.contacts.mockResolvedValue({ items: [] });
   mocks.resubmit.mockResolvedValue({});
   mocks.cancel.mockResolvedValue({});
@@ -340,7 +341,8 @@ describe("refazer o pedido", () => {
   });
 
   it("multiplicação: o líder pedido que não pode mais liderar precisa ser trocado", async () => {
-    mocks.contacts.mockResolvedValue({ items: [{ id: "otavio", aptoLider: true, liderDeCelula: true }, { id: "marta", aptoLider: true }] });
+    mocks.leadership.mockReset().mockImplementation(async () => new Response(null, { status: 404 }));
+  mocks.contacts.mockResolvedValue({ items: [{ id: "otavio", aptoLider: true, liderDeCelula: true }, { id: "marta", aptoLider: true }] });
     await abrir(pedido("multiplicacao", {
       payload_proposto: { nome_nova_celula: "Célula Nova", novo_lider_id: "otavio", membros_transferidos_ids: ["otavio"] },
     }));
@@ -431,5 +433,66 @@ describe("refazer o pedido", () => {
     expect(janela()).toBeNull();
     expect(mocks.toast).toHaveBeenCalledExactlyOnceWith({ kind: "err", text: "Célula não encontrada" });
     expect(acoes()).toEqual({ "Alterar auxiliar": ["Reenviar", "Cancelar"] });
+  });
+});
+
+const leadershipHistory = {
+  items: [
+    { id: "abertura", candidato: "Ana Fictícia", celula_id: null, nome: "Célula do Lago", bairro: "Bairro Fictício",
+      cobertura: "Equipe Fictícia", situacao: "rejeitada", motivo_recusa: "Converse com a equipe.", criada_em: "2026-12-28T12:00:00Z" },
+    { id: "nomeacao", candidato: "Beto Fictício", celula_id: "celula-existente", celula_nome: "Célula do Parque",
+      situacao: "aprovada", motivo_recusa: null, criada_em: "2026-12-27T12:00:00Z" },
+  ],
+  page: 1, pageSize: 20, total: 21,
+};
+
+describe("histórico de liderança", () => {
+  const history = () => container.querySelector('[aria-label="Meus pedidos de liderança"]');
+
+  it("junta os dois tipos, lê a decisão e o motivo, e usa a paginação da rota", async () => {
+    mocks.leadership.mockResolvedValueOnce(Response.json(leadershipHistory))
+      .mockResolvedValueOnce(Response.json({ ...leadershipHistory, page: 2, items: leadershipHistory.items.slice(1) }));
+    await abrir(pedido("alterar_dia"));
+    expect(history()?.textContent).toContain("Abertura de célula");
+    expect(history()?.textContent).toContain("Nomeação de líder");
+    expect(history()?.textContent).toContain("Célula do Parque");
+    expect(history()?.textContent).toContain("Aprovada");
+    expect(history()?.textContent).toContain("Rejeitada");
+    expect(history()?.textContent).toContain("Converse com a equipe.");
+    expect(history()?.textContent).not.toMatch(/Reenviar|Cancelar|celula-existente/);
+    expect(acoes()["Alterar dia"]).toEqual(["Reenviar", "Cancelar"]);
+    await clicar("Próxima página", history()!);
+    expect(mocks.leadership.mock.calls.map(([, path]) => path)).toEqual([
+      "/enviar/pedidos-lideranca/meus?page=1&pageSize=20", "/enviar/pedidos-lideranca/meus?page=2&pageSize=20",
+    ]);
+    expect(history()?.textContent).not.toContain("Célula do Lago");
+  });
+
+  it.each([404, 503])("segue só com a lista anterior quando /meus responde %s", async (status) => {
+    mocks.leadership.mockResolvedValueOnce(new Response(null, { status }));
+    await abrir(pedido("alterar_dia"));
+    expect(mocks.leadership).toHaveBeenCalledTimes(1);
+    expect(history()).toBeNull();
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+    expect(acoes()["Alterar dia"]).toEqual(["Reenviar", "Cancelar"]);
+  });
+
+  it("mantém as solicitações anteriores quando o histórico falha e deixa recarregar só o histórico", async () => {
+    mocks.leadership.mockResolvedValueOnce(new Response(null, { status: 500 }))
+      .mockResolvedValueOnce(Response.json(leadershipHistory));
+    await abrir(pedido("alterar_dia"));
+    expect(history()?.querySelector('[role="alert"]')).not.toBeNull();
+    expect(acoes()["Alterar dia"]).toEqual(["Reenviar", "Cancelar"]);
+    await clicar("Atualizar histórico", history()!);
+    expect(history()?.textContent).toContain("Célula do Lago");
+    expect(mocks.list).toHaveBeenCalledTimes(1);
+  });
+
+  it("não consulta o histórico com os dois recursos escondidos", async () => {
+    mocks.escondidas.add("pedidoAbrirCelula");
+    mocks.escondidas.add("pedidoNomearLider");
+    await abrir(pedido("alterar_dia"));
+    expect(mocks.leadership).not.toHaveBeenCalled();
+    expect(history()).toBeNull();
   });
 });

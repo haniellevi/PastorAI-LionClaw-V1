@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-/** Área Solicitações do líder: o pedido de nomear líder some quando escondido; o resto fica. */
+/** Área Solicitações do líder: as duas opções respeitam suas chaves. */
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -15,7 +15,10 @@ vi.mock("@/lib/cells-api", () => ({
   fetchCellDetail: async () => ({ nome: "Célula sintética", diaReuniao: null, horario: null, coberturaEspiritual: null }),
 }));
 vi.mock("@/lib/today-reports-api", () => ({ fetchPendingReportMeetingIds: async () => new Set() }));
-vi.mock("../enviar/NomeacaoForm", () => ({ NomeacaoForm: () => <p>Formulário de nomeação</p> }));
+vi.mock("../enviar/PedidosLideranca", () => ({
+  PedidosLideranca: ({ abertura, nomeacao, cellId }: { abertura: boolean; nomeacao: boolean; cellId: string }) =>
+    (abertura || nomeacao) ? <p>{abertura ? "Abrir célula " : ""}{nomeacao ? `Nomear líder em ${cellId} ` : ""}</p> : null,
+}));
 vi.mock("./MyRequestsList", () => ({ MyRequestsList: () => <p>Lista dos meus pedidos</p> }));
 
 import { MinhaCelulaLider } from "./MinhaCelulaLider";
@@ -43,6 +46,7 @@ afterEach(() => {
 
 it("escondido: Solicitações mostra só os pedidos do líder, e multiplicação continua em Dados da célula", async () => {
   estado.escondidas.add("pedidoNomearLider");
+  estado.escondidas.add("pedidoAbrirCelula");
   await act(async () => root.render(<MinhaCelulaLider />));
   expect(await abrirArea("Solicitações")).toBe("Lista dos meus pedidos");
   const dados = await abrirArea("Dados da célula");
@@ -51,7 +55,16 @@ it("escondido: Solicitações mostra só os pedidos do líder, e multiplicação
   }
 });
 
-it("devolvido: o formulário volta à área Solicitações", async () => {
+it("Solicitações oferece abertura e nomeação da própria célula quando os dois recursos estão visíveis", async () => {
   await act(async () => root.render(<MinhaCelulaLider />));
-  expect(await abrirArea("Solicitações")).toBe("Formulário de nomeaçãoLista dos meus pedidos");
+  expect(await abrirArea("Solicitações")).toBe("Abrir célula Nomear líder em c1 Lista dos meus pedidos");
+});
+
+it.each([
+  ["pedidoAbrirCelula", "Nomear líder em c1 Lista dos meus pedidos"],
+  ["pedidoNomearLider", "Abrir célula Lista dos meus pedidos"],
+])("respeita %s independentemente da outra opção", async (flag, expected) => {
+  estado.escondidas.add(flag);
+  await act(async () => root.render(<MinhaCelulaLider />));
+  expect(await abrirArea("Solicitações")).toBe(expected);
 });

@@ -18,6 +18,7 @@ interface Fixture {
   enviar: Array<{ method: string; path: string; status: number }>;
   contactLookups: number;
   capacidade404: number;
+  meus404: number;
   writes: Array<{ method: string; path: string }>;
 }
 
@@ -39,7 +40,7 @@ async function fulfill(route: Route, status: number, data: unknown) {
 }
 
 async function fixtures(page: Page, mode: Mode, role: Fixture["role"] = "admin"): Promise<Fixture> {
-  const fixture: Fixture = { mode, role, holdPessoas: null, enviar: [], contactLookups: 0, capacidade404: 0, writes: [] };
+  const fixture: Fixture = { mode, role, holdPessoas: null, enviar: [], contactLookups: 0, capacidade404: 0, meus404: 0, writes: [] };
   await page.route(`${API_URL}/**`, async (route) => {
     const request = route.request();
     const url = new URL(request.url());
@@ -63,6 +64,11 @@ async function fixtures(page: Page, mode: Mode, role: Fixture["role"] = "admin")
       } else {
         await fulfill(route, 200, { solicitar: false, aprovar: false });
       }
+      return;
+    }
+    if (method === "GET" && path === "/enviar/pedidos-lideranca/meus") {
+      fixture.meus404 += 1;
+      await fulfill(route, 404, { detail: "Not Found" });
       return;
     }
     if (path.startsWith("/enviar/")) {
@@ -93,7 +99,7 @@ async function fixtures(page: Page, mode: Mode, role: Fixture["role"] = "admin")
 
 const expected404 = /^Failed to load resource: the server responded with a status of 404\b/;
 function expectOnly404s(safety: Awaited<ReturnType<typeof armBrowserSafety>>, fixture: Fixture) {
-  const count = fixture.enviar.filter((entry) => entry.status === 404).length + fixture.capacidade404;
+  const count = fixture.enviar.filter((entry) => entry.status === 404).length + fixture.capacidade404 + fixture.meus404;
   expect(safety.consoleErrors.filter((message) => expected404.test(message))).toHaveLength(count);
   expectCleanBrowser({ ...safety, consoleErrors: safety.consoleErrors.filter((message) => !expected404.test(message)) });
 }

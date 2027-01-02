@@ -138,10 +138,8 @@ export function CentralCelulaScreen() {
 
           {tab === "requests" && token ? (
             <>
-              {!isHidden("pedidoAbrirCelula") || !isHidden("pedidoNomearLider") ? (
-                <PedidosLideranca token={token} onExpired={expireSession} central
-                  abertura={!isHidden("pedidoAbrirCelula")} nomeacao={!isHidden("pedidoNomearLider")} />
-              ) : null}
+              <PedidosLideranca token={token} onExpired={expireSession} central abertura nomeacao
+                contexto={JSON.stringify([user?.appUserId, user?.churchId, user?.roles])} />
               <RequestsPanel initialRequestId={requestToOpen} token={token} onToast={flashToast} onChanged={refreshDashboard} />
             </>
           ) : null}

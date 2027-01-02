@@ -59,8 +59,8 @@ type CapacidadeAvaliacao = "verificando" | EnviarDisponibilidade;
 
 export function EnviarScreen() {
   const auth = useAuth();
-  const central = auth.user?.roles.some(role => role === "admin" || role === "pastor");
-  return <EnviarScreenSession key={JSON.stringify([auth.token, central])} {...auth} />;
+  const { token, user } = auth;
+  return <EnviarScreenSession key={JSON.stringify([token, user?.appUserId, user?.churchId, user?.roles])} {...auth} />;
 }
 
 function EnviarScreenSession({ token, user, expireSession }: ReturnType<typeof useAuth>) {
@@ -71,11 +71,7 @@ function EnviarScreenSession({ token, user, expireSession }: ReturnType<typeof u
   const canOpenPeople = user ? canSee("contatos", user.roles) : false;
   const [revisaoCapacidade, setRevisaoCapacidade] = useState(0);
   const [pedidosDisponiveis, setPedidosDisponiveis] = useState(false);
-  const showAbertura = !isHidden("pedidoAbrirCelula");
-  const showNomeacao = !isHidden("pedidoNomearLider");
-  const pedidosAtalho = pedidosDisponiveis
-    ? [showNomeacao ? "nomeação" : "", showAbertura ? "abertura" : ""].filter(Boolean).join(" ou ")
-    : "";
+  const pedidosAtalho = pedidosDisponiveis ? "nomeação ou abertura" : "";
   const showPanorama = canEvaluate && !isHidden("panoramaEnviar");
   const [candidate, setCandidate] = useState<ContactLookup | null>(null);
   const loadCandidates = useCallback((q: string, page: number, signal: AbortSignal) =>
@@ -184,7 +180,7 @@ function EnviarScreenSession({ token, user, expireSession }: ReturnType<typeof u
       </section> : null}
 
       {canRequest && token ? <section id="enviar-pedidos" tabIndex={-1} className="card card-pad" aria-label={pedidosAtalho ? "Nomeações" : "Meus pedidos"}>
-        <PedidosLideranca token={token} onExpired={expireSession} abertura={showAbertura} nomeacao={showNomeacao} onDisponivel={setPedidosDisponiveis} revisaoCapacidade={revisaoCapacidade}
+        <PedidosLideranca token={token} onExpired={expireSession} abertura nomeacao onDisponivel={setPedidosDisponiveis} revisaoCapacidade={revisaoCapacidade}
           onCreated={() => setRequestsReload(n => n + 1)} />
         {requestNotice ? <p role="status">{requestNotice}</p> : null}
         <MyRequestsList token={token} reloadToken={requestsReload} onToast={notice => setRequestNotice(notice.text)} />
